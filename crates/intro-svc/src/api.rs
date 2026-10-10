@@ -239,12 +239,16 @@ async fn redeem_inner(st: &AppState, code: &str, body: &RedeemReq) -> Result<Res
     if state == "used" {
         return Err(ApiError::CodeUsed);
     }
+    if state == "expired" {
+        // 过期探针可重复：第二次及以后仍答 code_expired（不再谎报已消耗）
+        return Err(ApiError::CodeExpired); // tx drop 即回滚
+    }
     if state != "active" {
         return Err(ApiError::CodeNotFound); // revoked 的码已置 NULL，查得到即脏数据 → 视为不存在
     }
     if expires < now {
-        // 过期：置 used，防再消耗（brief Step 3「并置 used」）
-        sqlx::query("UPDATE circles SET code_state = 'used' WHERE network_name = ?")
+        // 过期且从未兑换：置 expired（controller 裁决，区别于 brief 的置 used），码保留供 owner refresh/revoke
+        sqlx::query("UPDATE circles SET code_state = 'expired' WHERE network_name = ?")
             .bind(&name)
             .execute(&mut *tx)
             .await?;
@@ -306,7 +310,8 @@ async fn redeem_inner(st: &AppState, code: &str, body: &RedeemReq) -> Result<Res
 }
 
 /// 校验 Bearer 是该 :code 所属圈子的 owner（dev-1），返回 network_name。
-/// refresh 允许已 used 的码做再签发（owner 语义），只看码字符串是否命中该圈子当前码。
+/// refresh 允许 active/used/expired 状态的码做再签发（owner 语义，UPDATE 不带状态门禁
+/// → 天然支持从 expired 再武装）；只看码字符串是否命中该圈子当前码。
 async fn owner_for_code(st: &AppState, headers: &HeaderMap, code: &str) -> Result<String, ApiError> {
     let token = bearer_token(headers).ok_or(ApiError::Unauthorized)?;
     let dev = sqlx::query("SELECT network_name, hostname FROM devices WHERE device_token = ?")

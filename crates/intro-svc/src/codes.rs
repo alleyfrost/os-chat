@@ -35,6 +35,20 @@ fn prune(q: &mut VecDeque<SystemTime>, now: SystemTime, window: Duration) {
     }
 }
 
+/// O(keys) 全局清扫：窗口内无任何时间戳的 key 整体移除（1h 窗内为空 ⇒ 其分钟窗也空，
+/// record 对两窗同一时间戳推送，q.1 ⊇ q.0）。防伪造 XFF 首值让 map 无界增长（I2 裁决）。
+/// 只删 check/record 本就会判为过期的条目，放行/429 判定语义不变。
+fn prune_stale_keys(
+    map: &mut HashMap<String, (VecDeque<SystemTime>, VecDeque<SystemTime>)>,
+    now: SystemTime,
+) {
+    map.retain(|_, q| {
+        prune(&mut q.0, now, MIN_WINDOW);
+        prune(&mut q.1, now, HOUR_WINDOW);
+        !q.1.is_empty()
+    });
+}
+
 /// 每 IP 双窗口（1 分钟 / 1 小时）滑动限速器。
 ///
 /// brief 的 `check(ip, per_min, per_hour) -> bool` 只做「是否放行」；
@@ -63,6 +77,8 @@ impl Limiter {
         }
         let now = SystemTime::now();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // 顺带全局清扫（code_used 豁免路径只 check 不 record，空 key 也在此回收）
+        prune_stale_keys(&mut guard, now);
         let entry = guard.entry(ip.to_string()).or_default();
         prune(&mut entry.0, now, MIN_WINDOW);
         prune(&mut entry.1, now, HOUR_WINDOW);
@@ -75,14 +91,45 @@ impl Limiter {
         true
     }
 
-    /// 登记一次尝试（两个窗口各推入一个时间戳，并顺带修剪过期项）。
+    /// 登记一次尝试（两个窗口各推入一个时间戳，并顺带修剪过期项 + 清扫陈旧 key）。
     pub fn record(&self, ip: &str) {
         let now = SystemTime::now();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        prune_stale_keys(&mut guard, now);
         let entry = guard.entry(ip.to_string()).or_default();
         entry.0.push_back(now);
         prune(&mut entry.0, now, MIN_WINDOW);
         entry.1.push_back(now);
         prune(&mut entry.1, now, HOUR_WINDOW);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// I2：record 清扫——所有时间戳都已出 1h 窗（或为空）的 key 被整体移除，
+    /// 窗口内仍有记录的 key 保留；check 的放行/429 判定不受清扫影响。
+    #[test]
+    fn record_prunes_keys_whose_newest_ts_is_outside_hour_window() {
+        let l = Limiter::new();
+        let old = SystemTime::now() - Duration::from_secs(3700);
+        {
+            let mut g = l.inner.lock().unwrap();
+            // 陈旧 key：两窗时间戳都在 1h 之外
+            g.insert(
+                "stale".to_string(),
+                (VecDeque::from([old]), VecDeque::from([old])),
+            );
+            // 空 key（check 建过、从未 record 成功）
+            g.insert("empty".to_string(), (VecDeque::new(), VecDeque::new()));
+        }
+        l.record("fresh");
+        let g = l.inner.lock().unwrap();
+        assert!(g.contains_key("fresh"), "recent key kept");
+        assert!(!g.contains_key("stale"), "out-of-window key evicted");
+        assert!(!g.contains_key("empty"), "empty key evicted");
+        // 清扫不改变在窗 key 的判定
+        assert!(g.get("fresh").unwrap().1.len() == 1);
     }
 }

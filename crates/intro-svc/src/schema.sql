@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS circles(
   network_name TEXT PRIMARY KEY, secret TEXT NOT NULL,
-  code TEXT UNIQUE, code_state TEXT NOT NULL DEFAULT 'active', -- active|used|revoked
+  code TEXT UNIQUE, code_state TEXT NOT NULL DEFAULT 'active', -- active|used|expired|revoked
   code_expires_at INTEGER NOT NULL, roster_version INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS devices(

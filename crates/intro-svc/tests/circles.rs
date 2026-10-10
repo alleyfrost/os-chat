@@ -161,6 +161,23 @@ async fn code_states_not_found_vs_used_vs_expired_are_distinguishable() {
     .await;
     assert_eq!(st, StatusCode::GONE);
     assert_eq!(j["error"], "code_expired");
+    // controller 裁决（I1）：过期码第二次探针仍是 code_expired（不得谎报 code_used）。
+    // 本测试 127.0.0.1 桶已计满 3/min（ok+404+expired#1），第二次探针换独立 XFF 首值，
+    // 走全新桶道——限速豁免语义（仅 code_used 不计）保持原样。
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/circles/{code}/redeem"))
+        .header("content-type", "application/json")
+        .header("x-forwarded-for", "203.0.113.77")
+        .body(Body::from(
+            serde_json::json!({"display_name":"w2","platform":"macos"}).to_string(),
+        ))
+        .unwrap();
+    let resp = a.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::GONE);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let j: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(j["error"], "code_expired", "expired probe #2 must not be relabeled code_used");
 }
 
 #[tokio::test]
