@@ -57,18 +57,22 @@ rustup target add x86_64-unknown-linux-musl
 brew install zig protobuf
 cargo install cargo-zigbuild
 cd /Users/alleyfrost/projects/apps/os-chat
-cargo zigbuild --release --target x86_64-unknown-linux-musl -p osctl -p intro-svc
-scp target/x86_64-unknown-linux-musl/release/{osctl,intro-svc} \
+cargo zigbuild --release --target x86_64-unknown-linux-musl -p intro-svc
+scp target/x86_64-unknown-linux-musl/release/intro-svc \
   root@47.98.111.161:/opt/ace/apps/oschat/bin/
 ```
 
+只构建/上传 intro-svc：osctl 跑在两台 macOS 真机上（§6.1 宿主构建），VPS 上不需要它。
+
 （hub 用上游 release 二进制或 VPS `cargo install`，见 §2，二选一即可，与本节无关。）
+
+**诚实声明**：本节 zigbuild 交叉链本会话未实跑验证（构建机无 zig，任务约定不安装），命令按 cargo-zigbuild 上游文档写法给出——未跑通前方案 A（§1.1）仍是首选。
 
 ---
 
 ## 2. hub：上游 easytier-core v2.7.0，纯监听、**无身份**
 
-角色定位（预检已裁决，`probe/hub-preflight.md` 结论一览第 1 行）：easytier v2.7.0 允许 hub **不带 `[network_identity]`** 运行并接受带身份 client 的接入；circle 间隔离由数据面按各 client 自身的 network_name/secret 结构性保证（异网即拒 `NoOverlayRoute`）。因此 **VPS 上不需要、也不存在任何 circle secret——hub 被攻破也拿不到可泄之物**（同文「Task 8/9 拓扑决定」段）。
+角色定位（预检已裁决，`probe/hub-preflight.md` 结论一览第 1 行）：easytier v2.7.0 允许 hub **不带 `[network_identity]`** 运行并接受带身份 client 的接入；circle 间隔离由数据面按各 client 自身的 network_name/secret 结构性保证（异网即拒 `NoOverlayRoute`）。因此 **hub 进程与 `hub.toml` 本身不含任何 circle secret——hub 被攻破也拿不到可泄之物**（同文「Task 8/9 拓扑决定」段）。但这不等于 VPS 整机无 secret：**intro.sqlite 以明文保存全部圈子的 network secret**（create 落盘，crates/intro-svc/src/api.rs:148-152；redeem 还直接把 secret 返回给新设备，api.rs:304），故 intro.sqlite 本身与 §7 的 `.backup` 副本须**按私钥级保护**（权限 0600、不入备份同步/对象存储明文）。
 
 hub 的监听形态 = 探针常量 `CFG_HUB`（`probe/src/bin/hub.rs:16-23`）的独立二进制等价物：`listeners = ["tcp://0.0.0.0:11010"]`，无 network_identity。
 
@@ -101,7 +105,7 @@ listeners = ["tcp://0.0.0.0:11010"]
 no_tun = true
 ```
 
-等价纯命令行形态（不想写 TOML 时）：`easytier-core --listeners tcp://0.0.0.0:11010`（不传 `--network-name/--network-secret` 即无身份）。
+等价纯命令行形态（不想写 TOML 时）：`easytier-core --listeners tcp://0.0.0.0:11010`（不传 `--network-name/--network-secret` 即无身份；本文所述 v2.7.0 CLI flag 名——`--listeners/-c/--network-name/--network-secret`——以 `easytier-core --help` 实际输出为准）。
 
 systemd 单元 `/etc/systemd/system/oschat-hub.service`：
 
@@ -229,7 +233,7 @@ nginx -t && nginx -s reload        # 方式一：命令行
 
 ### 6.1 主流程：create → code → join → peers → ping → 掉线/回线观察
 
-设备侧安装（两台各做）：`cargo build --release -p osctl` 后把 `target/release/osctl` 放进 PATH（或从仓库 CI 产物取）。
+设备侧安装（两台各做）：`cargo build --release -p osctl` 后把 `target/release/osctl` 放进 PATH（本 workspace 无 CI 产物分发，宿主构建即唯一来源）。
 
 ```bash
 # A（创建设备）
@@ -277,7 +281,7 @@ journalctl -u oschat-hub --since -5m --no-pager > capture-hub-<n>.log
 | # | 注入 | 复现命令 | 设备侧原始报错（粘贴） | hub 侧原始日志（粘贴） | 预判映射/备注 |
 |---|------|----------|------------------------|------------------------|----------------|
 | 1 | **错 secret join** | B 正常 `osctl join` 后，编辑 `~/Library/Application Support/oschat/oschat.toml` 把 `secret` 改为错误值，再 `osctl peers --wait 30`（不跑 serve）；完成后还原 | `osctl peers` 表格 LAST_ERROR 列 + stderr 差值行（若实例启动即失败则记录整行 stderr） | capture-hub-1.log：peering 认证拒绝段 | 预期链路不通 → dial 侧 `NoOverlayRoute`/超时族（error.rs:17-35）；**是否出现真正的 handshake 形态是本采集核心**。若 latest_error 令 `osctl` 报「网络实例启动失败」（Config 折叠，run.rs:55）记之 |
-| 2 | **过期码** | A 出码后在 VPS 把码置过期（或直接等 24h）：`sqlite3 /opt/ace/apps/oschat/intro.sqlite "UPDATE circles SET code_expires_at = CAST(strftime('%s','now') AS INTEGER) - 1 WHERE code='<码>';"`；B 执行 `osctl join <该码> --name X`，随后 `curl` 取原始体：`curl -si -X POST https://oschat.alleyfrost.cn/intro/v1/circles/<码>/redeem -H 'content-type: application/json' -d '{"display_name":"probe","platform":"macos"}'` | osctl 中文行 + curl 原始响应（期望 `410 {"error":"code_expired"}`——首碰即置 expired，重复探测仍答 expired，api.rs:249-263） | （intro-svc 侧：journalctl -u oschat-intro，可空） | 走 HTTP 错误族非 Handshake；校验 osctl 文案表 main.rs:147 与服务端变体串对齐；限速 3/min 计入（别连打 4 次触发 429，除非顺带采 rate_limited 形态） |
+| 2 | **过期码** | **先在 A 上 `osctl code refresh` 重签发一张未消耗的新 active 码**（评审 I2：按文档顺序 §6.1 的旧码已被 B 的 join 置 `used`，而 redeem 先查 used 再查过期——api.rs:246-248——直接改旧码只会得 410 `code_used`，等 24h 也一样，永远采不到 code_expired）。随后在 VPS 把**新码**置过期（新码直接等 24h 自然过期亦可，但 UPDATE 立即生效）：`sqlite3 /opt/ace/apps/oschat/intro.sqlite "UPDATE circles SET code_expires_at = CAST(strftime('%s','now') AS INTEGER) - 1 WHERE code='<新码>';"`；B 执行 `osctl join <新码> --name X`，随后 `curl` 取原始体：`curl -si -X POST https://oschat.alleyfrost.cn/intro/v1/circles/<新码>/redeem -H 'content-type: application/json' -d '{"display_name":"probe","platform":"macos"}'` | osctl 中文行 + curl 原始响应（期望 `410 {"error":"code_expired"}`——active 新码首碰即置 expired，重复探测仍答 expired，api.rs:249-263） | （intro-svc 侧：journalctl -u oschat-intro，可空） | 走 HTTP 错误族非 Handshake；校验 osctl 文案表 main.rs:147 与服务端变体串对齐；限速 3/min 计入（别连打 4 次触发 429，除非顺带采 rate_limited 形态） |
 | 3 | **hub 停机时 peers** | 两台 serve 均在线互见后：`systemctl stop oschat-hub`；A 侧观察 EVENT 行；B 跑 `osctl peers --wait 30`；采毕 `systemctl start oschat-hub` 并复测回线 | A 的 `EVENT n dev-2 offline` 时刻（停机→离线判定应 ≤~15s+心跳，记实测秒数）；B 的表格 LAST_ERROR + stderr（bake-in：`unreachable: NoOverlayRoute…` 或 timeout 族） | capture-hub-3.log：停机前连接段 + 重启后重连段 | 验证「hub=单点中转，停机→全断、恢复→自动重连」与 error.rs NoOverlayRoute→Unreachable（error.rs:20）映射；重连 backoff 1→2→4→8→16→30s（osnet/src/control.rs:44-49）记实测回线耗时 |
 
 回填去向：表 + `capture-hub-*.log` 归档到本文件同级的采集记录（或贴进补丁任务的 brief）；补丁任务范围 = `crates/osnet/src/error.rs` 增加/收窄 Handshake 分支（现 34 行兜底 Timeout）+ `osctl/src/run.rs` 对应文案（如需第四类）。**采集完成前不动 error.rs**。
@@ -302,7 +306,7 @@ VPS：systemctl stop oschat-intro
 口径说明（诚实条款）：一次性 `osctl peers`/`ping` 是全新进程，**必须**联网拉 roster（无本地缓存回退，run.rs:312-330 的 `loaded` 判定与引导行），所以 intro-svc 停机期间它俩会报「设备名单拉取失败（intro 服务无响应）」——这是观测工具的形态，不是组网回滚失败。回滚判据只认常驻 serve 的 STATE/EVENT 行。
 
 其余回滚事实：
-- **数据**：全部状态在 `/opt/ace/apps/oschat/intro.sqlite`（WAL）。备份：`sqlite3 ... ".backup '/opt/ace/apps/oschat/intro.backup.sqlite'"`。schema 启动时自建（db.rs:53-55），回滚旧版二进制直接跑，无迁移脚本。
+- **数据**：全部状态在 `/opt/ace/apps/oschat/intro.sqlite`（WAL）。备份：`sqlite3 ... ".backup '/opt/ace/apps/oschat/intro.backup.sqlite'"`。schema 启动时自建（db.rs:53-55），回滚旧版二进制直接跑，无迁移脚本。**敏感注意（评审 I1）**：库内 `circles.secret` 是全部圈子的明文 network secret（api.rs:148-152、304），`devices.device_token` 同为长期凭证——intro.sqlite 与其 `.backup` 均按私钥级保护：`chmod 0600` 两个文件，备份产物不上传对象存储/同步盘、不落任何明文副本。
 - **服务回滚顺序**：换 `/opt/ace/apps/oschat/bin/intro-svc` → `systemctl restart oschat-intro`。nginx/hub 不需要动（契约端点集在 M1 内不变）。
 - **hub 停机 ≠ intro 停机**：hub 停 = 已组网断中转（§6.2 第 3 步实测），intro 停 = 仅新 join/新设备观测不可用。两进程互不依赖，可分别重启。
 - 设备侧彻底重来：删 `oschat.toml` 即回到未入网态；圈子侧旧设备行留在 roster（M1 无移除端点，roster.rs:160 注释），换 secret 重新 create 即等效「重建圈子」。
