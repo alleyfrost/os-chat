@@ -292,9 +292,28 @@ use easytier::instance::factory::native_cli_instance_manager;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const CFG_A: &str = /* 与 loopback.rs 完全一致的 A 配置 */ "";
-const CFG_B: &str = /* 与 loopback.rs 完全一致的 B 配置 */ "";
-// 实现时把 loopback.rs 的两段 r#"..."# 原文粘贴到这里（跨文件不共享，探针宁复制不抽象）
+const CFG_A: &str = r#"
+hostname = "probe-a"
+instance_name = "probe-a"
+ipv4 = "10.77.0.1/24"
+listeners = ["tcp://0.0.0.0:21001"]
+
+[network_identity]
+network_name = "m0-probe"
+network_secret = "m0-probe-secret"
+"#;
+
+const CFG_B: &str = r#"
+hostname = "probe-b"
+instance_name = "probe-b"
+ipv4 = "10.77.0.2/24"
+peer = [{ uri = "tcp://127.0.0.1:21001" }]
+
+[network_identity]
+network_name = "m0-probe"
+network_secret = "m0-probe-secret"
+"#;
+// 与 loopback.rs 中两段完全一致（探针宁复制不抽象，不建共享模块）
 
 #[derive(Parser)]
 struct Args {
