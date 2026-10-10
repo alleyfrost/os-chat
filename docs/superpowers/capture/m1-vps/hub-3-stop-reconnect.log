@@ -1,0 +1,8 @@
+== hub stop (旧进程末段) 20:35:30-34 ==
+Oct 10 20:35:32 iZbp1hfdgpn38gziauefvjZ easytier-core[1800667]: 2026-10-10T12:35:32.102Z DEBUG easytier_core::peers::foreign_network: foreign network manager send rpc to peer: 535000887
+Oct 10 20:35:34 iZbp1hfdgpn38gziauefvjZ easytier-core[1800667]: 2026-10-10T12:35:34.323Z DEBUG easytier_core::peers::foreign_network: drop foreign network entry self.my_peer_id=1041700729 self.network=NetworkIdentity { network_name: "oschat-74a2aec3", network_secret: None, network_secret_digest: Some([44, 157, 67, 172, 95, 229, 29, 43, 53, 224, 128, 189, 247, 155, 221, 131, 181, 68, 103, 16, 190, 99, 30, 111, 27, 191, 73, 76, 238, 67, 86, 60]) }
+Oct 10 20:35:34 iZbp1hfdgpn38gziauefvjZ easytier-core[1800667]: 2026-10-10T12:35:34.324Z DEBUG easytier_core::peers::foreign_network: drop rpc transport for foreign network manager, my_peer_id: 1041700729
+== hub 重启后首个设备 peering ==
+Oct 10 20:36:33 iZbp1hfdgpn38gziauefvjZ easytier-core[1801929]: 2026-10-10T12:36:33.852Z INFO  easytier_core::peers::peer_manager: handshake as server with foreign network, new peer id: 2722432594, peer id in foreign manager: Some(2722432594) peer_id=Some(2722432594) network_name="oschat-74a2aec3"
+Oct 10 20:36:33 iZbp1hfdgpn38gziauefvjZ easytier-core[1801929]: 2026-10-10T12:36:33.853Z INFO  easytier_core::peers::foreign_network: add peer to foreign network manager e=PeerAdded(535000887)
+Oct 10 20:36:34 iZbp1hfdgpn38gziauefvjZ easytier-core[1801929]: 2026-10-10T12:36:34.391Z INFO  easytier_core::peers::peer_manager: handshake as server with foreign network, new peer id: 2722432594, peer id in foreign manager: Some(2722432594) peer_id=Some(2722432594) network_name="oschat-74a2aec3"

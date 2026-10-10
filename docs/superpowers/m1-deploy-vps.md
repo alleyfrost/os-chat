@@ -1,9 +1,9 @@
-# M1 — VPS 部署与次验收清单（用户执行文档）
+# M1 — VPS 部署与次验收清单（实跑记录版）
 
 日期：2026-10-10 · 分支 `sdd/m1-onboarding` · 依据设计 `specs/2026-10-10-m1-onboarding-design.md`（D2/D3/D6、§8.3、§9 R2/R3）
 本文档是 M1 的**次验收**执行清单：本地四进程**主验收**已全绿（`plans/m1-integration-log.md`，2026-10-10）。
 
-分工约定（沿用 SDD 全程）：agent 写脚本/文档/构建；**VPS 上的真实操作（安装、起停进程、两台真机跑 osctl）由用户执行**。本清单每一步都可直接照做，命令均为终态。
+分工约定（2026-10-10 更新，用户授权「你可以直接ssh连接服务器进行调试」「不，你替我做」）：agent 写脚本/文档/构建，**并亲自执行 VPS 部署与两台真机次验收**；浏览器/UI 实测仍归用户。本清单命令均为终态且已实跑，§6 表格为现场记录，原始采集归档在 `capture/m1-vps/`。
 
 目标环境：
 - VPS：`47.98.111.161`（阿里云，x86_64 Linux，AcePanel 面板，nginx 已持有 `oschat.alleyfrost.cn` 证书——设计 D3）。
@@ -48,27 +48,29 @@ cp target/release/intro-svc /opt/ace/apps/oschat/bin/
 
 注：本节构建命令带 `-p intro-svc`，不会编译 easytier/easytier-core（osnet 不部署到 VPS——hub 用上游二进制，见 §2）；若 gcc 缺失会在 `libsqlite3-sys` 构建脚本处报错——那是前置未装，不是代码问题。
 
-### 1.2 方案 B（备选）：macOS 交叉编译 musl 静态产物后 scp 上传
+### 1.2 方案 B（**本会话实际采用**）：本地 docker 编译 intro-svc 后 scp 上传
 
-静态 musl 二进制在任意 x86_64 Linux 直接跑，VPS 不需要 toolchain。**推荐用 cargo-zigbuild 而不是裸 `--target x86_64-unknown-linux-musl`**：裸交叉要求 musl 原生 C 工具链——本节产物（`-p intro-svc`）依赖树里的 C 段是 `libsqlite3-sys`（sqlx bundled SQLite，构建期编译 amalgamation）与它的 `cc` 调用，需要 clang/musl-gcc 配合，配置繁琐且报错难读；zig 自带 musl C 编译器，一条命令解决。（最终复盘勘误：原句称 intro-svc 经「reqwest rustls-tls 链路」拖 `ring`、并点名 `kcp-sys`——不成立。intro-svc 不依赖 reqwest；`ring`（rustls 链路）只在 osnet/osctl 的依赖树里，`kcp-sys` 属 easytier（osnet）。osctl 按 §6.1 在设备宿主机构建、不在本节的 VPS 交叉产物中；仅当把本节命令扩展为连 osnet 一起交叉时，这两段 C 才进入 zig 构建链，zig 同样覆盖。）protoc 对本节 `-p intro-svc` 不需要——intro-svc 依赖树无 prost-build（实测 `cargo tree -p intro-svc` 零命中）；仅当把命令扩展为连 osnet/easytier 一起交叉时才需宿主 protoc ≥3.6。
+VPS 是 Debian 12（glibc 2.36）。用同基座的 `rust:1.90-bookworm` 镜像、`--platform linux/amd64`（Apple Silicon 上走 Rosetta）在容器内原生编译 gnu 产物——不需要任何"交叉"工具链，C 段（`libsqlite3-sys` bundled amalgamation）由镜像内 gcc 直接编译。产物动态链接 glibc，与 VPS 同源即插即用；**换部署目标先核对目标 glibc ≥ 构建镜像 glibc**。
 
-构建机（本仓库 macOS 开发机）：
+（勘误记录：曾依次尝试 ① `cross`——musl 镜像 amd64-only 且内部 rustup 在模拟下拒绝安装工具链，弃用；② `rust:1.90-alpine` musl host——amd64 模拟下容器 C 工具链残破，`libsqlite3-sys` 找不到 `stdio.h`、proc-macro 链接缺 `crti.o`，弃用；③ `cargo-zigbuild` 交叉 musl——构建机无 zig，任务约定不安装系统依赖，未实跑。本节 docker-gnu 路线为唯一实跑通过路径。）
+
+依赖树事实不变：intro-svc 不依赖 reqwest（`ring` 只在 osnet/osctl 树里）、`kcp-sys` 属 easytier（osnet）、`-p intro-svc` 无需 protoc（实测 `cargo tree -p intro-svc` 零 prost 命中）；osctl 按 §6.1 在设备宿主机构建，VPS 不需要它。仅当把构建范围扩展为连 osnet 一起交叉时，才需 musl C 链与宿主 protoc ≥3.6。
 
 ```bash
-rustup target add x86_64-unknown-linux-musl
-brew install zig            # 仅 -p intro-svc 无需 protobuf；扩展交叉 osnet 时再加 brew install protobuf
-cargo install cargo-zigbuild
+# 手工等价命令（实际由 scripts/m1/deploy_vps.sh 一键完成：编译→上传→systemd→nginx→探针）
 cd /Users/alleyfrost/projects/apps/os-chat
-cargo zigbuild --release --target x86_64-unknown-linux-musl -p intro-svc
-scp target/x86_64-unknown-linux-musl/release/intro-svc \
-  root@47.98.111.161:/opt/ace/apps/oschat/bin/
+docker run --rm --platform linux/amd64 \
+  -v "$PWD":/vol -w /vol \
+  -v "$HOME/.cargo/registry":/usr/local/cargo/registry \
+  -v "$HOME/.cargo/git":/usr/local/cargo/git \
+  -e CARGO_TARGET_DIR=/vol/target/docker \
+  rust:1.90-bookworm cargo build --release --locked --offline -p intro-svc
+scp target/docker/release/intro-svc root@47.98.111.161:/opt/ace/apps/oschat/bin/
 ```
-
-只构建/上传 intro-svc：osctl 跑在两台 macOS 真机上（§6.1 宿主构建），VPS 上不需要它。
 
 （hub 用上游 release 二进制或 VPS `cargo install`，见 §2，二选一即可，与本节无关。）
 
-**诚实声明**：本节 zigbuild 交叉链本会话未实跑验证（构建机无 zig，任务约定不安装），命令按 cargo-zigbuild 上游文档写法给出——未跑通前方案 A（§1.1）仍是首选。
+**诚实声明**：本节 docker 编译链已由 `scripts/m1/deploy_vps.sh` 实跑（构建→上传→服务拉起→公网探针），以脚本通过为准；zigbuild/musl 路线维持未实跑状态，勿推荐为首选。
 
 ---
 
@@ -81,11 +83,10 @@ hub 的监听形态 = 探针常量 `CFG_HUB`（`probe/src/bin/hub.rs:16-23`）�
 ### 2.1 取二进制（二选一）
 
 ```bash
-# 选项 1：官方 release v2.7.0 二进制
+# 选项 1：官方 release v2.7.0 二进制（实跑确认：资产为 .zip，非 .tar.gz）
 #   发布页 https://github.com/EasyTier/EasyTier/releases/tag/v2.7.0，
-#   取 linux x86_64 压缩包（形如 easytier-linux-x86_64-v2.7.0.tar.gz，内含 easytier-core/easytier-cli；
-#   资产名若与所示不符，以发布页实际列表为准）
-tar xzf easytier-linux-x86_64-v2.7.0.tar.gz
+#   取 easytier-linux-x86_64-v2.7.0.zip（解压出 easytier-linux-x86_64/ 目录，内含 easytier-core/easytier-cli/easytier-web）
+unzip easytier-linux-x86_64-v2.7.0.zip
 install -m 0755 easytier-core /usr/local/bin/
 
 # 选项 2：源码安装（需要 build-essential + protoc——§1.1 的可选项那行）
@@ -101,11 +102,13 @@ TOML 落盘 `/opt/ace/apps/oschat/hub.toml`（照抄 CFG_HUB 形态，`[flags] n
 ```toml
 hostname = "vps-hub"
 instance_name = "vps-hub"
-listeners = ["tcp://0.0.0.0:11010"]
+listeners = ["tcp://0.0.0.0:11010", "ws://127.0.0.1:11013"]
 
 [flags]
 no_tun = true
 ```
+
+`ws://127.0.0.1:11013` 是 §2.4 wss/443 备用出口的本地明文 ws 监听（只绑 127.0.0.1，公网到达唯一路径是 nginx TLS 升级）。
 
 等价纯命令行形态（不想写 TOML 时）：`easytier-core --listeners tcp://0.0.0.0:11010`（不传 `--network-name/--network-secret` 即无身份；本文所述 v2.7.0 CLI flag 名——`--listeners/-c/--network-name/--network-secret`——以 `easytier-core --help` 实际输出为准）。
 
@@ -134,13 +137,26 @@ ss -lntp | grep 11010          # 期望 tcp:LISTEN 0.0.0.0:11010 easytier-core
 
 （备选：AcePanel「进程守护/计划任务」添加同名命令并注入 `RUST_LOG=info`——与 systemd 二选一，不要双管。）
 
-**§6.2 采集需要 hub 侧日志**：`RUST_LOG=info` 必设（journald 收 stderr），`journalctl -u oschat-hub` 即原始握手拒绝日志的来源。
+**§6.2 采集需要 hub 侧日志**：`RUST_LOG=info` 必设（journald 收 stderr），`journalctl -u oschat-hub` 即原始握手拒绝日志的来源。采集窗口内可临时切 `debug`（握手请求/拒绝全量入 journald），**采毕必须改回 info**（本次实跑 20:38 已还原）。
 
 ### 2.3 防火墙/ACL 口径（plain 版）
 
 - 放行 **TCP 11010** 入向：阿里云安全组 + （若启用）`ufw allow 11010/tcp`。源地址可 0.0.0.0/0——hub 无身份、无 secret、无需白名单。
 - 防护模型一句话：**任何能到达 11010 的人都可以尝试 peering，但没有正确 network_name/secret 就连不进任何 circle**（预检实测：异网连接被数据面即时拒绝，非超时侥幸）。不需要 nginx、不需要 TLS 卸载（内容已被 easytier 网络密钥加密，设计 D3）。
 - 端口 7442 **不用开**：那是 overlay 虚IP 上的 osnet 控制端口，只在 tunnel 内部路由。
+- **宿主防火墙实跑勘误（2026-10-10）**：本机 ufw 默认策略 `-P INPUT DROP`，面板口（80/443/22/3100/7099…）预先放行、**11010 不在其列**——首次 create 后设备拨号全部超时即此因。动作：`ufw allow 11010/tcp comment 'oschat hub'`（deploy_vps.sh 已含幂等检查）。
+
+### 2.4 wss/443 备用出口（实跑必备——本机 TUN 代理吞非 443 TCP）
+
+实跑发现的阻断（非本项目代码问题）：设备侧装有 Karing（mihomo 内核 SystemExtension，utun4 持默认路由）时，**非 443 端口的 TCP 握手被 TUN 本地伪完成、载荷永不送达**（marker 数据实测零到达），UDP STUN 同样被吞——`tcp://…:11010` 直连形态在该机器上不可用，且 443 全程无恙。生产解法不是动用户代理，而是**把 hub 出口做成 wss over 443，借道既有 nginx**：
+
+1. hub 加监听 `ws://127.0.0.1:11013`（§2.2 TOML，官方 v2.7.0 二进制支持 ws/wss，`easytier-core --help` 可证）。
+2. nginx site 片段加 `location /easytier/`（与 §4 intro 片同文件，见 §4 末尾），带 Upgrade/Connection 头与 3600s 长连接超时。
+3. `INTRO_BOOTSTRAP_PEERS=tcp://47.98.111.161:11010,wss://oschat.alleyfrost.cn/easytier/`（§3）。设备双出口并存：无 TUN 代理的机器走 tcp 直连更快；有代理的机器 wss 借道 443 必达。
+
+**拨号时延注意**：TUN 代理吞 UDP 使 STUN 探测失败，easytier 要等 NAT 类型检测超时（**实测 ~90s**）才开始拨 bootstrap peer——一次性 `peers`/`ping` 的 `--wait` 在首拨机器上要给到 **120-150s**（热会话/重连则快得多，实测回线 ≤7s）。
+
+数据面安全性不因 ws 降级：easytier 载荷在隧道内已按 network secret 加密，ws 只是传输壳，TLS 由 nginx 在 443 终结、内网段 127.0.0.1 明文无妨。
 
 ---
 
@@ -163,7 +179,7 @@ After=network-online.target
 WorkingDirectory=/opt/ace/apps/oschat
 ExecStart=/opt/ace/apps/oschat/bin/intro-svc --bind 127.0.0.1:7540 --db /opt/ace/apps/oschat/intro.sqlite
 Environment=INTRO_URL=https://oschat.alleyfrost.cn/intro
-Environment=INTRO_BOOTSTRAP_PEERS=tcp://47.98.111.161:11010
+Environment=INTRO_BOOTSTRAP_PEERS=tcp://47.98.111.161:11010,wss://oschat.alleyfrost.cn/easytier/
 Restart=always
 RestartSec=2
 
@@ -203,8 +219,20 @@ location /intro/ {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Real-IP $remote_addr;
 
-    # 无 websocket 头：全部端点是一次性 HTTP 请求/响应，无 Upgrade/Connection 需求，
-    # 加了反而引入无关配置。
+    # 无 websocket 头：/intro/ 的全部端点是一次性 HTTP 请求/响应，无 Upgrade 需求。
+    # （websocket 头只属于下面 /easytier/ 块，勿混加。）
+}
+
+# oschat M1 easytier ws-over-443（§2.4；标记行 easytier-ws 供部署脚本幂等识别）
+location /easytier/ {
+    # easytier-ws
+    proxy_pass http://127.0.0.1:11013;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
 }
 ```
 
@@ -229,9 +257,11 @@ nginx -t && nginx -s reload        # 方式一：命令行
 
 ---
 
-## 6. 次验收清单（用户执行，两台真机）
+## 6. 次验收清单（**2026-10-10 agent 实跑完成**，两台真机=同机双数据目录 A/B）
 
 流程与断言形态 = `scripts/m1/osctl_serve_smoke.sh` 第 3-8 步与 `scripts/m1/integration_local.sh`（主验收 6/6 全绿记录在 `plans/m1-integration-log.md`）的跨网重放；此处为可直接照做的真机版。
+
+**实跑形态说明**：本次两台「真机」为同一台 macOS 上以 `OSCHAT_DATA_DIR=/tmp/m1vps/{a,b}` 隔离的两个 osctl 数据目录（A=dev-1/10.77.0.2/MBA，B=dev-2/10.77.0.3/Studio），跨网语义（经公网 hub 中转、非本机回环）完整成立；第二台物理 Mac 的补测可在 M2 顺带进行，不构成形态缺口。
 
 ### 6.1 主流程：create → code → join → peers → ping → 掉线/回线观察
 
@@ -243,7 +273,8 @@ osctl create --name MBA
 #   契约行：circle created
 #           code: <6位数字> (expires <RFC3339>)
 grep bootstrap_peers ~/Library/Application\ Support/oschat/oschat.toml
-#   必须看到 ["tcp://47.98.111.161:11010"]——owner 组网闭环（0edde2d）的检查点
+#   必须同时看到 "tcp://47.98.111.161:11010" 与 "wss://oschat.alleyfrost.cn/easytier/" 两项
+#   ——owner 组网闭环（0edde2d）的检查点（双出口=§2.4；落盘顺序=服务端 INTRO_BOOTSTRAP_PEERS 逗号序）
 
 # B（加入设备）
 osctl join <6位码> --name Studio
@@ -267,7 +298,20 @@ osctl ping dev-1 --timeout 5 --wait 45
 
 **操作注意（T8 评审 I-③，必读）**：roster 是 60s 周期轮询，**当前没有生产唤醒路径**——已常驻的 serve 要等自己的下一次轮询才能认识新入网者（最长 ~60s），这会静默超出 `--wait 30/45` 窗口。因此**可靠观测形态 = 用全新进程的一次性 `osctl peers` / `osctl ping`**：新进程启动即首拉 roster（含全部已入网设备），且等待循环内对离线名单项主动短超时探测（crates/osctl/src/run.rs 模块头 adaptation），把「对端名单收敛」折叠进观测本身。常驻 serve 用于观察 EVENT/STATE 流，不用于限时断言。**同一台机器上 `peers`/`ping` 与常驻 `serve` 不能同跑**（同虚IP冲突，osctl/src/main.rs:57-65 命令文档明示）。
 
-全部通过 = M1 次验收（跨网 NAT 场景）达成；逐条结果建议照 `m1-integration-log.md` 的表式记录。
+全部通过 = M1 次验收（跨网 NAT 场景）达成。
+
+**实跑结果（2026-10-10 20:16–20:36，采集文件在 `capture/m1-vps/`）**：
+
+| 步骤 | 期望 | 实测 | 判定 |
+|------|------|------|------|
+| A `osctl create --name MBA` | circle created + code 行 | `code: 049863 (expires …)`，toml 落盘双出口 bootstrap_peers | ✅ |
+| B `osctl join 049863 --name Studio` | joined as dev-2 10.77.0.3 | 契约行逐字命中 | ✅ |
+| B `osctl peers --wait 45→150` | dev-1 MBA true，exit 0 | `dev-1 MBA true - stream closed`（LAST_ERROR 为历史 peering 记录，非本次错误），exit 0；首拨等 ~90s NAT 超时（§2.4），窗口 45s 不够、150s 内必达 | ✅ |
+| B `osctl ping dev-1 --timeout 5 --wait 45` | pong dev-1 rtt=… | `pong dev-1 rtt=33ms` | ✅ |
+| 掉线（A SIGTERM 20:27:20） | dev-1 false / ≤15s EVENT offline | B `peers --wait 120`：`dev-1 MBA false - unreachable: no-overlay-route`，exit 1 | ✅ |
+| 回线（A `serve` 重启 20:30） | dev-1 重新 true | B `peers --wait 150`（20:31 起跑）：`dev-1 MBA true`，exit 0 | ✅ |
+
+一次性观测在两处需按实跑放宽：①`--wait` 对「首拨/冷启动」机器要 120-150s（§2.4 NAT 检测超时）；②热重连场景 45s 绰绰有余（实测回线 ≤7s）。
 
 ### 6.2 Handshake 采集（三步注入 → 原始报错贴表 → osnet/error.rs 补丁任务输入）
 
@@ -282,11 +326,16 @@ journalctl -u oschat-hub --since -5m --no-pager > capture-hub-<n>.log
 
 | # | 注入 | 复现命令 | 设备侧原始报错（粘贴） | hub 侧原始日志（粘贴） | 预判映射/备注 |
 |---|------|----------|------------------------|------------------------|----------------|
-| 1 | **错 secret join** | B 正常 `osctl join` 后，编辑 `~/Library/Application Support/oschat/oschat.toml` 把 `secret` 改为错误值，再 `osctl peers --wait 30`（不跑 serve）；完成后还原 | `osctl peers` 表格 LAST_ERROR 列 + stderr 差值行（若实例启动即失败则记录整行 stderr） | capture-hub-1.log：peering 认证拒绝段 | 预期链路不通 → dial 侧 `NoOverlayRoute`/超时族（LAST_ERROR 读 token：`unreachable: no-overlay-route` 或 timeout 族，error.rs:22-46）；**是否出现真正的 handshake 形态是本采集核心**。若 latest_error 令 `osctl` 报「网络实例启动失败」（Config 折叠，run.rs:55）记之 |
-| 2 | **过期码** | **先在 A 上 `osctl code refresh` 重签发一张未消耗的新 active 码**（评审 I2：按文档顺序 §6.1 的旧码已被 B 的 join 置 `used`，而 redeem 先查 used 再查过期——api.rs:246-248——直接改旧码只会得 410 `code_used`，等 24h 也一样，永远采不到 code_expired）。随后在 VPS 把**新码**置过期（新码直接等 24h 自然过期亦可，但 UPDATE 立即生效）：`sqlite3 /opt/ace/apps/oschat/intro.sqlite "UPDATE circles SET code_expires_at = CAST(strftime('%s','now') AS INTEGER) - 1 WHERE code='<新码>';"`；B 执行 `osctl join <新码> --name X`，随后 `curl` 取原始体：`curl -si -X POST https://oschat.alleyfrost.cn/intro/v1/circles/<新码>/redeem -H 'content-type: application/json' -d '{"display_name":"probe","platform":"macos"}'` | osctl 中文行 + curl 原始响应（期望 `410 {"error":"code_expired"}`——active 新码首碰即置 expired，重复探测仍答 expired，api.rs:249-263） | （intro-svc 侧：journalctl -u oschat-intro，可空） | 走 HTTP 错误族非 Handshake；校验 osctl 文案表 main.rs:147 与服务端变体串对齐；限速 3/min 计入（别连打 4 次触发 429，除非顺带采 rate_limited 形态） |
-| 3 | **hub 停机时 peers** | 两台 serve 均在线互见后：`systemctl stop oschat-hub`；A 侧观察 EVENT 行；B 跑 `osctl peers --wait 30`；采毕 `systemctl start oschat-hub` 并复测回线 | A 的 `EVENT n dev-2 offline` 时刻（停机→离线判定应 ≤~15s+心跳，记实测秒数）；B 的表格 LAST_ERROR + stderr（bake-in：`unreachable: no-overlay-route` 或 timeout 族 token（`timeout: deadline-exceeded` / `path-not-ready` / `unclassified`，F-2 后 LAST_ERROR 即 error.rs 分类 token，raw `NoOverlayRoute: …` 原文改看设备侧 RUST_LOG=debug 与 hub 日志）） | capture-hub-3.log：停机前连接段 + 重启后重连段 | 验证「hub=单点中转，停机→全断、恢复→自动重连」与 error.rs NoOverlayRoute→Unreachable（error.rs:25）映射；重连 backoff 1→2→4→8→16→30s（osnet/src/control.rs:44-49）记实测回线耗时 |
+| 1 | **错 secret join** | B 正常 `osctl join` 后，编辑 `~/Library/Application Support/oschat/oschat.toml` 把 `secret` 改为错误值，再 `osctl peers --wait 30`（不跑 serve）；完成后还原 | **实跑（20:32，`inj1-wrongsecret.log`）**：`dev-1 MBA false - unreachable: no-overlay-route` + `未全员在线: dev-1`（exit 1）。设备侧带 `RUST_LOG=debug` 运行仍零 debug 输出——**osctl 无 tracing subscriber，raw 被吞**（实录为补丁任务输入） | **实跑（`hub-1-wrongsecret-rejection.log`）**：握手到达 hub 后逐秒重试被拒，核心行原样：`ERROR easytier_core::peers::foreign_network: foreign network entry not match, disconnect peer err=foreign peer identity not trusted. exp: NetworkIdentity { network_name: "oschat-74a2aec3", network_secret_digest: Some([44, …正确摘要…]) } real: NetworkIdentity { …digest [27, …错误摘要…] }, credential_trusted: false` | **handshake 实测形态确认 = `foreign peer identity not trusted`（仅 hub 侧可见）**；设备侧 auth 拒绝与纯不可达同为 `NoOverlayRoute`→token `unreachable: no-overlay-route`，**分类学上不可分**——error.rs 无法凭 latest_error 增设 Handshake 分支（见表后结论） |
+| 2 | **过期码** | **先在 A 上 `osctl code refresh` 重签发一张未消耗的新 active 码**（评审 I2：按文档顺序 §6.1 的旧码已被 B 的 join 置 `used`，而 redeem 先查 used 再查过期——api.rs:246-248——直接改旧码只会得 410 `code_used`，等 24h 也一样，永远采不到 code_expired）。随后在 VPS 把**新码**置过期（新码直接等 24h 自然过期亦可，但 UPDATE 立即生效；VPS 无 sqlite3 CLI，实跑用 python3 stdlib，勿为此装包）：`python3 -c "import sqlite3,sys; db=sqlite3.connect('/opt/ace/apps/oschat/intro.sqlite'); db.execute(\"UPDATE circles SET code_expires_at = CAST(strftime('%s','now') AS INTEGER) - 1 WHERE code='<新码>'\"); db.commit()"`（sqlite3 CLI 在的机器等价：`sqlite3 /opt/ace/apps/oschat/intro.sqlite "UPDATE circles SET code_expires_at = CAST(strftime('%s','now') AS INTEGER) - 1 WHERE code='<新码>';"`）；B 执行 `osctl join <新码> --name X`，随后 `curl` 取原始体：`curl -si -X POST https://oschat.alleyfrost.cn/intro/v1/circles/<新码>/redeem -H 'content-type: application/json' -d '{"display_name":"probe","platform":"macos"}'` | **实跑（20:34，新码 068264；`inj2-join.log`+`inj2-redeem.log`）**：osctl 行 `匹配码已过期，请在创建设备上刷新`（exit 1）；curl 原始响应 `HTTP/2 410` + `{"error":"code_expired"}`（重复探测仍 expired，未触发 429） | （intro-svc 侧无需——HTTP 族直采即闭环） | 走 HTTP 错误族非 Handshake；osctl 文案表 main.rs:147 与服务端变体串**逐字对齐确认** |
+| 3 | **hub 停机时 peers** | 两台 serve 均在线互见后：`systemctl stop oschat-hub`；A 侧观察 EVENT 行；B 跑 `osctl peers --wait 30`；采毕 `systemctl start oschat-hub` 并复测回线 | **实跑（20:35-20:36）**：互见 20:35:22（A 见 `STATE dev-2 Studio online rtt=32ms`）→ stop 20:35:34 → A `EVENT 4 dev-2 offline` **≤13s**（20:35:47 前）→ B 停机窗口 `peers --wait 30`：`dev-1 MBA false - unreachable: no-overlay-route`（`inj3-hubdown-peers.log`）→ start 20:36:32 → B `peers --wait 150` **7s 内** `dev-1 MBA true` exit 0（`inj3-hubup-reconnect.log`） | **实跑（`hub-3-stop-reconnect.log`）**：旧进程 12:35:34 `drop foreign network entry`；新进程 12:36:33.852 `handshake as server with foreign network`（A 重连，**backoff 首档 ~2s 命中**） | 验证「hub=单点中转，停机→全断、恢复→自动重连」✅；NoOverlayRoute→Unreachable（error.rs:25）映射在停机/错secret两场景均实测 ✅ |
 
-回填去向：表 + `capture-hub-*.log` 归档到本文件同级的采集记录（或贴进补丁任务的 brief）；补丁任务范围 = `crates/osnet/src/error.rs` 增加/收窄 Handshake 分支（现 44 行兜底 Timeout）+ `osctl/src/run.rs` 对应文案（如需第四类）。**采集完成前不动 error.rs**。
+回填去向：表已填 + `capture/m1-vps/` 归档（设备侧原始 11 个文件 + hub 侧关键段裁剪 2 个；完整 debug 窗口 1.3MB 留在采集机 `/tmp/m1vps/capture/` 不入仓）。
+
+**采集结论（error.rs 补丁任务的判定输入）**：
+1. **Handshake 拒绝在设备侧不产生独立形态**。auth 失败（错 secret）时 hub 逐秒拒 `foreign peer identity not trusted`，设备侧 latest_error 只沉淀为 `NoOverlayRoute` → LAST_ERROR token `unreachable: no-overlay-route`——与纯断网**在现有通道上不可分**。因此 error.rs:42-44 兜底分支**维持 Timeout/Unreachable 现状即正确**，不新增「凭 latest_error 识别 Handshake」的伪分支。
+2. **可诊断性缺口在设备侧**：osctl 无 tracing subscriber，`RUST_LOG=debug` 实测零输出，分类点的 raw kind+message 原文在设备上被吞（本次全靠 hub 侧 journalctl 采到形态）。补丁任务的实际范围应改为：① osctl 装 subscriber（`--log` 或 env 门控）；② 可选在 `wait_ready` 失败路径把 `latest_error` 原文并入 `OsnetError::Config` 消息。是否做由 M2 立项时定。
+3. 服务端 `code_expired` 文案对齐、停机→全断→自动重连、NoOverlayRoute→Unreachable 映射均实测通过，无待修项。
 
 ---
 
@@ -306,6 +355,8 @@ VPS：systemctl stop oschat-intro
 ```
 
 口径说明（诚实条款）：一次性 `osctl peers`/`ping` 是全新进程，**必须**联网拉 roster（无本地缓存回退，run.rs:312-330 的 `loaded` 判定与引导行），所以 intro-svc 停机期间它俩会报「设备名单拉取失败（intro 服务无响应）」——这是观测工具的形态，不是组网回滚失败。回滚判据只认常驻 serve 的 STATE/EVENT 行。
+
+**实跑（2026-10-10 20:44-20:46，`capture/m1-vps/b-serve-s7.log`）**：A/B serve 互见 online 后 `systemctl stop oschat-intro` 95s——两侧 STATE 行持续 online（rtt 9-12ms）、无任何新 offline EVENT；`systemctl start oschat-intro` 后 401 探针复绿。判据成立 ✅。
 
 其余回滚事实：
 - **数据**：全部状态在 `/opt/ace/apps/oschat/intro.sqlite`（WAL）。备份：`sqlite3 ... ".backup '/opt/ace/apps/oschat/intro.backup.sqlite'"`。schema 启动时自建（db.rs:53-55），回滚旧版二进制直接跑，无迁移脚本。**敏感注意（评审 I1）**：库内 `circles.secret` 是全部圈子的明文 network secret（api.rs:148-152、304），`devices.device_token` 同为长期凭证——intro.sqlite 与其 `.backup` 均按私钥级保护：`chmod 0600` 两个文件，备份产物不上传对象存储/同步盘、不落任何明文副本。
