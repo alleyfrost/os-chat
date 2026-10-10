@@ -48,13 +48,13 @@ cp target/release/intro-svc /opt/ace/apps/oschat/bin/
 
 ### 1.2 方案 B（备选）：macOS 交叉编译 musl 静态产物后 scp 上传
 
-静态 musl 二进制在任意 x86_64 Linux 直接跑，VPS 不需要 toolchain。**推荐用 cargo-zigbuild 而不是裸 `--target x86_64-unknown-linux-musl`**：裸交叉要求 musl 原生 C 工具链——本节产物（`-p intro-svc`）依赖树里的 C 段是 `libsqlite3-sys`（sqlx bundled SQLite，构建期编译 amalgamation）与它的 `cc` 调用，需要 clang/musl-gcc 配合，配置繁琐且报错难读；zig 自带 musl C 编译器，一条命令解决。（最终复盘勘误：原句称 intro-svc 经「reqwest rustls-tls 链路」拖 `ring`、并点名 `kcp-sys`——不成立。intro-svc 不依赖 reqwest；`ring`（rustls 链路）只在 osnet/osctl 的依赖树里，`kcp-sys` 属 easytier（osnet）。osctl 按 §6.1 在设备宿主机构建、不在本节的 VPS 交叉产物中；仅当把本节命令扩展为连 osnet 一起交叉时，这两段 C 才进入 zig 构建链，zig 同样覆盖。）构建机仍需宿主 protoc（prost-build 在构建期跑代码生成，用宿主 protoc 即可）。
+静态 musl 二进制在任意 x86_64 Linux 直接跑，VPS 不需要 toolchain。**推荐用 cargo-zigbuild 而不是裸 `--target x86_64-unknown-linux-musl`**：裸交叉要求 musl 原生 C 工具链——本节产物（`-p intro-svc`）依赖树里的 C 段是 `libsqlite3-sys`（sqlx bundled SQLite，构建期编译 amalgamation）与它的 `cc` 调用，需要 clang/musl-gcc 配合，配置繁琐且报错难读；zig 自带 musl C 编译器，一条命令解决。（最终复盘勘误：原句称 intro-svc 经「reqwest rustls-tls 链路」拖 `ring`、并点名 `kcp-sys`——不成立。intro-svc 不依赖 reqwest；`ring`（rustls 链路）只在 osnet/osctl 的依赖树里，`kcp-sys` 属 easytier（osnet）。osctl 按 §6.1 在设备宿主机构建、不在本节的 VPS 交叉产物中；仅当把本节命令扩展为连 osnet 一起交叉时，这两段 C 才进入 zig 构建链，zig 同样覆盖。）protoc 对本节 `-p intro-svc` 不需要——intro-svc 依赖树无 prost-build（实测 `cargo tree -p intro-svc` 零命中）；仅当把命令扩展为连 osnet/easytier 一起交叉时才需宿主 protoc ≥3.6。
 
 构建机（本仓库 macOS 开发机）：
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
-brew install zig protobuf
+brew install zig            # 仅 -p intro-svc 无需 protobuf；扩展交叉 osnet 时再加 brew install protobuf
 cargo install cargo-zigbuild
 cd /Users/alleyfrost/projects/apps/os-chat
 cargo zigbuild --release --target x86_64-unknown-linux-musl -p intro-svc
