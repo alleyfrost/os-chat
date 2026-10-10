@@ -1,22 +1,31 @@
-//! osctl CLI：create / join / code（Task 8 补 serve / peers / ping）。
+//! osctl CLI：create / join / code / serve / peers / ping。
 //!
 //! stdout 只出面向用户的契约行：
 //! - create：`circle created` + `code: <6位> (expires <RFC3339 UTC>)`
 //! - join：`joined as dev-N <ipv4>`
 //! - code refresh：`code: <6位> (expires <RFC3339 UTC>)`；revoke：`code revoked`
+//! - serve：事件行 `EVENT <seq> <hostname> online|offline` + 5s 快照 `STATE <host> <display> <online|offline> rtt=<n>ms`
+//! - peers：表 `HOSTNAME DISPLAY ONLINE RTT_MS LAST_ERROR`（None 打 `-`）
+//! - ping：`pong <hostname> rtt=<n>ms`
 //! 失败一律 stderr 一行中文文案（P4：表驱动映射，绝不透传上游内部错误体）+ exit 1。
 
+mod run;
+
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
 use osctl::store::SavedConfig;
+use osnet::HeartbeatConfig;
 use rand::{distr::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// OSCHAT_INTRO_URL 缺省值（spec §4：VPS nginx 反代前缀）。
 const DEFAULT_INTRO_URL: &str = "https://oschat.alleyfrost.cn/intro";
+/// 共享 HTTP 客户端超时（controller 裁决：全命令统一 15s，禁 follow redirect）。
+const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
 #[command(name = "osctl", version, about = "oschat 圈子控制命令行")]
@@ -43,7 +52,26 @@ enum Cmd {
         #[command(subcommand)]
         action: CodeAction,
     },
-    // Task 8 补：Serve / Peers / Ping
+    /// 前台常驻组网：事件行 + 5s STATE 快照，SIGTERM/ctrl_c 干净退出
+    Serve,
+    /// 一次性观测：起临时 Osnet 等全员 app_online，打表格后退出。
+    /// 无常驻 serve 时用；与本机常驻 serve 不能同虚IP并存（同机勿同跑）
+    Peers {
+        /// 等待秒数：超时仍有离线设备则 exit 1 + stderr 差值
+        #[arg(long, default_value_t = 45)]
+        wait: u64,
+    },
+    /// 一次性观测：临时 Osnet 控制面 ping 指定设备。
+    /// 无常驻 serve 时用；与本机常驻 serve 不能同虚IP并存（同机勿同跑）
+    Ping {
+        hostname: String,
+        /// 单次 ping 超时秒数
+        #[arg(long, default_value_t = 5)]
+        timeout: u64,
+        /// 等 link 上线的最长秒数
+        #[arg(long, default_value_t = 45)]
+        wait: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -337,13 +365,60 @@ async fn cmd_code(
     Ok(())
 }
 
+// ---- HTTP 客户端（controller 裁决：全命令共享一个 builder）----
+
+/// Task 7 评审遗留（reqwest Client 无超时且默认 follow redirect）→ 统一收口：
+/// 15s 总超时 + Policy::none()（intro-svc 是直连 API，任何 3xx 都按异常处理）。
+fn http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("无法初始化 HTTP 客户端")
+}
+
 async fn run(args: Args) -> Result<(), String> {
-    let client = reqwest::Client::new();
+    let client = http_client().map_err(|e| e.to_string())?;
     let dir = data_dir().map_err(|e| e.to_string())?;
-    let result = match args.cmd {
+    // 心跳参数：生产默认 5s tick；OSNET_HB_TICK_MS 仅测试/开发覆盖（from_env 单源）。
+    let hb = HeartbeatConfig::from_env();
+    // serve/peers/ping 前缀加载落盘配置（未入网 → 引导语，exit 1）。
+    let store = match &args.cmd {
+        Cmd::Create { .. } | Cmd::Join { .. } | Cmd::Code { .. } => None,
+        Cmd::Serve | Cmd::Peers { .. } | Cmd::Ping { .. } => Some(
+            SavedConfig::load(&dir)
+                .await
+                .map_err(|e| e.to_string())?,
+        ),
+    };
+    let store_ref = store.as_ref();
+    let result: Result<()> = match args.cmd {
         Cmd::Create { name } => cmd_create(&client, &intro_base(), &dir, name).await,
         Cmd::Join { code, name } => cmd_join(&client, &intro_base(), &dir, code, name).await,
         Cmd::Code { action } => cmd_code(&client, &dir, action).await,
+        Cmd::Serve => {
+            run::cmd_serve(store_ref.unwrap(), hb)
+                .await
+                .map_err(anyhow::Error::msg)
+        }
+        Cmd::Peers { wait } => {
+            run::cmd_peers(store_ref.unwrap(), hb, Duration::from_secs(wait))
+                .await
+                .map_err(anyhow::Error::msg)
+        }
+        Cmd::Ping {
+            hostname,
+            timeout,
+            wait,
+        } => run::cmd_ping(
+            store_ref.unwrap(),
+            hb,
+            hostname,
+            Duration::from_secs(timeout),
+            Duration::from_secs(wait),
+        )
+        .await
+        .map_err(anyhow::Error::msg),
     };
     result.map_err(|e| e.to_string())
 }
