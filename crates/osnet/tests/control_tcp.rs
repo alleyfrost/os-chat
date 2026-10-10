@@ -104,6 +104,20 @@ async fn wait_state_rtt(e: &ControlEngine, host: &str) -> u64 {
     }
 }
 
+/// 等 host 的出向链路真正挂上（attempt 存在、可发帧）后返回 API ping 的 RTT。
+/// online 位由首个入向帧（Hello）翻转，但拨回链路可能仍在退避重拨窗口里——
+/// 彼时 send_on 得到 Unreachable；有界等待链路收敛后 ping 必须通达（断言不放宽）。
+async fn wait_ping(e: &ControlEngine, host: &str) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(rtt) = e.ping(host, Duration::from_millis(500)).await {
+            return rtt;
+        }
+        assert!(Instant::now() < deadline, "{host} link never became pingable");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn heartbeat_online_offline_and_rtt() {
     // 快参数：tick 40ms/miss 3 → 离线判定 120ms；全测试预算 <3s
@@ -123,8 +137,8 @@ async fn heartbeat_online_offline_and_rtt() {
         eb.peers().iter().find(|p| p.hostname == "dev-2").unwrap().rtt_ms.is_none(),
         "non-pinger must not produce heartbeat RTT"
     );
-    // 3. ping API（pinger 与非 pinger 都能拿到 RTT）
-    let rtt = eb.ping("dev-2", Duration::from_secs(2)).await.unwrap();
+    // 3. ping API（pinger 与非 pinger 都能拿到 RTT；非 pinger 侧先等有向链路挂上）
+    let rtt = wait_ping(&eb, "dev-2").await;
     assert!(rtt < 1000, "rtt {rtt}ms");
     // 4. B 下线（显式 stop 接口）→ A 侧 120ms 级判离线，不应等 60s
     eb.stop();
@@ -155,9 +169,11 @@ async fn peer_events_online_then_offline() {
     })
     .await;
     online.expect("two Online events within 3s");
-    // send_hint 不破坏链路：hint 后 API ping 仍通
+    // send_hint 不破坏链路：hint 后 API ping 仍通。先等 eb 出向链路挂上（online 翻转
+    // 只证明有入向帧，ping 需要可写的出向 attempt）。
+    wait_ping(&eb, "dev-2").await;
     ea.send_hint();
-    let rtt = eb.ping("dev-2", Duration::from_secs(2)).await.unwrap();
+    let rtt = wait_ping(&eb, "dev-2").await;
     assert!(rtt < 1000, "rtt after hint {rtt}ms");
     // stop → 对侧快速 Offline（tick 40ms 语义：~120ms 判定，1s 上限充裕）
     eb.stop();

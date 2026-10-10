@@ -49,7 +49,6 @@ async fn dual_instance_dial_roundtrip() {
         bw.write_all(b"pong").await.unwrap();
         bw.shutdown().await.unwrap();
     });
-    let mut abuf = vec![0u8; 4];
     aw.write_all(b"ping").await.unwrap();
     aw.flush().await.unwrap();
     // 适配（实测定位）：brief 原文在 flush 后立即 drop(aw)——dialer 两半（aw + take 消耗的 ar）
@@ -58,7 +57,6 @@ async fn dual_instance_dial_roundtrip() {
     // 无人应答 → poll_shutdown（socket.rs:199 状态必须到 FinWait2/TimeWait/Closed）
     // 卡满内部重传超时，实测整测 60.46s。保持 aw 存活至 echo 完成，b 侧栈 socket 存活并
     // ACK FIN，shutdown 毫秒级返回；shutdown→EOF 语义（M0 条件 c）仍然由 echo 验证。
-    abuf.resize(0, 0);
     let mut acc = Vec::new();
     ar.take(4).read_to_end(&mut acc).await.unwrap();
     assert_eq!(acc, b"pong");

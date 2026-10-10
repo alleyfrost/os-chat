@@ -111,7 +111,7 @@ struct Attempt {
 
 struct LinkState {
     last_alive: Option<Instant>,
-    /// 事件去重位：状态翻转才发（touch 置 Online，staleness/Bye 置 Offline）。
+    /// 事件去重位：状态翻转才发（入向帧 touch 置 Online，staleness/Bye 置 Offline）。
     online: bool,
     attempt: Option<Arc<Attempt>>,
     writer: Option<JoinHandle<()>>,
@@ -361,7 +361,9 @@ impl ControlEngine {
             self.detach(hostname, &attempt);
             return;
         }
-        self.touch(hostname);
+        // 出向链路不在 Hello 入队处 touch：online 只来自入向帧（on_dial_frame /
+        // handle_accepted 的 touch）——否则「TCP 可连但应用静默」的对端会随每轮重拨
+        // 反复误报 Online，app_online 抖动而非稳定判离线。
         loop {
             let msg = tokio::select! {
                 biased;
