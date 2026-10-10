@@ -13,6 +13,8 @@ async fn roundtrip_with_perms_0600() {
     #[cfg(unix)] {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        // 数据目录不存在 group/other 位（0644 窗口修复：save 收窄至 0700）
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     }
     assert_eq!(SavedConfig::load(&dir).await.unwrap(), c);
     std::fs::remove_dir_all(&dir).ok();

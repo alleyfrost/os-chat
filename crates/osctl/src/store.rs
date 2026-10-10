@@ -1,4 +1,4 @@
-//! osctl：本地存储层。`oschat.toml`（0600，原子写）保存圈子配置与设备凭证。
+//! osctl：本地存储层。`oschat.toml`（0600，原子写；数据目录 0700）保存圈子配置与设备凭证。
 
 use std::path::Path;
 
@@ -25,7 +25,8 @@ pub struct SavedConfig {
 }
 
 impl SavedConfig {
-    /// 原子保存：`create_dir_all` → 写 `oschat.toml.tmp`（unix 先置 0600）→ rename。
+    /// 原子保存：`create_dir_all`（unix 数据目录收窄至 0700）→ 写 `oschat.toml.tmp`
+    /// （unix 出生即 0600，rename 前再 chmod 兜底）→ rename。
     /// 权限在 rename 前落到位，避免最终文件存在而权限未收窄的窗口。
     pub async fn save(&self, dir: &Path) -> Result<()> {
         let content = toml::to_string_pretty(self).context("序列化本地配置失败")?;
@@ -34,8 +35,31 @@ impl SavedConfig {
         let tmp_path = dir.join(format!("{CONFIG_FILE}.tmp"));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&tmp_path, content.as_bytes()).context("写入临时配置文件失败")?;
+            use std::fs::OpenOptions;
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // 数据目录只在当前 mode 存在 group/other 位（比 0700 松）时收窄，
+            // 不激进地 chmod 已有更严目录。
+            if let Ok(meta) = std::fs::metadata(dir) {
+                if meta.permissions().mode() & 0o777 & 0o077 != 0 {
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                        .context("设置数据目录权限失败")?;
+                }
+            }
+            // 出生即 0600：umask 只会从创建 mode 中去位、不会加位，
+            // 关闭 write→chmod 之间临时文件被 group/other 读取的窗口。
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .context("打开临时配置文件失败")?;
+            file.write_all(content.as_bytes())
+                .context("写入临时配置文件失败")?;
+            drop(file);
+            // belt & braces：tmp 若为残留文件（旧 mode 更松）或非常规 umask 边界，
+            // rename 前仍强制 0600。
             std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))
                 .context("设置配置文件权限失败")?;
         }
