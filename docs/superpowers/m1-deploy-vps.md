@@ -48,7 +48,7 @@ cp target/release/intro-svc /opt/ace/apps/oschat/bin/
 
 ### 1.2 方案 B（备选）：macOS 交叉编译 musl 静态产物后 scp 上传
 
-静态 musl 二进制在任意 x86_64 Linux 直接跑，VPS 不需要 toolchain。**推荐用 cargo-zigbuild 而不是裸 `--target x86_64-unknown-linux-musl`**：裸交叉要求 musl 原生 C 工具链（`kcp-sys` 的 C 代码、`ring`（reqwest rustls-tls 链路）的 C 段都需要 clang/musl-gcc 配合，配置繁琐且报错难读）；zig 自带 musl C 编译器，一条命令解决。构建机仍需宿主 protoc（prost-build 在构建期跑代码生成，用宿主 protoc 即可）。
+静态 musl 二进制在任意 x86_64 Linux 直接跑，VPS 不需要 toolchain。**推荐用 cargo-zigbuild 而不是裸 `--target x86_64-unknown-linux-musl`**：裸交叉要求 musl 原生 C 工具链——本节产物（`-p intro-svc`）依赖树里的 C 段是 `libsqlite3-sys`（sqlx bundled SQLite，构建期编译 amalgamation）与它的 `cc` 调用，需要 clang/musl-gcc 配合，配置繁琐且报错难读；zig 自带 musl C 编译器，一条命令解决。（最终复盘勘误：原句称 intro-svc 经「reqwest rustls-tls 链路」拖 `ring`、并点名 `kcp-sys`——不成立。intro-svc 不依赖 reqwest；`ring`（rustls 链路）只在 osnet/osctl 的依赖树里，`kcp-sys` 属 easytier（osnet）。osctl 按 §6.1 在设备宿主机构建、不在本节的 VPS 交叉产物中；仅当把本节命令扩展为连 osnet 一起交叉时，这两段 C 才进入 zig 构建链，zig 同样覆盖。）构建机仍需宿主 protoc（prost-build 在构建期跑代码生成，用宿主 protoc 即可）。
 
 构建机（本仓库 macOS 开发机）：
 
@@ -269,9 +269,9 @@ osctl ping dev-1 --timeout 5 --wait 45
 
 ### 6.2 Handshake 采集（三步注入 → 原始报错贴表 → osnet/error.rs 补丁任务输入）
 
-背景：`crates/osnet/src/error.rs:33-34` 的 `classify_dataplane` 兜底分支留有注释——「Handshake 无实测形态（M0），VPS 次验收采集后在此补分支（设计 §9 R3）」。本节三行表填完，即开一个补丁任务把实测形态回填 error.rs 分支。
+背景：`crates/osnet/src/error.rs:42-44` 的 `classify_dataplane` 兜底分支留有注释——「Handshake 无实测形态（M0），VPS 次验收采集后在此补分支（设计 §9 R3）」。本节三行表填完，即开一个补丁任务把实测形态回填 error.rs 分支。
 
-采集纪律：每一步先做注入，再跑观测命令，**把设备 stdout/stderr 与 hub 侧日志的原始输出原样粘贴进表**（不要转述、不要删减）。原始 easytier 层报错在设备侧会被 P4 映射折叠成中文文案（osctl 未装 tracing subscriber），**所以 hub 侧 `journalctl -u oschat-hub` 是 raw 形态的主来源**（这就是 §2.2 强制 `RUST_LOG=info` 的原因）。若 osctl 侧只见中文兜底行，把这个「raw 被吞」现象也记进表——它同样是补丁任务的输入。
+采集纪律：每一步先做注入，再跑观测命令，**把设备 stdout/stderr 与 hub 侧日志的原始输出原样粘贴进表**（不要转述、不要删减）。LAST_ERROR 读数纪律（最终复盘 F-2 后已变）：设备侧 `osctl peers` 的 LAST_ERROR 列现在是 osnet 自有分类 token（`classify_dataplane` 按上游 kind 一对一映射，`crates/osnet/src/error.rs:22-46`，如 `unreachable: no-overlay-route`、`timeout: deadline-exceeded`），**不再携带上游 kind debug 名与 message 原文**；raw kind+message 已降级为分类点的 `tracing::debug!`，取原始形态的来源 = **设备 osnet 侧 `RUST_LOG=debug`** 与 **hub 侧 `journalctl -u oschat-hub`**（后者仍是 raw 主来源，这就是 §2.2 强制 `RUST_LOG=info` 的原因）。注意：osctl 今日尚未装 tracing subscriber——若设备侧只见 token/中文兜底行而 debug 原文不可见，把这个「raw 被吞」现象也记进表，它同样是补丁任务的输入。表格 LAST_ERROR 列贴 token 原样（token→kind 对照即 error.rs 分支表），hub 原文按时间窗核对。过期码行的「先 refresh 再注入」步骤不变（下表第 2 行）。
 
 ```bash
 # 采集前在 VPS 开一个窗口常驻日志（三段各取时间窗）：
@@ -280,11 +280,11 @@ journalctl -u oschat-hub --since -5m --no-pager > capture-hub-<n>.log
 
 | # | 注入 | 复现命令 | 设备侧原始报错（粘贴） | hub 侧原始日志（粘贴） | 预判映射/备注 |
 |---|------|----------|------------------------|------------------------|----------------|
-| 1 | **错 secret join** | B 正常 `osctl join` 后，编辑 `~/Library/Application Support/oschat/oschat.toml` 把 `secret` 改为错误值，再 `osctl peers --wait 30`（不跑 serve）；完成后还原 | `osctl peers` 表格 LAST_ERROR 列 + stderr 差值行（若实例启动即失败则记录整行 stderr） | capture-hub-1.log：peering 认证拒绝段 | 预期链路不通 → dial 侧 `NoOverlayRoute`/超时族（error.rs:17-35）；**是否出现真正的 handshake 形态是本采集核心**。若 latest_error 令 `osctl` 报「网络实例启动失败」（Config 折叠，run.rs:55）记之 |
+| 1 | **错 secret join** | B 正常 `osctl join` 后，编辑 `~/Library/Application Support/oschat/oschat.toml` 把 `secret` 改为错误值，再 `osctl peers --wait 30`（不跑 serve）；完成后还原 | `osctl peers` 表格 LAST_ERROR 列 + stderr 差值行（若实例启动即失败则记录整行 stderr） | capture-hub-1.log：peering 认证拒绝段 | 预期链路不通 → dial 侧 `NoOverlayRoute`/超时族（LAST_ERROR 读 token：`unreachable: no-overlay-route` 或 timeout 族，error.rs:22-46）；**是否出现真正的 handshake 形态是本采集核心**。若 latest_error 令 `osctl` 报「网络实例启动失败」（Config 折叠，run.rs:55）记之 |
 | 2 | **过期码** | **先在 A 上 `osctl code refresh` 重签发一张未消耗的新 active 码**（评审 I2：按文档顺序 §6.1 的旧码已被 B 的 join 置 `used`，而 redeem 先查 used 再查过期——api.rs:246-248——直接改旧码只会得 410 `code_used`，等 24h 也一样，永远采不到 code_expired）。随后在 VPS 把**新码**置过期（新码直接等 24h 自然过期亦可，但 UPDATE 立即生效）：`sqlite3 /opt/ace/apps/oschat/intro.sqlite "UPDATE circles SET code_expires_at = CAST(strftime('%s','now') AS INTEGER) - 1 WHERE code='<新码>';"`；B 执行 `osctl join <新码> --name X`，随后 `curl` 取原始体：`curl -si -X POST https://oschat.alleyfrost.cn/intro/v1/circles/<新码>/redeem -H 'content-type: application/json' -d '{"display_name":"probe","platform":"macos"}'` | osctl 中文行 + curl 原始响应（期望 `410 {"error":"code_expired"}`——active 新码首碰即置 expired，重复探测仍答 expired，api.rs:249-263） | （intro-svc 侧：journalctl -u oschat-intro，可空） | 走 HTTP 错误族非 Handshake；校验 osctl 文案表 main.rs:147 与服务端变体串对齐；限速 3/min 计入（别连打 4 次触发 429，除非顺带采 rate_limited 形态） |
-| 3 | **hub 停机时 peers** | 两台 serve 均在线互见后：`systemctl stop oschat-hub`；A 侧观察 EVENT 行；B 跑 `osctl peers --wait 30`；采毕 `systemctl start oschat-hub` 并复测回线 | A 的 `EVENT n dev-2 offline` 时刻（停机→离线判定应 ≤~15s+心跳，记实测秒数）；B 的表格 LAST_ERROR + stderr（bake-in：`unreachable: NoOverlayRoute…` 或 timeout 族） | capture-hub-3.log：停机前连接段 + 重启后重连段 | 验证「hub=单点中转，停机→全断、恢复→自动重连」与 error.rs NoOverlayRoute→Unreachable（error.rs:20）映射；重连 backoff 1→2→4→8→16→30s（osnet/src/control.rs:44-49）记实测回线耗时 |
+| 3 | **hub 停机时 peers** | 两台 serve 均在线互见后：`systemctl stop oschat-hub`；A 侧观察 EVENT 行；B 跑 `osctl peers --wait 30`；采毕 `systemctl start oschat-hub` 并复测回线 | A 的 `EVENT n dev-2 offline` 时刻（停机→离线判定应 ≤~15s+心跳，记实测秒数）；B 的表格 LAST_ERROR + stderr（bake-in：`unreachable: no-overlay-route` 或 timeout 族 token（`timeout: deadline-exceeded` / `path-not-ready` / `unclassified`，F-2 后 LAST_ERROR 即 error.rs 分类 token，raw `NoOverlayRoute: …` 原文改看设备侧 RUST_LOG=debug 与 hub 日志）） | capture-hub-3.log：停机前连接段 + 重启后重连段 | 验证「hub=单点中转，停机→全断、恢复→自动重连」与 error.rs NoOverlayRoute→Unreachable（error.rs:25）映射；重连 backoff 1→2→4→8→16→30s（osnet/src/control.rs:44-49）记实测回线耗时 |
 
-回填去向：表 + `capture-hub-*.log` 归档到本文件同级的采集记录（或贴进补丁任务的 brief）；补丁任务范围 = `crates/osnet/src/error.rs` 增加/收窄 Handshake 分支（现 34 行兜底 Timeout）+ `osctl/src/run.rs` 对应文案（如需第四类）。**采集完成前不动 error.rs**。
+回填去向：表 + `capture-hub-*.log` 归档到本文件同级的采集记录（或贴进补丁任务的 brief）；补丁任务范围 = `crates/osnet/src/error.rs` 增加/收窄 Handshake 分支（现 44 行兜底 Timeout）+ `osctl/src/run.rs` 对应文案（如需第四类）。**采集完成前不动 error.rs**。
 
 ---
 
@@ -326,7 +326,7 @@ VPS：systemctl stop oschat-intro
 | hub 无身份结论 / CFG_HUB 形态 | probe/hub-preflight.md 结论一览；probe/src/bin/hub.rs:16-23 |
 | CTRL_PORT=7442 / 心跳默认 5s×3 | crates/osnet/src/lib.rs:31；crates/osnet/src/control.rs:38-49 |
 | roster 失败保态（回滚依据） | crates/osnet/src/roster.rs:112-115, 126-134 |
-| Handshake 分支占位（采集回填点） | crates/osnet/src/error.rs:33-34 |
+| Handshake 分支占位（采集回填点） | crates/osnet/src/error.rs:42-44 |
 | 一次性观测与同机互斥告诫 | crates/osctl/src/run.rs 模块头 adaptation；crates/osctl/src/main.rs:57-65 |
 | 主验收全绿记录 | docs/superpowers/plans/m1-integration-log.md |
 | 参考流程脚本 | scripts/m1/osctl_serve_smoke.sh、scripts/m1/integration_local.sh |
