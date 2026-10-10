@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+members = ["crates/osshare-proto", "crates/osnet", "crates/intro-svc", "crates/osctl"]
+exclude = ["probe"]
