@@ -1,0 +1,368 @@
+//! Task 5 端点测试：圈子创建/兑换/分配器/码生命周期/限速。
+//!
+//! brief 两处「实现时重构」注记的落实：
+//! - 测试直接持有 `Db` 克隆做旁路 SQL（brief 的 `with_state_test` 是伪代码，Router 不暴露状态），
+//!   故 `app()` 返回 `(Router, Db)`，先建 Db、传引用给 `router`。
+//! - rate-limit 测试对同一 router 连发（真实限额，语义以「429 出现在第 4 次 redeem」为准）。
+//!   oneshot 请求无 ConnectInfo → 服务端按 brief 注记回落 "127.0.0.1" 计数；
+//!   create 4 次仍在 5/h 内，redeem 第 4 次 → 429。
+//! - 旁路 UPDATE 语句逐字采用 brief：`UPDATE circles SET code_expires_at = 1 WHERE code = ?`。
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use intro_svc::{router, Config, Db};
+use tower::ServiceExt; // oneshot
+
+async fn post(
+    app: &axum::Router,
+    uri: &str,
+    body: serde_json::Value,
+    auth: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut b = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(t) = auth {
+        b = b.header("authorization", format!("Bearer {t}"));
+    }
+    // brief 的 `.unwrap().and_then(|r| app.oneshot(r))` 组合子写法不成立（Request 非 Service/Future），
+    // 语义等价改写为直接 oneshot：
+    let req = b.body(Body::from(body.to_string())).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let code = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (code, json)
+}
+
+async fn del(
+    app: &axum::Router,
+    uri: &str,
+    auth: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut b = Request::builder().method("DELETE").uri(uri);
+    if let Some(t) = auth {
+        b = b.header("authorization", format!("Bearer {t}"));
+    }
+    let req = b.body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let code = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (code, json)
+}
+
+async fn app() -> (axum::Router, Db) {
+    let db = Db::connect(":memory:").await.unwrap();
+    (router(db.clone()), db)
+}
+
+#[tokio::test]
+async fn create_then_redeem_happy_path() {
+    let (a, _db) = app().await;
+    let (st, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-a1","secret":"s","display_name":"MBA","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let code = j["code"].as_str().unwrap().to_string();
+    assert!(
+        code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()),
+        "code {code}"
+    );
+    assert_eq!(j["device"]["hostname"], "dev-1");
+    assert_eq!(j["device"]["virtual_ipv4"], "10.77.0.2");
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"Studio","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["network_name"], "oschat-a1");
+    assert_eq!(j["secret"], "s");
+    assert_eq!(j["device"]["hostname"], "dev-2");
+    assert_eq!(j["device"]["virtual_ipv4"], "10.77.0.3");
+    assert_eq!(j["ctrl_port"], 7442);
+    // device_token：32 hex，Bearer 凭证
+    let tok = j["device"]["device_token"].as_str().unwrap();
+    assert!(tok.len() == 32 && tok.chars().all(|c| c.is_ascii_hexdigit()), "token {tok}");
+}
+
+#[tokio::test]
+async fn code_states_not_found_vs_used_vs_expired_are_distinguishable() {
+    let (a, db) = app().await;
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-b","secret":"s2","display_name":"d","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    // used
+    let _ = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"x","platform":"macos"}),
+        None,
+    )
+    .await;
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"y","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::GONE);
+    assert_eq!(j["error"], "code_used");
+    // not_found（随机不存在码；避开真实码——多次尝试）
+    let (st, j) = post(
+        &a,
+        "/v1/circles/000000/redeem",
+        serde_json::json!({"display_name":"z","platform":"macos"}),
+        None,
+    )
+    .await;
+    if st == StatusCode::NOT_FOUND {
+        assert_eq!(j["error"], "code_not_found");
+    } else {
+        assert!(st.is_success());
+    }
+    // expired：手动把到期时间调到过去（brief 旁路 UPDATE，逐字）
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-c","secret":"s3","display_name":"d","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE circles SET code_expires_at = 1 WHERE code = ?")
+        .bind(&code)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"w","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::GONE);
+    assert_eq!(j["error"], "code_expired");
+}
+
+#[tokio::test]
+async fn owner_refresh_and_revoke_with_token() {
+    let (a, _db) = app().await;
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-d","secret":"s4","display_name":"MBA","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    let owner_token = j["device"]["device_token"].as_str().unwrap().to_string();
+    assert_eq!(j["device"]["hostname"], "dev-1");
+
+    // 401：无 token
+    let (st, j) = post(&a, &format!("/v1/circles/{code}/refresh"), serde_json::json!({}), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+
+    // 非 owner 设备（redeem 得到 dev-2）token → 401
+    let (st, rj) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"Studio","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rj["device"]["hostname"], "dev-2");
+    let guest_token = rj["device"]["device_token"].as_str().unwrap().to_string();
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/refresh"),
+        serde_json::json!({}),
+        Some(&guest_token),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+
+    // owner refresh：允许已 used 的码再签发；旧码失效、新码可用
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/refresh"),
+        serde_json::json!({}),
+        Some(&owner_token),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let new_code = j["code"].as_str().unwrap().to_string();
+    assert_ne!(new_code, code);
+    assert!(new_code.len() == 6 && new_code.chars().all(|c| c.is_ascii_digit()));
+    assert!(j["expires_at"].as_i64().unwrap() > 0);
+    // 旧码此刻已不在库中（refresh 直接换新码）→ 404 code_not_found（或 410，二选一皆合法）
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"x","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert!(
+        st == StatusCode::NOT_FOUND || st == StatusCode::GONE,
+        "old code after refresh: {st}"
+    );
+    assert!(j["error"] == "code_not_found" || j["error"] == "code_used");
+
+    // revoke（DELETE）：吊销后 redeem → 404 code_not_found
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-e","secret":"s5","display_name":"MBA","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code_e = j["code"].as_str().unwrap().to_string();
+    let owner_e = j["device"]["device_token"].as_str().unwrap().to_string();
+    let (st, _) = del(&a, &format!("/v1/circles/{code_e}"), Some(&owner_e)).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code_e}/redeem"),
+        serde_json::json!({"display_name":"y","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(j["error"], "code_not_found");
+    // 无 token 的 revoke 同样 401
+    let (st, j) = del(&a, "/v1/circles/000000", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+}
+
+#[tokio::test]
+async fn redeem_rate_limit_per_ip() {
+    let (a, _db) = app().await;
+    // 同一 IP（oneshot 无 ConnectInfo 时以 127.0.0.1 计）连续第 4 次 redeem → 429 rate_limited
+    // 每轮用不同圈子不同码，计数按 IP 不按码
+    for i in 0..3 {
+        let (_, j) = post(
+            &a,
+            "/v1/circles",
+            serde_json::json!({"network_name":format!("oschat-rl-{i}"),"secret":"s","display_name":"d","platform":"macos"}),
+            None,
+        )
+        .await;
+        let code = j["code"].as_str().unwrap().to_string();
+        let (st, _) = post(
+            &a,
+            &format!("/v1/circles/{code}/redeem"),
+            serde_json::json!({"display_name":"x","platform":"macos"}),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "redeem #{} should succeed", i + 1);
+    }
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-rl-3","secret":"s","display_name":"d","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"x","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(j["error"], "rate_limited");
+}
+
+#[tokio::test]
+async fn circle_full_at_254() {
+    let (a, db) = app().await;
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-full","secret":"s","display_name":"d","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    // 池 10.77.0.2..=10.77.0.254 → 每圈 253 槽。owner 占 dev-1(.2)；
+    // 预插 dev-2..dev-253（批量 252 行）凑满 253 台，再 redeem → 409 circle_full。
+    for n in 2..=253i64 {
+        sqlx::query(
+            "INSERT INTO devices (network_name, hostname, display_name, platform, virtual_ipv4, device_token, joined_at) VALUES (?,?,?,'macos',?,?,1)",
+        )
+        .bind("oschat-full")
+        .bind(format!("dev-{n}"))
+        .bind(format!("d{n}"))
+        .bind(format!("10.77.0.{}", n + 1))
+        .bind(format!("preinsert-token-{n}"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"x","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(j["error"], "circle_full");
+}
+
+#[tokio::test]
+async fn redeem_returns_configured_intro_url_and_peers() {
+    // Config 注入点：bootstrap_peers / intro_url 原样回写进 redeem 响应（env 缺省时为空，不影响其他断言）
+    let db = Db::connect(":memory:").await.unwrap();
+    let cfg = Config {
+        db_path: ":memory:".to_string(),
+        bootstrap_peers: vec!["tcp://10.77.0.1:11010".to_string(), "tcp://1.2.3.4:11010".to_string()],
+        intro_url_pub: "https://intro.example.com".to_string(),
+    };
+    let a = intro_svc::router_with_config(db.clone(), cfg);
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-cfg","secret":"sc","display_name":"d","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"x","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["intro_url"], "https://intro.example.com");
+    assert_eq!(j["bootstrap_peers"][0], "tcp://10.77.0.1:11010");
+    assert_eq!(j["bootstrap_peers"].as_array().unwrap().len(), 2);
+}
