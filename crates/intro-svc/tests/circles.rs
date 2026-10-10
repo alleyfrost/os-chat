@@ -56,6 +56,23 @@ async fn del(
     (code, json)
 }
 
+async fn get(
+    app: &axum::Router,
+    uri: &str,
+    auth: Option<&str>,
+) -> (StatusCode, serde_json::Value) {
+    let mut b = Request::builder().method("GET").uri(uri);
+    if let Some(t) = auth {
+        b = b.header("authorization", format!("Bearer {t}"));
+    }
+    let req = b.body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let code = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (code, json)
+}
+
 async fn app() -> (axum::Router, Db) {
     let db = Db::connect(":memory:").await.unwrap();
     (router(db.clone()), db)
@@ -382,4 +399,147 @@ async fn redeem_returns_configured_intro_url_and_peers() {
     assert_eq!(j["intro_url"], "https://intro.example.com");
     assert_eq!(j["bootstrap_peers"][0], "tcp://10.77.0.1:11010");
     assert_eq!(j["bootstrap_peers"].as_array().unwrap().len(), 2);
+}
+
+// ---- Task 6：roster 轮询 / seen 心跳 / display_name 清洗 ----
+
+#[tokio::test]
+async fn roster_returns_devices_and_delta_semantics() {
+    let (a, _db) = app().await;
+    // create(A)：owner dev-1
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-r1","secret":"s","display_name":"MBA","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    let tok_a = j["device"]["device_token"].as_str().unwrap().to_string();
+    // redeem(B)：dev-2
+    let (_, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"Studio","platform":"macos"}),
+        None,
+    )
+    .await;
+    let tok_b = j["device"]["device_token"].as_str().unwrap().to_string();
+
+    // A token，since=0 → 全量：version≥2、devices 含 dev-1/dev-2
+    let (st, j) = get(&a, "/v1/circles/oschat-r1/roster?since=0", Some(&tok_a)).await;
+    assert_eq!(st, StatusCode::OK);
+    let cur = j["version"].as_u64().unwrap();
+    assert!(cur >= 2, "version {cur}");
+    let devices = j["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 2);
+    let dev1 = devices.iter().find(|d| d["hostname"] == "dev-1").unwrap();
+    let dev2 = devices.iter().find(|d| d["hostname"] == "dev-2").unwrap();
+    assert_eq!(dev1["display_name"], "MBA");
+    assert_eq!(dev1["platform"], "macos");
+    assert_eq!(dev1["virtual_ipv4"], "10.77.0.2");
+    assert!(dev1["joined_at"].is_number(), "joined_at 必在行内");
+    assert_eq!(dev2["virtual_ipv4"], "10.77.0.3");
+
+    // 同 since=version 再 GET → delta 语义：devices 空数组、version 不变
+    let (st, j) = get(&a, &format!("/v1/circles/oschat-r1/roster?since={cur}"), Some(&tok_a)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["version"].as_u64().unwrap(), cur);
+    assert_eq!(j["devices"].as_array().unwrap().len(), 0);
+
+    // since 缺省 → 全量（非 delta）
+    let (st, j) = get(&a, "/v1/circles/oschat-r1/roster", Some(&tok_a)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["devices"].as_array().unwrap().len(), 2);
+
+    // B token 查 A 圈子 → 正常（同圈子）
+    let (st, j) = get(&a, "/v1/circles/oschat-r1/roster?since=0", Some(&tok_b)).await;
+    assert_eq!(st, StatusCode::OK, "same-circle guest token: {j}");
+
+    // 伪造 token → 401；无 token → 401
+    let (st, j) = get(&a, "/v1/circles/oschat-r1/roster?since=0", Some("forged-token-xyz")).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+    let (st, j) = get(&a, "/v1/circles/oschat-r1/roster?since=0", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+
+    // 跨圈子 token → 401（另一圈子的 owner token 查 oschat-r1）
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-r2","secret":"s2","display_name":"Other","platform":"macos"}),
+        None,
+    )
+    .await;
+    let tok_other = j["device"]["device_token"].as_str().unwrap().to_string();
+    let (st, j) = get(&a, "/v1/circles/oschat-r1/roster?since=0", Some(&tok_other)).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+}
+
+#[tokio::test]
+async fn seen_updates_and_returns_version() {
+    let (a, db) = app().await;
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-s1","secret":"s","display_name":"MBA","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"Studio","platform":"macos"}),
+        None,
+    )
+    .await;
+    let tok_b = j["device"]["device_token"].as_str().unwrap().to_string();
+    assert_eq!(st, StatusCode::OK);
+
+    // POST seen 200，body.version 等于当前（redeem 后 = 2）
+    let (st, j) = post(&a, "/v1/devices/me/seen", serde_json::json!({}), Some(&tok_b)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["version"].as_u64().unwrap(), 2);
+
+    // last_seen_at 已更新（dev-2 建行时为 NULL）
+    let row = sqlx::query("SELECT last_seen_at FROM devices WHERE network_name = 'oschat-s1' AND hostname = 'dev-2'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    use sqlx::Row;
+    let seen: Option<i64> = row.try_get("last_seen_at").unwrap();
+    assert!(seen.is_some_and(|t| t > 0), "last_seen_at {seen:?}");
+
+    // seen 不 bump roster_version（在线状态是应用层语义，名单未动）
+    let (st, j) = get(&a, "/v1/circles/oschat-s1/roster?since=2", Some(&tok_b)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["version"].as_u64().unwrap(), 2);
+    assert_eq!(j["devices"].as_array().unwrap().len(), 0);
+
+    // 401：无 token / 伪造 token
+    let (st, _) = post(&a, "/v1/devices/me/seen", serde_json::json!({}), None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, j) = post(&a, "/v1/devices/me/seen", serde_json::json!({}), Some("nope")).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+}
+
+#[tokio::test]
+async fn display_name_control_chars_stripped() {
+    let (a, _db) = app().await;
+    // create body display_name="a\u{1}b\n" → 写库路径清洗 → roster 行 display_name=="ab"
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-sc","secret":"s","display_name":"a\u{1}b\n","platform":"macos"}),
+        None,
+    )
+    .await;
+    let tok = j["device"]["device_token"].as_str().unwrap().to_string();
+    let (st, j) = get(&a, "/v1/circles/oschat-sc/roster", Some(&tok)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(j["devices"][0]["display_name"], "ab");
 }

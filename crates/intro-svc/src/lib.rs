@@ -8,7 +8,7 @@ pub(crate) mod api;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::json;
 
@@ -121,6 +121,8 @@ pub fn router_with_config(db: Db, cfg: Config) -> Router {
         .route("/circles", post(api::create))
         .route("/circles/{code}/redeem", post(api::redeem))
         .route("/circles/{code}/refresh", post(api::refresh))
-        .route("/circles/{code}", delete(api::revoke));
+        .route("/circles/{network_name}/roster", get(api::roster))
+        .route("/circles/{code}", delete(api::revoke))
+        .route("/devices/me/seen", post(api::seen));
     Router::new().nest("/v1", routes).with_state(state)
 }

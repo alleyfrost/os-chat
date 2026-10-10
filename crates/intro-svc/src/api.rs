@@ -1,10 +1,10 @@
-//! HTTP handlers：create / redeem / refresh / revoke。
+//! HTTP handlers：create / redeem / refresh / revoke / roster / seen。
 //! 错误体一律 `{"error": "<code>"}`，状态码映射见 `ApiError::into_response`。
 
-use axum::extract::{FromRequestParts, Json, Path, State};
+use axum::extract::{FromRequestParts, Json, Path, Query, State};
 use axum::http::{request::Parts, HeaderMap};
 use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::Row;
 use std::future::Future;
@@ -390,4 +390,89 @@ pub async fn revoke(
         .execute(&st.db.pool)
         .await?;
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+// ---- Task 6：roster 轮询 / seen 心跳 ----
+
+/// 手写 Bearer 提取器（brief）：缺 header / 非 Bearer 前缀 / 空 token → 401。
+/// 只做「拆出 token」，归属校验在各 handler（device_by_token → 401 / 跨圈 → 401）。
+pub(crate) struct Auth {
+    pub(crate) token: String,
+}
+
+impl FromRequestParts<AppState> for Auth {
+    type Rejection = ApiError;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &AppState,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(
+            bearer_token(&parts.headers)
+                .map(|token| Self { token })
+                .ok_or(ApiError::Unauthorized),
+        )
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RosterQuery {
+    #[serde(default)]
+    since: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct RosterResp {
+    version: i64,
+    devices: Vec<crate::db::RosterDevice>,
+}
+
+/// GET /v1/circles/{network_name}/roster?since=<v> —— Bearer 设备 token，圈内全量/增量。
+/// since==当前 version → devices 空数组（304 式增量，RosterSync 依赖）；since 缺省 → 全量。
+/// 跨圈子 token → 401（与伪造 token 同码，不泄露圈子存在性）。
+pub async fn roster(
+    State(st): State<AppState>,
+    auth: Auth,
+    Path(nn): Path<String>,
+    Query(q): Query<RosterQuery>,
+) -> Result<Response, ApiError> {
+    let Some(dev) = st.db.device_by_token(&auth.token).await? else {
+        return Err(ApiError::Unauthorized);
+    };
+    if dev.network_name != nn {
+        return Err(ApiError::Unauthorized); // 跨圈
+    }
+    let cur = st
+        .db
+        .roster_version(&nn)
+        .await?
+        .ok_or(ApiError::CodeNotFound)?; // 设备在圈在 → 理论不可达；名实不符按不存在
+    let devices = if q.since == Some(cur as u64) {
+        Vec::new()
+    } else {
+        st.db.devices(&nn).await?
+    };
+    Ok(Json(RosterResp {
+        version: cur,
+        devices,
+    })
+    .into_response())
+}
+
+/// POST /v1/devices/me/seen —— Bearer 设备 token：更新 last_seen_at，
+/// 顺带回当前 roster_version（客户端据此判断名单是否已变）。不 bump version。
+pub async fn seen(
+    State(st): State<AppState>,
+    auth: Auth,
+) -> Result<Response, ApiError> {
+    let Some(dev) = st.db.device_by_token(&auth.token).await? else {
+        return Err(ApiError::Unauthorized);
+    };
+    let cur = st
+        .db
+        .roster_version(&dev.network_name)
+        .await?
+        .ok_or(ApiError::CodeNotFound)?;
+    st.db.mark_seen(&dev.network_name, &dev.hostname, now_epoch()).await?;
+    Ok(Json(json!({ "version": cur })).into_response())
 }

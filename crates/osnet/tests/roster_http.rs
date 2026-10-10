@@ -1,0 +1,173 @@
+//! Task 6 回补测试：RosterSync 真 HTTP 集成——intro-svc router 经 `axum::serve`
+//! 起在 127.0.0.1 临时端口（listener.local_addr()），驱动真实轮询/seen 链路。
+//! 无 easytier 实例：只验证 roster 客户端 ↔ 服务端契约（shapes / Bearer / delta）。
+
+use std::time::Duration;
+
+use osnet::roster::{RosterConfig, RosterSync};
+use serde_json::json;
+use sqlx::Row;
+use tokio::net::TcpListener;
+
+async fn serve_intro() -> (String, intro_svc::Db) {
+    let db = intro_svc::Db::connect(":memory:").await.unwrap();
+    let cfg = intro_svc::Config {
+        db_path: ":memory:".to_string(),
+        bootstrap_peers: vec![],
+        intro_url_pub: String::new(),
+    };
+    let app = intro_svc::router_with_config(db.clone(), cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), db)
+}
+
+/// create 圈子，返回 (code, network_name, owner device_token)。
+async fn create_circle(http: &reqwest::Client, base: &str, nn: &str) -> (String, String, String) {
+    let resp = http
+        .post(format!("{base}/v1/circles"))
+        .json(&json!({"network_name": nn, "secret": "s", "display_name": "Host", "platform": "macos"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "create {nn}: {}", resp.status());
+    let j: serde_json::Value = resp.json().await.unwrap();
+    (
+        j["code"].as_str().unwrap().to_string(),
+        nn.to_string(),
+        j["device"]["device_token"].as_str().unwrap().to_string(),
+    )
+}
+
+/// redeem 一台 guest 设备，返回 device_token。
+async fn redeem_device(http: &reqwest::Client, base: &str, code: &str, name: &str) -> String {
+    let resp = http
+        .post(format!("{base}/v1/circles/{code}/redeem"))
+        .json(&json!({"display_name": name, "platform": "macos"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "redeem {code}: {}", resp.status());
+    let j: serde_json::Value = resp.json().await.unwrap();
+    j["device"]["device_token"].as_str().unwrap().to_string()
+}
+
+async fn wait_devices(rs: &RosterSync, n: usize, version: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if rs.devices().len() == n && rs.version() >= version {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timeout: devices={}/v{} (want {n}/v{version})",
+            rs.devices().len(),
+            rs.version()
+        );
+        rs.poll_now();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn roster_sync_polls_real_intro_svc() {
+    let (base, db) = serve_intro().await;
+    let http = reqwest::Client::new();
+
+    // 造圈子 + redeem 两台 → dev-1/dev-2
+    let (code, network_name, owner_token) = create_circle(&http, &base, "oschat-rt1").await;
+    let guest_token = redeem_device(&http, &base, &code, "Guest").await;
+
+    // RosterSync(dev-2 视角) spawn → 5s 内看到两台
+    let rs = RosterSync::new(RosterConfig {
+        intro_url: base.clone(),
+        network_name: network_name.clone(),
+        device_token: guest_token.clone(),
+    });
+    let task = rs.clone().spawn();
+    wait_devices(&rs, 2, 2).await;
+    assert_eq!(rs.version(), 2, "create(1) + redeem(+1) → v2");
+
+    // resolve：dev-1 → 10.77.0.2（owner 固定 ordinal 1）
+    assert_eq!(
+        rs.resolve("dev-1"),
+        Some("10.77.0.2".parse().unwrap()),
+        "devices={:?}",
+        rs.devices()
+    );
+    assert_eq!(
+        rs.resolve("dev-2"),
+        Some("10.77.0.3".parse().unwrap())
+    );
+    assert!(rs.resolve("dev-9").is_none());
+
+    // 客户端同周期 seen 心跳确实落库：dev-2 的 last_seen_at 在 5s 内非空
+    let seen_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let row = sqlx::query(
+            "SELECT last_seen_at FROM devices WHERE network_name = 'oschat-rt1' AND hostname = 'dev-2'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let seen: Option<i64> = row.try_get("last_seen_at").unwrap();
+        if seen.is_some_and(|t| t > 0) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < seen_deadline,
+            "client seen heartbeat never landed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 再 create 第二个圈子：各自独立 roster_version，不影响本圈子名单
+    let (_, nn2, tok2) = create_circle(&http, &base, "oschat-rt2").await;
+    assert_eq!(tok2.len(), 32);
+    wait_devices(&rs, 2, 2).await; // 立即返回：名单未动
+    rs.poll_now();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rs.version(), 2, "other circle must not bump my version");
+    assert_eq!(rs.devices().len(), 2);
+    assert_eq!(nn2, "oschat-rt2");
+
+    // 本圈子新增设备 → delta 生效：owner refresh 新码 + redeem 第三台，
+    // poll_now 提前唤醒（5s 内看到 3 台，证明不等 60s 周期）
+    let resp = http
+        .post(format!("{base}/v1/circles/{code}/refresh"))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "refresh: {}", resp.status());
+    let j: serde_json::Value = resp.json().await.unwrap();
+    let new_code = j["code"].as_str().unwrap().to_string();
+    let resp = http
+        .post(format!("{base}/v1/circles/{new_code}/redeem"))
+        .json(&json!({"display_name": "Guest2", "platform": "macos"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "redeem #2: {}", resp.status());
+    wait_devices(&rs, 3, 3).await;
+    assert_eq!(
+        rs.resolve("dev-3"),
+        Some("10.77.0.4".parse().unwrap())
+    );
+
+    // seen 心跳链路活着（同周期 POST，失败不炸轮询）：owner token 直连 seen 端点验证
+    let resp = http
+        .post(format!("{base}/v1/devices/me/seen"))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let j: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(j["version"].as_u64().unwrap(), 3);
+
+    drop(task);
+}

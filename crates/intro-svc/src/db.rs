@@ -2,11 +2,30 @@
 
 use std::str::FromStr;
 
+use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::Row;
 
 #[derive(Debug, Clone)]
 pub struct Db {
     pub pool: SqlitePool,
+}
+
+/// Bearer token 归属的最小设备视图。
+#[derive(Debug, Clone)]
+pub(crate) struct DeviceAuth {
+    pub(crate) network_name: String,
+    pub(crate) hostname: String,
+}
+
+/// roster 行：字段名即 JSON 契约（osnet `roster::DeviceRow` + joined_at）。
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RosterDevice {
+    pub(crate) hostname: String,
+    pub(crate) display_name: String,
+    pub(crate) platform: String,
+    pub(crate) virtual_ipv4: String,
+    pub(crate) joined_at: i64,
 }
 
 impl Db {
@@ -35,5 +54,62 @@ impl Db {
             .execute(&pool)
             .await?;
         Ok(Self { pool })
+    }
+
+    /// Token → 设备归属（roster/seen 鉴权共用）。未知 token → None（401）。
+    pub(crate) async fn device_by_token(&self, token: &str) -> Result<Option<DeviceAuth>, sqlx::Error> {
+        let row = sqlx::query("SELECT network_name, hostname FROM devices WHERE device_token = ?")
+            .bind(token)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| DeviceAuth {
+            network_name: r.get("network_name"),
+            hostname: r.get("hostname"),
+        }))
+    }
+
+    /// 圈子当前 roster_version；圈子不存在 → None。
+    pub(crate) async fn roster_version(&self, network_name: &str) -> Result<Option<i64>, sqlx::Error> {
+        let row = sqlx::query("SELECT roster_version FROM circles WHERE network_name = ?")
+            .bind(network_name)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|r| r.get("roster_version")))
+    }
+
+    /// 圈内全量设备名单（按 joined 顺序；行序不做契约）。
+    pub(crate) async fn devices(&self, network_name: &str) -> Result<Vec<RosterDevice>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT hostname, display_name, platform, virtual_ipv4, joined_at FROM devices WHERE network_name = ? ORDER BY CAST(substr(hostname, 5) AS INTEGER)",
+        )
+        .bind(network_name)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| RosterDevice {
+                hostname: r.get("hostname"),
+                display_name: r.get("display_name"),
+                platform: r.get("platform"),
+                virtual_ipv4: r.get("virtual_ipv4"),
+                joined_at: r.get("joined_at"),
+            })
+            .collect())
+    }
+
+    /// seen 心跳：只动 last_seen_at，不 bump roster_version（在线状态是应用层语义，非名单变更）。
+    pub(crate) async fn mark_seen(
+        &self,
+        network_name: &str,
+        hostname: &str,
+        ts: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE devices SET last_seen_at = ? WHERE network_name = ? AND hostname = ?")
+            .bind(ts)
+            .bind(network_name)
+            .bind(hostname)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }
