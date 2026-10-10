@@ -55,6 +55,8 @@ CFG_A="$D/a/oschat.toml"
 [ "$(file_mode "$CFG_A")" = "600" ] || fail "oschat.toml 权限非 0600"
 expect_grep "$CFG_A" '^hostname = "dev-1"' "owner 设备分配 dev-1"
 expect_grep "$CFG_A" "^current_code = \"$CODE\"" "create 落盘 current_code"
+# Fix round 1（controller 裁决）：create 响应带 bootstrap_peers → owner 落盘非空 peers
+expect_grep "$CFG_A" 'tcp://127\.0\.0\.1:11010' "create 落盘 bootstrap_peers（env 注入的 hub URI，owner 组网闭环）"
 
 # 2) join：契约行 + redeem 响应字段落盘（secret / bootstrap_peers 来自 portal 响应）
 OSCHAT_DATA_DIR="$D/b" OSCHAT_INTRO_URL="http://127.0.0.1:$PORT" \

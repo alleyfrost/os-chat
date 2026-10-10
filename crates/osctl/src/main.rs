@@ -82,6 +82,11 @@ struct CreateResp {
     code: String,
     expires_at: i64,
     device: DeviceResp,
+    // Fix round 1（controller 裁决）：create 响应补 redeem 同款运营字段。
+    // ctrl_port 为常量 7442（redeem 路径 osctl 亦不落盘 SavedConfig，端口两侧对齐），
+    // network_name 是本地生成值的回显，无需回读。
+    #[serde(default)]
+    bootstrap_peers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -232,9 +237,10 @@ async fn cmd_create(client: &reqwest::Client, base: &str, dir: &PathBuf, name: S
         platform: platform.to_string(),
         device_token: j.device.device_token,
         intro_url: base.to_string(),
-        // 适配（T5 wire 事实）：POST /v1/circles 响应不含 bootstrap_peers
-        // （仅 redeem 响应携带）；owner 侧 peers 由 Task 8 roster 链路回补。
-        bootstrap_peers: Vec::new(),
+        // Fix round 1（controller 裁决）：create 响应已带 bootstrap_peers（与 redeem
+        // 同款运营字段），owner 落盘即得 hub 地址，组网闭环；不再存空 vec。
+        // ctrl_port 与 join 路径对齐——两侧都靠常量/服务约定，SavedConfig 无该字段（brief 10 字段不扩）。
+        bootstrap_peers: j.bootstrap_peers,
         current_code: Some(j.code.clone()),
     };
     cfg.save(dir).await?;
