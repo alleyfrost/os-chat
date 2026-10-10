@@ -143,7 +143,10 @@ async fn main() -> Result<()> {
     );
     let sha_a_to_b = send_res?;
     let sha_b = accept_res?;
-    println!("[probe] A->B 64MB sha match: {}", sha_a_to_b == sha_b);
+    let sha_match_ab = sha_a_to_b == sha_b;
+    println!("[probe] A->B 64MB sha match: {}", sha_match_ab);
+    // sha 不一致必须硬失败：PASS 不允许在 match=false 时打印
+    anyhow::ensure!(sha_match_ab, "A->B 64MB sha mismatch");
 
     // B→A 反向流：A 侧监听，B 拨号
     let mut listener_a = inst_a.data_plane_tcp_bind(10023, Duration::from_secs(10)).await?;
@@ -167,7 +170,11 @@ async fn main() -> Result<()> {
         },
         send_payload(&mut b_write, 64),
     );
-    println!("[probe] B->A 64MB sha match: {}", send2? == accept2?);
+    let sha_b_to_a = send2?;
+    let sha_a_recv = accept2?;
+    let sha_match_ba = sha_b_to_a == sha_a_recv;
+    println!("[probe] B->A 64MB sha match: {}", sha_match_ba);
+    anyhow::ensure!(sha_match_ba, "B->A 64MB sha mismatch");
     println!("[probe] LOOPBACK PASS");
     Ok(())
 }
