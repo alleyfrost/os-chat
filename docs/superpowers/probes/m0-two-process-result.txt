@@ -1,0 +1,54 @@
+    Finished `release` profile [optimized] target(s) in 0.42s
+=== dialer stdout ===
+[dialer] attempt 0: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] connected to 10.77.0.1:10022 after 2.003205625s
+[dialer] sha256=9cf787ae69be441104201d5d41b2377a982811b4b6f2d61974386bd1e7da0c65 184.5 MB/s (1024MB in 5.6s)
+=== dialer /usr/bin/time -l ===
+[2m2026-10-10T03:06:32.517585Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+        5.75 real         2.97 user         0.89 sys
+            27344896  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                2509  page reclaims
+                   9  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+               35762  messages sent
+               30689  messages received
+                   1  signals received
+                 142  voluntary context switches
+              135643  involuntary context switches
+         52537898873  instructions retired
+         16135774069  cycles elapsed
+             9093672  peak memory footprint
+=== listener stdout ===
+[listener] instance running in 202.2015ms
+[listener] bound 10022, waiting...
+[listener] accepted 10.77.0.2:61877
+[listener] sha256=9cf787ae69be441104201d5d41b2377a982811b4b6f2d61974386bd1e7da0c65 107.3 MB/s (1024MB in 9.5s)
+=== listener /usr/bin/time -l ===
+[2m2026-10-10T03:06:32.517874Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+       10.76 real         2.99 user         0.82 sys
+            26312704  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                1937  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+               37019  messages sent
+              301838  messages received
+                   0  signals received
+                 237  voluntary context switches
+               94875  involuntary context switches
+         50079818508  instructions retired
+         15378297834  cycles elapsed
+             8077864  peak memory footprint
+SHA MATCH OK: 9cf787ae69be441104201d5d41b2377a982811b4b6f2d61974386bd1e7da0c65
+maximum RSS dialer:               27344896  maximum resident set size
+maximum RSS listener:             26312704  maximum resident set size
+TWO_PROCESS PASS

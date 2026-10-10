@@ -1,0 +1,106 @@
+# Task 4 原始输出归档 —— 断流与重连语义观察 (run date 2026-10-10, macOS, 同机 loopback peering tcp://127.0.0.1:21001)
+
+## 编排调整说明
+- brief 的 200MB+sleep8 杀不到传输中段（1GB 同机约 3.6-5.6s 纯传输）；
+  S1 改为 1024MB，等 dialer 打印 connected 后再 sleep 2 才 kill -9，kill 落在传输进行中（sha 行未出现，已验证）。
+- reconnect snippet 在 write_all(b"ping") 后追加了 s.shutdown().await?（brief 原文没有；不加则 listener 等不到 EOF）。
+
+############################################
+# S1: 传输中途 SIGKILL listener
+############################################
+s1 listener pid=7341 11:15:23
+s1 dialer pid=7347 11:15:23
+s1 kill -9 listener 11:15:28
+listener kill -9 -> exit status: -1
+/tmp/m0_flaky_s1.sh: line 39:  7341 Killed: 9               $NODE --role listener > $S/listener.out 2>&1
+s1 dialer exited 11:16:28, status: 1
+==== S1 listener (killed) ====
+[listener] instance running in 201.762459ms
+[listener] bound 10022, waiting...
+[listener] accepted 10.77.0.2:62263
+==== S1 listener2 (if any) ====
+==== S1 dialer ====
+[dialer] attempt 0: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] connected to 10.77.0.1:10022 after 2.002899292s
+[2m2026-10-10T03:15:28.147845Z[0m [31mERROR[0m [2measytier_core::peers::peer_manager[0m[2m:[0m forward packet error [3mret[0m[2m=[0mErr(PeerNoConnectionError(949252197)) [3mto_peer_id[0m[2m=[0m949252197 [3mfrom_peer_id[0m[2m=[0m3682674843
+[2m2026-10-10T03:16:28.151376Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+Error: broken pipe
+S1 DONE 11:16:28
+
+---- S1 raw per-process stdout+stderr ----
+==== /tmp/m0-s1/listener (killed) ====
+[listener] instance running in 201.762459ms
+[listener] bound 10022, waiting...
+[listener] accepted 10.77.0.2:62263
+==== /tmp/m0-s1/dialer ====
+[dialer] attempt 0: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] connected to 10.77.0.1:10022 after 2.002899292s
+[2m2026-10-10T03:15:28.147845Z[0m [31mERROR[0m [2measytier_core::peers::peer_manager[0m[2m:[0m forward packet error [3mret[0m[2m=[0mErr(PeerNoConnectionError(949252197)) [3mto_peer_id[0m[2m=[0m949252197 [3mfrom_peer_id[0m[2m=[0m3682674843
+[2m2026-10-10T03:16:28.151376Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+Error: broken pipe
+
+############################################
+# S2: 对端重启后重连
+############################################
+s2 dialer started pid=7710 (no listener yet) 11:17:28
+s2 start listener1 11:17:36
+s2 dialer connected while listener1 up 11:17:38
+s2 listener1 已退场，reconnect 正在失败重试；起 listener2 11:17:43
+s2 dialer exit status: 0
+==== S2 dialer ====
+[dialer] attempt 0: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 1: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 2: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 3: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 4: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] connected to 10.77.0.1:10022 after 10.009892792s
+[2m2026-10-10T03:17:38.378879Z[0m [31mERROR[0m [2measytier_core::peers::peer_manager[0m[2m:[0m forward packet error [3mret[0m[2m=[0mErr(PeerNoConnectionError(2230202165)) [3mto_peer_id[0m[2m=[0m2230202165 [3mfrom_peer_id[0m[2m=[0m3294798847
+[dialer] reconnect attempt 0: DataPlaneError { kind: DeadlineExceeded, message: "data-plane deadline exceeded" }
+[dialer] reconnect attempt 1 OK, sent ping
+[dialer] sha256=15d3670274ee9cc36af50fee9e6d49164c9eec2228d48fe29e4f313aa3784a91 0.1 MB/s (8MB in 77.1s)
+[2m2026-10-10T03:18:45.385361Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+==== S2 listener1 ====
+[listener] instance running in 201.421916ms
+[listener] bound 10022, waiting...
+[listener] accepted 10.77.0.2:62437
+[listener] sha256=15d3670274ee9cc36af50fee9e6d49164c9eec2228d48fe29e4f313aa3784a91 559.0 MB/s (1024MB in 1.8s)
+[2m2026-10-10T03:17:38.378626Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+==== S2 listener2 ====
+[listener] instance running in 201.648583ms
+[listener] bound 10022, waiting...
+[listener] accepted 10.77.0.2:62450
+[listener] sha256=758d61f26a44448384e5c4468a0dcb7a2abe456067b0f7b505bc28b9411fe931 886.8 MB/s (1024MB in 1.2s)
+[2m2026-10-10T03:17:45.383178Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+S2 DONE 11:18:47
+
+---- S2 raw per-process stdout+stderr ----
+==== /tmp/m0-s2/dialer ====
+[dialer] attempt 0: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 1: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 2: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 3: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] attempt 4: DataPlaneError { kind: NoOverlayRoute, message: "destination has no EasyTier overlay route" }
+[dialer] connected to 10.77.0.1:10022 after 10.009892792s
+[2m2026-10-10T03:17:38.378879Z[0m [31mERROR[0m [2measytier_core::peers::peer_manager[0m[2m:[0m forward packet error [3mret[0m[2m=[0mErr(PeerNoConnectionError(2230202165)) [3mto_peer_id[0m[2m=[0m2230202165 [3mfrom_peer_id[0m[2m=[0m3294798847
+[dialer] reconnect attempt 0: DataPlaneError { kind: DeadlineExceeded, message: "data-plane deadline exceeded" }
+[dialer] reconnect attempt 1 OK, sent ping
+[dialer] sha256=15d3670274ee9cc36af50fee9e6d49164c9eec2228d48fe29e4f313aa3784a91 0.1 MB/s (8MB in 77.1s)
+[2m2026-10-10T03:18:45.385361Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+==== /tmp/m0-s2/listener1 ====
+[listener] instance running in 201.421916ms
+[listener] bound 10022, waiting...
+[listener] accepted 10.77.0.2:62437
+[listener] sha256=15d3670274ee9cc36af50fee9e6d49164c9eec2228d48fe29e4f313aa3784a91 559.0 MB/s (1024MB in 1.8s)
+[2m2026-10-10T03:17:38.378626Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+==== /tmp/m0-s2/listener2 ====
+[listener] instance running in 201.648583ms
+[listener] bound 10022, waiting...
+[listener] accepted 10.77.0.2:62450
+[listener] sha256=758d61f26a44448384e5c4468a0dcb7a2abe456067b0f7b505bc28b9411fe931 886.8 MB/s (1024MB in 1.2s)
+[2m2026-10-10T03:17:45.383178Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+
+############################################
+# 佐证：sha256("ping")
+############################################
+758d61f26a44448384e5c4468a0dcb7a2abe456067b0f7b505bc28b9411fe931  -
+（S2 listener2 打印 sha256=758d61f2...fe931 与之相等 → reconnect 的 ping 应用层数据确实到达并完成 EOF 半关闭）
