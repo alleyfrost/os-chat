@@ -39,8 +39,8 @@
                 ▲ 仅入网/名单阶段
 ┌─ 每台设备（app 单进程）────────────────────────┐
 │ UI（Tauri 2 + Vue3：桌面窗口/托盘 / Android）    │
-│ osshare：收件箱(SQLite) + outbox 队列 + axum     │
-│           分享服务（bind 在 osnet 监听上）        │
+│ osshare：收件箱(SQLite) + outbox 队列 + 自有帧协议  │
+│           分享服务（bind 在 osnet 数据面 7443）      │
 │ osnet：easytier-core 内嵌实例 +                  │
 │        data_plane_tcp_connect/bind（无 TUN）      │
 └────────────────────────────────────────────────┘
@@ -75,17 +75,21 @@
 
 ## 5. 分享协议与存储（osshare）
 
-**ShareItem 基类**（`#[serde(tag="kind")]`，新 kind 即扩展口子）
+**ShareItem 基类**（`#[serde(tag="kind")]` + untagged Known/Unknown 兜底，新 kind 即扩展口子）
 
 - 一期：`Text { body }`、`File { name, size, sha256 }`（字节走 blob 通道；hash 用于校验与去重）。
 - 预留：`Clipboard`、`Url`、`Handoff`。未知 kind：保留原始 payload 入收件箱并显示「请升级接收端」，不崩不丢。
-- 公共字段：`id (uuidv7，幂等键)`、`from_hostname`、`created_at`、`expires_at(可选)`。
+- 公共字段：`id (uuidv7，幂等键)`、`from_hostname`、`created_at`；`expires_at` 一期不落（无过期语义需求）。
 
-**线协议**：HTTP/1.1 over `osnet::dial/listen`（axum 挂数据面 Listener）。
+**线协议**（M2 修订，详见 `2026-10-10-m2-share-design.md` §0/§4）：
+自有帧协议 over `osnet::dial/listen`，虚IP:7443 上 bind（控制面仍为 7442）。原设想 HTTP/1.1 + axum 因数据面
+无 Drop-close、hyper 会过早释放流两半（A9 纪律无法证明）而弃用。
 
-- `POST /share` — 上传 item 元数据 JSON；`Id` 头幂等，重复返回 `{accepted, already_had}` 不重复入库。送达确认 = 2xx。
-- `PUT /share/{id}/blob` — 文件字节流，支持 `Range` 断点续传。
-- `GET /ping` — 存活探测 + 版本协商（`X-Osch-Proto: 1`）。
+- 帧：`u32 长度前缀 + 1 字节 tag（0x0B JSON / 0x0D BIN）+ payload`，chunk ≤64KiB。
+- `Hello` → `ShareMeta{id, item, total_size, sha256}` → `BIN*` → `End` → 收端回 `Ack{ok, already_had, error?}`。
+- 幂等靠 `id`，重复上传返回 `already_had=true` 不重复入库；送达确认 = 收到 `Ack.ok`。
+- 断点续传：`ResumeFor{id}` → `Resume{offset}`，发送端 seek 后续写；全量 sha256 失配则删 tmp 整传。
+- 存活/版本协商在 `Hello.proto` 上完成（一期 `proto=1`），不匹配回 `Ack{error: proto-mismatch}`。
 
 **存储（每设备一个 SQLite + blobs 目录）**
 
