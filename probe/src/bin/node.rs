@@ -45,6 +45,8 @@ struct Args {
     role: String, // "listener" | "dialer"
     #[arg(long, default_value_t = 1024)]
     size_mb: u64,
+    #[arg(long)]
+    reconnect_test: bool,
 }
 
 fn hex32(b: &[u8; 32]) -> String {
@@ -132,6 +134,32 @@ async fn main() -> Result<()> {
         // carry-over 2（Task 2 实测结论）：必须 shutdown 发出 FIN，对端 read 才会返回 0；
         // 只 flush 会让 listener 永远等不到 EOF。
         stream.shutdown().await?;
+
+        // --reconnect-test: 完成首轮传输后，模拟对端断流→重试→再次小流量
+        if args.reconnect_test {
+            // 半关闭后再来一个 ping，然后人为制造断流（listener 被 kill 由脚本负责）
+            let mut listener_dead = false;
+            for i in 0..30 {
+                if listener_dead {
+                    break;
+                }
+                let dst: SocketAddr = "10.77.0.1:10022".parse()?;
+                match inst.data_plane_tcp_connect(dst, Duration::from_secs(5)).await {
+                    Ok(mut s) => {
+                        s.write_all(b"ping").await?;
+                        // brief 原文缺 shutdown：不加则 listener 读满 "ping" 后等不到 EOF
+                        // （与 Task 2/3 结论一致），这里修正（见 task-4-report）。
+                        s.shutdown().await?;
+                        println!("[dialer] reconnect attempt {i} OK, sent ping");
+                        listener_dead = true; // 一轮验证即可，断流场景由外部 kill 触发
+                    }
+                    Err(e) => {
+                        println!("[dialer] reconnect attempt {i}: {e:?}");
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+            }
+        }
     }
 
     let secs = t0.elapsed().as_secs_f64();
