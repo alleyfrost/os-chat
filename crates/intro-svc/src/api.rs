@@ -111,7 +111,8 @@ pub(crate) struct RedeemReq {
     platform: String,
 }
 
-/// POST /v1/circles —— 创建圈子；owner 即 dev-1（77846f6 修订：响应含设备分配）。
+/// POST /v1/circles —— 创建圈子；owner 即 dev-1（77846f6 修订：响应含设备分配；
+/// Fix round 1 controller 裁决：响应并含 redeem 同款运营字段 bootstrap_peers/ctrl_port/network_name）。
 pub async fn create(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -178,6 +179,9 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        // controller 裁决（Fix round 1）：create 响应与 redeem 同源的运营字段——
+        // owner 侧 osctl 需要 bootstrap_peers/ctrl_port 才能起 osnet 组网，
+        // 否则创建设备永远拿不到 hub 地址（死路）。network_name 为请求回显，对称且免费。
         return Ok(Json(json!({
             "code": code,
             "expires_at": expires,
@@ -186,6 +190,9 @@ pub async fn create(
                 "virtual_ipv4": "10.77.0.2",
                 "device_token": token,
             },
+            "network_name": network_name,
+            "bootstrap_peers": st.cfg.bootstrap_peers,
+            "ctrl_port": CTRL_PORT,
         }))
         .into_response());
     }

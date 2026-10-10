@@ -96,6 +96,12 @@ async fn create_then_redeem_happy_path() {
     );
     assert_eq!(j["device"]["hostname"], "dev-1");
     assert_eq!(j["device"]["virtual_ipv4"], "10.77.0.2");
+    // Fix round 1（controller 裁决）：create 响应带 redeem 同款运营字段。
+    // 本 app() 走 Config::from_env()（测试进程无 INTRO_BOOTSTRAP_PEERS → 空数组），
+    // 注入值内容断言见 redeem_returns_configured_intro_url_and_peers。
+    assert_eq!(j["network_name"], "oschat-a1");
+    assert_eq!(j["ctrl_port"], 7442);
+    assert!(j["bootstrap_peers"].is_array(), "bootstrap_peers 必为数组：{}", j["bootstrap_peers"]);
     let (st, j) = post(
         &a,
         &format!("/v1/circles/{code}/redeem"),
@@ -372,7 +378,8 @@ async fn circle_full_at_254() {
 
 #[tokio::test]
 async fn redeem_returns_configured_intro_url_and_peers() {
-    // Config 注入点：bootstrap_peers / intro_url 原样回写进 redeem 响应（env 缺省时为空，不影响其他断言）
+    // Config 注入点：bootstrap_peers / intro_url 原样回写进 redeem 响应，且（Fix round 1）
+    // bootstrap_peers/ctrl_port/network_name 同样出现在 create 响应（env 缺省时为空，不影响其他断言）
     let db = Db::connect(":memory:").await.unwrap();
     let cfg = Config {
         db_path: ":memory:".to_string(),
@@ -387,6 +394,12 @@ async fn redeem_returns_configured_intro_url_and_peers() {
         None,
     )
     .await;
+    // Fix round 1（controller 裁决）：create 响应与 redeem 同源回写注入的运营字段，
+    // owner 侧 osctl create 由此拿到 hub 地址（bootstrap_peers 死路消除）。
+    assert_eq!(j["network_name"], "oschat-cfg");
+    assert_eq!(j["ctrl_port"], 7442);
+    assert_eq!(j["bootstrap_peers"][0], "tcp://10.77.0.1:11010");
+    assert_eq!(j["bootstrap_peers"].as_array().unwrap().len(), 2);
     let code = j["code"].as_str().unwrap().to_string();
     let (st, j) = post(
         &a,
