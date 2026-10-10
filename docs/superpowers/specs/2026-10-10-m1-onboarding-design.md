@@ -1,7 +1,7 @@
 # M1 入网闭环（Onboarding）设计
 
 日期：2026-10-10
-状态：范围与关键决策已与用户确认；分节设计按用户授权由 agent 直出并自审
+状态：已实施（本地主验收 2026-10-10 全绿，见 `plans/m1-integration-log.md`；VPS 次验收待用户执行，部署与次验收清单见 `../m1-deploy-vps.md`）
 父文档：`2026-10-10-oschat-cross-device-sync-design.md`（master spec，§10 里程碑 M1）
 关键输入：`docs/superpowers/probes/2026-10-10-m0-dataplane-result.md`（M0 结论三条件与映射表）
 
