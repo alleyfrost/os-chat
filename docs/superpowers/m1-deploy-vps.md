@@ -23,7 +23,7 @@
 
 ### 1.1 方案 A（**首选**）：VPS 上直接构建
 
-本 workspace 的 `osnet` 依赖 easytier git tag `v2.7.0`（crates/osnet/Cargo.toml:7,11），其 `easytier-proto` 构建脚本用 prost-build 现场生成 protobuf 代码——**在 VPS 上编译必须装 protoc**。另外 easytier 的 kcp 依赖 `kcp-sys` 编译 C 代码，需要基础 C 工具链。
+本节产物是 `cargo build --release -p intro-svc`：intro-svc 依赖树无 easytier、无 prost-build——**不需要 protoc**（实测 `cargo tree -p intro-svc` 零命中）；`libsqlite3-sys`（sqlx bundled SQLite，构建期编译 amalgamation）需要基础 C 工具链。protoc 只在编译含 easytier 的组件时才需要——本里程碑仅出现在 §2 选项 2（源码安装上游 easytier-core，其 `easytier-proto` 用 prost-build 现场生成代码，另含 `kcp-sys` 的 C 段）。
 
 VPS 上（root）：
 
@@ -32,9 +32,11 @@ VPS 上（root）：
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source ~/.cargo/env
 
-# protoc（prost-build 要求 ≥3.6；发行版包即可，装完确认）
-apt-get update && apt-get install -y build-essential protobuf-compiler
-protoc --version    # 期望 libprotoc ≥ 3.6
+# C 工具链（intro-svc 的 libsqlite3-sys bundled 编译必需）
+apt-get update && apt-get install -y build-essential
+
+# protoc：本节 -p intro-svc 不需要；仅 §2 选项 2 源码装 easytier 时再装（prost-build ≥3.6）
+#   apt-get install -y protobuf-compiler && protoc --version
 
 # 目录
 mkdir -p /opt/ace/apps/oschat/bin
@@ -44,7 +46,7 @@ cargo build --release -p intro-svc
 cp target/release/intro-svc /opt/ace/apps/oschat/bin/
 ```
 
-注：`cargo build` 会同时编译 easytier/easytier-core（osnet 的依赖），protoc 或 gcc 缺失会在 `easytier-proto`/`kcp-sys` 构建脚本处报错——那是前置未装，不是代码问题。hub 不在本 workspace 构建（见 §2）。
+注：本节构建命令带 `-p intro-svc`，不会编译 easytier/easytier-core（osnet 不部署到 VPS——hub 用上游二进制，见 §2）；若 gcc 缺失会在 `libsqlite3-sys` 构建脚本处报错——那是前置未装，不是代码问题。
 
 ### 1.2 方案 B（备选）：macOS 交叉编译 musl 静态产物后 scp 上传
 
@@ -86,7 +88,7 @@ hub 的监听形态 = 探针常量 `CFG_HUB`（`probe/src/bin/hub.rs:16-23`）�
 tar xzf easytier-linux-x86_64-v2.7.0.tar.gz
 install -m 0755 easytier-core /usr/local/bin/
 
-# 选项 2：源码安装（需要 §1.1 的 protoc + build-essential）
+# 选项 2：源码安装（需要 build-essential + protoc——§1.1 的可选项那行）
 cargo install --git https://github.com/EasyTier/EasyTier.git --tag v2.7.0 easytier-core
 ```
 
