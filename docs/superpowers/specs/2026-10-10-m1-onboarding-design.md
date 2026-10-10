@@ -118,7 +118,7 @@ counters( network_name, next_ordinal )   -- hostname = "dev-<n>"
 
 | 方法 路径 | 说明 |
 |---|---|
-| `POST /circles` | 创建圈子：body `{network_name, secret, display_name, hostname}`（首台设备本地生成凭证后注册，owner 由服务端分配 dev-1）→ `{code, expires_at}` |
+| `POST /circles` | 创建圈子：body `{network_name, secret, display_name, platform}`（首台设备本地生成凭证后注册）→ `{code, expires_at, device:{hostname, virtual_ipv4, device_token}}`——owner 即 dev-1，也要拿到设备分配 |
 | `POST /circles/{code}/redeem` | body `{display_name, platform}` → `{network_name, secret, hostname, virtual_ipv4, device_token, bootstrap_peers:[tcp://…:11010], intro_url, ctrl_port:7442}`；一次性消费 |
 | `POST /circles/{code}/refresh` `DELETE /circles/{code}` | 需 owner device_token；重签发/吊销 |
 | `GET /circles/{id}/roster?since=<version>` | 增量：`{version, devices:[{hostname, display_name, platform, virtual_ipv4, joined_at}]}`；无变化 304 语义；设备侧 60s 轮询（沿用 master §4.3） |
