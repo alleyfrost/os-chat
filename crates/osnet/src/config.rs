@@ -5,6 +5,9 @@ pub struct OsnetConfig {
     pub network_name: String,
     pub network_secret: String,
     pub hostname: String,
+    /// 控制面/roster 侧显示名。不进 easytier TOML（上游无此 key），
+    /// 由 Task 4 `LocalInfo` 消费（Hello.display_name）。
+    pub display_name: String,
     pub instance_name: String,
     pub virtual_ipv4: String,
     pub peer_uris: Vec<String>,

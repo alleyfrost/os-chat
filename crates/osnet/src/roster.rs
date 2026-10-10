@@ -1,0 +1,238 @@
+//! Roster 客户端：intro-svc 名单轮询（60s 周期 / 5s 请求超时 / Bearer device_token），
+//! 304 式增量（version 相同 → devices 空数组，维持旧名单）。
+//! 状态存储选 `tokio::sync::watch`（brief 二选一）：OverlayPeerSource/ControlEngine
+//! 需要「最新值 + 变更通知」，watch 一步到位；RwLock 还得自建通知，双份机制。
+//! seen 上报（`POST /v1/devices/me/seen`，Bearer）与轮询同周期，维持 last_seen_at。
+
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+use tokio::sync::{watch, Notify};
+
+/// 轮询周期（设计 §5：设备侧 60s 轮询，master §4.3）。
+pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// 失败轮后的快速重试间隔。
+pub const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+/// 单次 HTTP 请求超时（brief：5s request timeout）。
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct DeviceRow {
+    pub hostname: String,
+    pub display_name: String,
+    pub platform: String,
+    pub virtual_ipv4: String,
+}
+
+#[derive(Deserialize)]
+struct RosterResp {
+    version: u64,
+    devices: Vec<DeviceRow>,
+}
+
+#[derive(Deserialize)]
+struct SeenResp {
+    version: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct RosterConfig {
+    pub intro_url: String,
+    pub network_name: String,
+    pub device_token: String,
+}
+
+type RosterState = (u64, Vec<DeviceRow>);
+
+pub struct RosterSync {
+    cfg: RosterConfig,
+    state_tx: watch::Sender<RosterState>,
+    /// 同一 channel 的接收侧：同步 borrow 读最新值，也供 OverlayPeerSource 订阅变更。
+    state: watch::Receiver<RosterState>,
+    poll: Notify,
+    http: reqwest::Client,
+}
+
+impl RosterSync {
+    pub fn new(cfg: RosterConfig) -> Arc<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .expect("reqwest client");
+        let (state_tx, state) = watch::channel((0, Vec::new()));
+        Arc::new(Self {
+            cfg,
+            state_tx,
+            state,
+            poll: Notify::new(),
+            http,
+        })
+    }
+
+    /// 唤醒轮询循环立即拉一次（RosterHint / seen 版本超前时）。
+    pub fn poll_now(&self) {
+        self.poll.notify_waiters();
+    }
+
+    pub fn version(&self) -> u64 {
+        self.state.borrow().0
+    }
+
+    pub fn devices(&self) -> Vec<DeviceRow> {
+        self.state.borrow().1.clone()
+    }
+
+    /// hostname → 虚IP。未知/非法 IP 返回 None。
+    pub fn resolve(&self, hostname: &str) -> Option<Ipv4Addr> {
+        self.devices()
+            .into_iter()
+            .find(|d| d.hostname == hostname)
+            .and_then(|d| d.virtual_ipv4.parse().ok())
+    }
+
+    /// 名单状态 watch 接收端（OverlayPeerSource 订阅入口）。
+    pub fn state_watch(&self) -> watch::Receiver<RosterState> {
+        self.state.clone()
+    }
+
+    /// 后台轮询循环：poll_once + report_seen，成功睡 60s、失败睡 5s，poll_now 可提前唤醒。
+    pub fn spawn(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut failed_rounds = 0u32;
+            loop {
+                match self.poll_once().await {
+                    Ok(changed) => {
+                        failed_rounds = 0;
+                        if changed {
+                            tracing::debug!("roster changed → v{}", self.version());
+                        }
+                    }
+                    Err(e) => {
+                        failed_rounds += 1;
+                        tracing::debug!("roster poll failed({failed_rounds}): {e}");
+                    }
+                }
+                if failed_rounds == 0 {
+                    // seen 心跳：失败不影响轮询节律；服务端顺带回当前 version，
+                    // 超前本地即名单已变 → 提前拉取。
+                    match self.report_seen().await {
+                        Ok(v) if v > self.version() => self.poll_now(),
+                        Ok(_) => {}
+                        Err(e) => tracing::debug!("roster seen failed: {e}"),
+                    }
+                }
+                let sleep = if failed_rounds > 0 {
+                    RETRY_INTERVAL
+                } else {
+                    POLL_INTERVAL
+                };
+                tokio::select! {
+                    () = tokio::time::sleep(sleep) => {}
+                    () = self.poll.notified() => {}
+                }
+            }
+        })
+    }
+
+    /// 304 式增量：`since == version` 时服务端回 `{version, devices: []}` → 无变化。
+    async fn poll_once(&self) -> Result<bool, reqwest::Error> {
+        let cur = {
+            let st = self.state.borrow();
+            (st.0, st.1.clone())
+        };
+        let url = format!("{}/v1/circles/{}/roster", self.cfg.intro_url, self.cfg.network_name);
+        let resp = self
+            .http
+            .get(url)
+            .query(&[("since", cur.0.to_string())])
+            .bearer_auth(&self.cfg.device_token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<RosterResp>()
+            .await?;
+        if resp.version == cur.0 && resp.devices.is_empty() {
+            return Ok(false); // 无变化
+        }
+        let devices = if resp.devices.is_empty() {
+            cur.1 // 服务端仅在增量时回空数组；全量清空语义 M1 不存在（无移除端点）
+        } else {
+            resp.devices
+        };
+        let _ = self.state_tx.send((resp.version, devices));
+        Ok(true)
+    }
+
+    /// Bearer device_token 刷新 last_seen_at，返回服务端当前 roster version。
+    async fn report_seen(&self) -> Result<u64, reqwest::Error> {
+        let url = format!("{}/v1/devices/me/seen", self.cfg.intro_url);
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(&self.cfg.device_token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<SeenResp>()
+            .await?;
+        Ok(resp.version)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> RosterConfig {
+        RosterConfig {
+            intro_url: "http://127.0.0.1:17540".into(),
+            network_name: "oschat-ab12cd34".into(),
+            device_token: "tok".into(),
+        }
+    }
+
+    #[test]
+    fn device_row_deserializes_intro_svc_row() {
+        // 服务端行含额外字段（joined_at 等）——serde 默认忽略，须保持不炸
+        let json = r#"{"version":7,"devices":[{"hostname":"dev-2","display_name":"MBA","platform":"macos","virtual_ipv4":"10.77.0.3","joined_at":123}]}"#;
+        let resp: RosterResp = serde_json::from_str(json).unwrap();
+        assert_eq!(resp.version, 7);
+        assert_eq!(resp.devices.len(), 1);
+        assert_eq!(resp.devices[0].hostname, "dev-2");
+        assert_eq!(resp.devices[0].display_name, "MBA");
+    }
+
+    #[test]
+    fn resolve_parses_valid_and_rejects_unknown() {
+        let rs = RosterSync::new(cfg());
+        assert_eq!(rs.version(), 0);
+        assert!(rs.devices().is_empty());
+        assert!(rs.resolve("dev-2").is_none());
+        // 注入状态：watch 写入 → resolve/version/devices 立即可见
+        rs.state_tx
+            .send((
+                3,
+                vec![
+                    DeviceRow {
+                        hostname: "dev-2".into(),
+                        display_name: "MBA".into(),
+                        platform: "macos".into(),
+                        virtual_ipv4: "10.77.0.3/24".into(),
+                    }, // 带掩码 → 非法，resolve 须 None
+                    DeviceRow {
+                        hostname: "dev-3".into(),
+                        display_name: "Studio".into(),
+                        platform: "android".into(),
+                        virtual_ipv4: "10.77.0.4".into(),
+                    },
+                ],
+            ))
+            .unwrap();
+        assert_eq!(rs.version(), 3);
+        assert_eq!(rs.resolve("dev-2"), None);
+        assert_eq!(rs.resolve("dev-3"), Some("10.77.0.4".parse().unwrap()));
+        assert_eq!(rs.devices().len(), 2);
+    }
+}

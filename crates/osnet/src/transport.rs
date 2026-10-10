@@ -28,6 +28,8 @@ pub trait Transport: Send + Sync + 'static {
 }
 
 /// dataplane 流 newtype：拆分出口为 BoxedRead/BoxedWrite 两半（Interfaces 约定）。
+/// ⚠️ A9 上游约束：tokio_smoltcp TcpStream 无 Drop-close——拆出的两半必须各自持有到
+/// decode 返回/写侧 shutdown 完成后才可释放，否则对端 shutdown() 卡 ~60s（见 tests/dataplane.rs:55-66 实测注释）。
 pub struct Stream(DataPlaneTcpStream);
 
 impl Stream {
@@ -90,5 +92,68 @@ impl Transport for DataplaneTransport {
             .await
             .map_err(|e| classify_dataplane(&e))?;
         Ok(Box::new(DataPlaneListener(l)))
+    }
+}
+
+/// 纯 TCP 传输：控制协议自测通道（tests/control_tcp.rs 回环），
+/// 同时兑现 P2「传输可替换」——Transport 接口不绑死 dataplane。
+pub struct TcpTransport;
+
+impl TcpTransport {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for TcpTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct TcpListener(tokio::net::TcpListener);
+
+#[async_trait]
+impl Listener for TcpListener {
+    async fn accept(&mut self) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        let (s, _peer) = self.0.accept().await.map_err(classify_tcp_io)?;
+        let (r, w) = s.into_split();
+        Ok((Box::new(r), Box::new(w)))
+    }
+}
+
+/// TCP 直连错误分类：拒绝/寻址失败=即时不可达（对齐 NoOverlayRoute 语义），
+/// 其余按停滞族归 Timeout（M0 表 3 口径，ruling 3 不重分桶）。
+fn classify_tcp_io(e: std::io::Error) -> OsnetError {
+    match e.kind() {
+        std::io::ErrorKind::ConnectionRefused
+        | std::io::ErrorKind::AddrNotAvailable
+        | std::io::ErrorKind::NetworkUnreachable
+        | std::io::ErrorKind::HostUnreachable => OsnetError::Unreachable(format!("tcp io: {e}")),
+        _ => OsnetError::Timeout(format!("tcp io: {e}")),
+    }
+}
+
+#[async_trait]
+impl Transport for TcpTransport {
+    async fn dial(
+        &self,
+        dst: SocketAddr,
+        timeout: Duration,
+    ) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        let s = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(dst))
+            .await
+            .map_err(|_| OsnetError::Timeout(format!("dial {dst}: timed out")))?
+            .map_err(classify_tcp_io)?;
+        let (r, w) = s.into_split();
+        Ok((Box::new(r), Box::new(w)))
+    }
+    async fn bind(&self, port: u16, timeout: Duration) -> Result<BoxedListener, OsnetError> {
+        let addr = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        let l = tokio::time::timeout(timeout, tokio::net::TcpListener::bind(addr))
+            .await
+            .map_err(|_| OsnetError::Timeout(format!("bind {addr}: timed out")))?
+            .map_err(classify_tcp_io)?;
+        Ok(Box::new(TcpListener(l)))
     }
 }

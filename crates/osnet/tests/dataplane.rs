@@ -5,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 fn base(net: &str) -> OsnetConfig {
     OsnetConfig {
         network_name: net.into(), network_secret: "t-secret".into(),
-        hostname: "h".into(), instance_name: "h".into(), virtual_ipv4: "10.77.0.1/24".into(),
+        hostname: "h".into(), display_name: "H".into(), instance_name: "h".into(), virtual_ipv4: "10.77.0.1/24".into(),
         peer_uris: vec![], physical_listener: None,
         intro_url: String::new(), device_token: String::new(),
     }

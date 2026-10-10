@@ -1,0 +1,849 @@
+//! ControlEngine：控制面心跳/重连/事件/ping——M0 条件 (b) 的答卷。
+//!
+//! 实现规约（M0 教训级）：
+//! - 写半不得跨 .await 持 std Mutex。每条出向拨号链路用 per-peer `mpsc<Msg>` +
+//!   独占 `BoxedWrite` 的专用 writer 任务序列化；tick/staleness/ping/hint 全部走通道 try_send。
+//! - 没有任何「等流自己报错」路径：所有帧写出裹 `timeout(write_timeout, encode)`；
+//!   读环以 tick 驱动 staleness / writer 死亡信号为界，dial 以 dial_timeout 为界。
+//! - Offline 判定纯 tick 驱动（`elapsed > tick*miss_limit`），不依赖 EOF/流错误到达——
+//!   dataplane 上游无 Drop-close，静默断流永远不会有 FIN（tests/dataplane.rs:55-66）。
+//! - A9：读半由 decode 持有直到返回（EOF/err/stale/writer 死），写半由 writer 持有
+//!   直到冲送完队列（含 Bye）或写失败——控制面从不调用 `shutdown()`，规避 60s FIN 卡死。
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use osshare_proto::{decode, encode, KnownMsg, Msg, PROTO_VERSION};
+use rand::Rng;
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+use crate::error::OsnetError;
+use crate::transport::{BoxedRead, BoxedWrite, Transport};
+
+/// 心跳参数。生产默认 = Global Constraints 钉死值；测试经 from_env 快参数化。
+#[derive(Clone, Debug)]
+pub struct HeartbeatConfig {
+    pub tick: Duration,
+    pub miss_limit: u32,
+    pub write_timeout: Duration,
+    pub dial_timeout: Duration,
+    pub backoff: Vec<Duration>,
+}
+
+impl Default for HeartbeatConfig {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_secs(5),
+            miss_limit: 3,
+            write_timeout: Duration::from_secs(2),
+            dial_timeout: Duration::from_secs(5),
+            backoff: vec![1, 2, 4, 8, 16, 30]
+                .into_iter()
+                .map(Duration::from_secs)
+                .collect(),
+        }
+    }
+}
+
+impl HeartbeatConfig {
+    /// 仅 `OSNET_HB_TICK_MS` 可覆盖 tick（测试/开发用），其余保持默认。
+    pub fn from_env() -> Self {
+        let mut c = Self::default();
+        if let Ok(ms) = std::env::var("OSNET_HB_TICK_MS") {
+            if let Ok(ms) = ms.parse::<u64>() {
+                c.tick = Duration::from_millis(ms);
+            }
+        }
+        c
+    }
+
+    fn stale_limit(&self) -> Duration {
+        self.tick * self.miss_limit
+    }
+
+    fn backoff_at(&self, i: usize) -> Duration {
+        if self.backoff.is_empty() {
+            return Duration::from_millis(250);
+        }
+        self.backoff[i.min(self.backoff.len() - 1)]
+    }
+}
+
+pub struct LocalInfo {
+    pub hostname: String,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerState {
+    pub hostname: String,
+    pub display_name: String,
+    pub app_online: bool,
+    pub rtt_ms: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum PeerEvent {
+    Online(String),
+    Offline(String),
+    Rtt(String, u64),
+}
+
+/// 引擎的名单/地址源：真实现为 roster（OverlayPeerSource，虚IP:CTRL_PORT），
+/// 测试注入内存表——解耦 ControlEngine 与 intro-svc HTTP。
+pub trait PeerSource: Send + Sync + 'static {
+    fn peers(&self) -> Vec<(String, SocketAddr)>;
+    fn display_name(&self, hostname: &str) -> Option<String>;
+    fn watch(&self) -> watch::Receiver<(u64, Vec<(String, SocketAddr)>)>;
+    /// RosterHint 到达 → 请求即时刷新（roster 侧 = poll_now，内存源 = no-op）。
+    fn refresh(&self) {}
+}
+
+/// 一次拨号尝试的写侧句柄：Arc 身份比对，防旧 writer 误摘新链路。
+struct Attempt {
+    tx: mpsc::Sender<Msg>,
+}
+
+struct LinkState {
+    last_alive: Option<Instant>,
+    /// 事件去重位：状态翻转才发（touch 置 Online，staleness/Bye 置 Offline）。
+    online: bool,
+    attempt: Option<Arc<Attempt>>,
+    writer: Option<JoinHandle<()>>,
+    rtt_ms: Option<u64>,
+    /// Hello 上报名优先于 source 名单名。
+    display: Option<String>,
+    last_error: Option<String>,
+}
+
+impl LinkState {
+    fn new() -> Self {
+        Self {
+            last_alive: None,
+            online: false,
+            attempt: None,
+            writer: None,
+            rtt_ms: None,
+            display: None,
+            last_error: None,
+        }
+    }
+}
+
+const WRITE_CHANNEL_CAP: usize = 64;
+const EVENT_BROADCAST_CAP: usize = 64;
+
+pub struct ControlEngine {
+    local: LocalInfo,
+    hb: HeartbeatConfig,
+    transport: Arc<dyn Transport>,
+    source: Arc<dyn PeerSource>,
+    port: u16,
+    links: Mutex<HashMap<String, LinkState>>,
+    /// supervisor 去重表。
+    peer_tasks: Mutex<HashSet<String>>,
+    events: broadcast::Sender<PeerEvent>,
+    /// seq →（发起链路 hostname, t0）。Pong 到达算 RTT。
+    pending: Mutex<HashMap<u64, (String, Instant)>>,
+    api_pings: Mutex<HashMap<u64, oneshot::Sender<u64>>>,
+    seq: AtomicU64,
+    stopped: AtomicBool,
+    shutdown: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl ControlEngine {
+    pub fn new(
+        transport: Arc<dyn Transport>,
+        source: Arc<dyn PeerSource>,
+        local: LocalInfo,
+        hb: HeartbeatConfig,
+        port: u16,
+    ) -> Arc<Self> {
+        let (events, _rx) = broadcast::channel(EVENT_BROADCAST_CAP);
+        Arc::new(Self {
+            local,
+            hb,
+            transport,
+            source,
+            port,
+            links: Mutex::new(HashMap::new()),
+            peer_tasks: Mutex::new(HashSet::new()),
+            events,
+            pending: Mutex::new(HashMap::new()),
+            api_pings: Mutex::new(HashMap::new()),
+            seq: AtomicU64::new(0),
+            stopped: AtomicBool::new(false),
+            shutdown: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    fn push(&self, h: JoinHandle<()>) {
+        self.shutdown.lock().unwrap().push(h);
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// 起四类常驻任务：accept、出向名单跟踪、tick 发送、staleness 检查。
+    pub fn start(self: &Arc<Self>) {
+        {
+            // accept 侧：bind 失败（端口未就绪/被占）按 backoff 重建监听。
+            let s = self.clone();
+            self.push(tokio::spawn(async move {
+                let mut backoff_i = 0usize;
+                loop {
+                    if s.stopped() {
+                        break;
+                    }
+                    match s.transport.bind(s.port, s.hb.dial_timeout).await {
+                        Ok(mut listener) => {
+                            backoff_i = 0;
+                            loop {
+                                if s.stopped() {
+                                    break;
+                                }
+                                match listener.accept().await {
+                                    Ok((r, w)) => {
+                                        let s2 = s.clone();
+                                        let h = tokio::spawn(async move {
+                                            s2.handle_accepted(r, w).await;
+                                        });
+                                        s.push(h);
+                                    }
+                                    Err(e) => {
+                                        tracing::debug!("control accept: {e}");
+                                        break; // listener 失效 → 外层重建
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => tracing::warn!("control bind {} failed: {e}", s.port),
+                    }
+                    if s.stopped() {
+                        break;
+                    }
+                    tokio::time::sleep(jitter(s.hb.backoff_at(backoff_i))).await;
+                    backoff_i += 1;
+                }
+            }));
+        }
+        {
+            // 出向：watch 名单里每个 peer 起 supervisor（peer_tasks 去重）。
+            let s = self.clone();
+            self.push(tokio::spawn(async move {
+                let mut rx = s.source.watch();
+                loop {
+                    let peers = {
+                        let st = rx.borrow_and_update();
+                        st.1.clone()
+                    };
+                    for (host, _addr) in peers {
+                        if host != s.local.hostname {
+                            s.ensure_supervisor(host);
+                        }
+                    }
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        {
+            // staleness 检查器：每 tick/2 扫 last_alive，超时翻转 → Offline 事件。
+            // 这是离线判定的唯一来源——不依赖任何流错误到达（M0 条件 b）。
+            let s = self.clone();
+            self.push(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(s.hb.tick / 2).await;
+                    s.check_staleness();
+                }
+            }));
+        }
+        {
+            // tick 发送器：pinger 侧对每条活链路每 tick 发一个 Ping。
+            let s = self.clone();
+            self.push(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(s.hb.tick).await;
+                    s.tick_pings();
+                }
+            }));
+        }
+    }
+
+    fn is_pinger(&self, peer: &str) -> bool {
+        // 设计 §4.4：字典序小者为 pinger，单侧发起心跳；双侧仍互发 Hello。
+        self.local.hostname.as_str() < peer
+    }
+
+    fn ensure_supervisor(self: &Arc<Self>, hostname: String) {
+        {
+            let mut pt = self.peer_tasks.lock().unwrap();
+            if pt.contains(&hostname) {
+                return;
+            }
+            pt.insert(hostname.clone());
+        }
+        let s = self.clone();
+        self.push(tokio::spawn(async move {
+            s.supervisor(&hostname).await;
+            // 名单移除后退出，允许将来重新入网时再建。
+            s.peer_tasks.lock().unwrap().remove(&hostname);
+        }));
+    }
+
+    async fn supervisor(self: &Arc<Self>, hostname: &str) {
+        let mut backoff_i = 0usize;
+        loop {
+            if self.stopped() {
+                break;
+            }
+            let addr = match self.source_lookup(hostname) {
+                Some(a) => a,
+                None => break, // 名单移除
+            };
+            match self.transport.dial(addr, self.hb.dial_timeout).await {
+                Ok((r, w)) => {
+                    backoff_i = 0;
+                    self.run_attempt(hostname, r, w).await;
+                }
+                Err(e) => {
+                    // dial 以 dial_timeout 为界；失败仅记错，重拨走 backoff。
+                    tracing::debug!("dial {hostname}: {e}");
+                    self.set_last_error(hostname, &e.to_string());
+                }
+            }
+            if self.stopped() {
+                break;
+            }
+            tokio::time::sleep(jitter(self.hb.backoff_at(backoff_i))).await;
+            backoff_i += 1;
+        }
+    }
+
+    /// 一次拨号尝试的完整生命周期：Hello 入队 → 读环（decode 半持 r 直到返回，A9）→
+    /// 摘除本尝试的写侧。任何等待均有界：写 timeout(write_timeout)，读受 staleness/writer 死亡约束。
+    async fn run_attempt(self: &Arc<Self>, hostname: &str, mut r: BoxedRead, w: BoxedWrite) {
+        let (tx, rx) = mpsc::channel(WRITE_CHANNEL_CAP);
+        let attempt = Arc::new(Attempt {
+            tx: tx.clone(),
+        });
+        let (death_tx, mut death_rx) = oneshot::channel::<()>();
+        // _kill_tx：仅靠作用域结束时 drop 通知 writer 退出（先冲后方 Bye/队列），不能被提前使用。
+        let (_kill_tx, kill_rx) = oneshot::channel::<()>();
+        // 写半交给独占 writer 任务；kill_tx 随本函数作用域结束而落，writer 即退。
+        let writer = {
+            let s = self.clone();
+            let host = hostname.to_string();
+            let att = attempt.clone();
+            tokio::spawn(async move {
+                s.write_loop(host, w, rx, att, kill_rx, death_tx).await;
+            })
+        };
+        self.attach(hostname, attempt.clone(), writer);
+        let hello = Msg::Known(KnownMsg::Hello {
+            proto: PROTO_VERSION,
+            hostname: self.local.hostname.clone(),
+            display_name: self.local.display_name.clone(),
+        });
+        if tx.try_send(hello).is_err() {
+            self.set_last_error(hostname, "writer channel closed");
+            self.detach(hostname, &attempt);
+            return;
+        }
+        self.touch(hostname);
+        loop {
+            let msg = tokio::select! {
+                biased;
+                _ = &mut death_rx => break, // writer 写侧已死（write_timeout 到/IO 错）→ 立即重拨
+                m = decode(&mut r) => match m {
+                    Ok(Some(m)) => m,
+                    // EOF / 协议错 / decode 内部错：读半至此被持有到返回（A9）
+                    _ => break,
+                },
+                _ = self.wait_stale(hostname) => break,
+            };
+            if self.on_dial_frame(hostname, &tx, msg) {
+                break;
+            }
+        }
+        self.detach(hostname, &attempt);
+        if !self.stopped() {
+            self.set_last_error(hostname, "stream closed");
+        }
+        // tx/attempt/kill_tx 随作用域释放：writer 冲送余队（含 Bye）后经 kill/None 退出，
+        // BoxedWrite 在那时才 drop——写侧「shutdown 完成」先于释放（A9）。
+    }
+
+    /// 出向拨号链路的帧处理；返回 true = 结束本尝试。
+    fn on_dial_frame(self: &Arc<Self>, hostname: &str, tx: &mpsc::Sender<Msg>, msg: Msg) -> bool {
+        self.touch(hostname);
+        match msg {
+            Msg::Known(KnownMsg::Hello { display_name, .. }) => {
+                self.set_display(hostname, display_name);
+            }
+            Msg::Known(KnownMsg::Ping { seq, .. }) => {
+                // 异常形态：对端在我们拨的链路上 Ping（正常应答在 accept 侧）。
+                // Pong 经同一 writer 通道序列化，不碰写半。
+                let _ = tx.try_send(Msg::Known(KnownMsg::Pong { seq }));
+            }
+            Msg::Known(KnownMsg::Pong { seq }) => self.complete_pong(hostname, seq),
+            Msg::Known(KnownMsg::RosterHint) => self.source.refresh(),
+            Msg::Known(KnownMsg::Bye { reason }) => {
+                tracing::debug!("peer {hostname} bye: {reason}");
+                self.force_offline(hostname);
+                return true;
+            }
+            Msg::Unknown(_) => {} // 忽略不崩（前向兼容）
+        }
+        false
+    }
+
+    /// 入向链路（accept 侧）：Hello 定名 → 读环；Ping 就地回 Pong（本任务独占写半）。
+    /// 握手前以 stale_limit 为读界；握手后由 staleness 约束——链路僵死即释放任务，防泄漏。
+    async fn handle_accepted(self: Arc<Self>, mut r: BoxedRead, mut w: BoxedWrite) {
+        let mut peer: Option<String> = None;
+        loop {
+            if self.stopped() {
+                break;
+            }
+            let msg = match peer.as_ref() {
+                None => {
+                    match tokio::time::timeout(self.hb.stale_limit(), decode(&mut r)).await {
+                        Ok(Ok(Some(m))) => m,
+                        _ => break, // 握手拖延/EOF/错误
+                    }
+                }
+                Some(h) => {
+                    let h = h.clone();
+                    tokio::select! {
+                        biased;
+                        m = decode(&mut r) => match m {
+                            Ok(Some(m)) => m,
+                            _ => break,
+                        },
+                        _ = self.wait_stale(&h) => break,
+                    }
+                }
+            };
+            match msg {
+                Msg::Known(KnownMsg::Hello {
+                    hostname,
+                    display_name,
+                    ..
+                }) => {
+                    if hostname == self.local.hostname {
+                        break; // 自环
+                    }
+                    self.touch(&hostname);
+                    self.set_display(&hostname, display_name);
+                    peer = Some(hostname);
+                }
+                Msg::Known(KnownMsg::Ping { seq, .. }) => {
+                    if let Some(h) = peer.as_ref() {
+                        self.touch(h);
+                    }
+                    // Pong 回在同一入向链路（协议对称性），受 write_timeout 约束。
+                    if timeout_write(self.hb.write_timeout, &mut w, &Msg::Known(KnownMsg::Pong {
+                        seq,
+                    }))
+                    .await
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+                Msg::Known(KnownMsg::Pong { seq }) => {
+                    if let Some(h) = peer.as_ref() {
+                        self.complete_pong(h, seq);
+                    }
+                }
+                Msg::Known(KnownMsg::RosterHint) => self.source.refresh(),
+                Msg::Known(KnownMsg::Bye { reason }) => {
+                    tracing::debug!("incoming bye: {reason}");
+                    if let Some(h) = peer.as_ref() {
+                        self.force_offline(h);
+                    }
+                    break;
+                }
+                Msg::Unknown(_) => {}
+            }
+        }
+        // r/w 至此才被释放：decode 返回（EOF/err/timeout/stale）+ 写侧无在途帧
+        // ——满足 A9「读半活到 decode 返回、写半活到写完成」。
+    }
+
+    /// writer 独占循环：每帧裹 timeout(write_timeout)；超时/IO 错 = 链路写侧死亡，
+    /// 自我摘除并通知 supervisor（death 信号），绝不跨 await 持锁。
+    async fn write_loop(
+        self: Arc<Self>,
+        hostname: String,
+        mut w: BoxedWrite,
+        mut rx: mpsc::Receiver<Msg>,
+        attempt: Arc<Attempt>,
+        mut kill: oneshot::Receiver<()>,
+        death: oneshot::Sender<()>,
+    ) {
+        loop {
+            let msg = tokio::select! {
+                biased;
+                // 先冲队列（stop 时排队的 Bye 优先于 kill 送出）
+                m = rx.recv() => match m {
+                    Some(m) => m,
+                    None => break,
+                },
+                _ = &mut kill => break,
+            };
+            if timeout_write(self.hb.write_timeout, &mut w, &msg)
+                .await
+                .is_err()
+            {
+                self.set_last_error(&hostname, "write timeout/broken");
+                self.detach(&hostname, &attempt);
+                let _ = death.send(());
+                return; // 不经 kill：w 随作用域释放（A9：写完成/失败后才落）
+            }
+        }
+        self.detach(&hostname, &attempt);
+        let _ = death.send(());
+    }
+
+    /// 链路的 staleness 等待器：持续 stale_limit 无任何入向帧才返回；
+    /// 期间任一链路（含 accept 侧）有帧即刷新，永不误杀活链路。
+    async fn wait_stale(&self, hostname: &str) {
+        let lim = self.hb.stale_limit();
+        loop {
+            let fresh = {
+                let l = self.links.lock().unwrap();
+                l.get(hostname)
+                    .and_then(|s| s.last_alive)
+                    .is_some_and(|t| t.elapsed() < lim)
+            };
+            if !fresh {
+                return;
+            }
+            tokio::time::sleep((self.hb.tick / 2).max(Duration::from_millis(1))).await;
+        }
+    }
+
+    fn source_lookup(&self, hostname: &str) -> Option<SocketAddr> {
+        self.source
+            .peers()
+            .into_iter()
+            .find(|(h, _)| h == hostname)
+            .map(|(_, a)| a)
+    }
+
+    /// 任何入向帧刷新 last_alive；假→真翻转即发 Online 事件（锁外 send）。
+    fn touch(&self, hostname: &str) {
+        let mut l = self.links.lock().unwrap();
+        let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
+        st.last_alive = Some(Instant::now());
+        let ev = if !st.online {
+            st.online = true;
+            Some(PeerEvent::Online(hostname.to_string()))
+        } else {
+            None
+        };
+        drop(l);
+        if let Some(ev) = ev {
+            let _ = self.events.send(ev);
+        }
+    }
+
+    fn check_staleness(&self) {
+        let lim = self.hb.stale_limit();
+        let mut fired = Vec::new();
+        {
+            let mut l = self.links.lock().unwrap();
+            for (h, st) in l.iter_mut() {
+                let now_online = st.last_alive.map_or(false, |t| t.elapsed() < lim);
+                if st.online && !now_online {
+                    st.online = false;
+                    fired.push(PeerEvent::Offline(h.clone()));
+                }
+            }
+        }
+        // 无应答的 pending（死链上发出的 Ping）按 stale_limit 清理，防泄漏 + 解除 api ping。
+        {
+            let mut pending = self.pending.lock().unwrap();
+            let stale: Vec<u64> = pending
+                .iter()
+                .filter(|(_, (_, t0))| t0.elapsed() > lim)
+                .map(|(s, _)| *s)
+                .collect();
+            let mut api = self.api_pings.lock().unwrap();
+            for s in stale {
+                pending.remove(&s);
+                api.remove(&s);
+            }
+        }
+        for ev in fired {
+            let _ = self.events.send(ev);
+        }
+    }
+
+    /// pinger 侧 tick 心跳：每 peer 独立 seq 入各自写通道，try_send 满/关即弃帧
+    /// （staleness 兜底判定离线，不阻塞 tick 任务）。
+    fn tick_pings(&self) {
+        let targets: Vec<(String, mpsc::Sender<Msg>)> = {
+            let l = self.links.lock().unwrap();
+            l.iter()
+                .filter(|(h, st)| self.is_pinger(h) && st.attempt.is_some())
+                .map(|(h, st)| (h.clone(), st.attempt.as_ref().unwrap().tx.clone()))
+                .collect()
+        };
+        for (host, tx) in targets {
+            let seq = self.next_seq();
+            self.pending
+                .lock()
+                .unwrap()
+                .insert(seq, (host.clone(), Instant::now()));
+            let ping = Msg::Known(KnownMsg::Ping {
+                seq,
+                ts_millis: now_millis(),
+            });
+            if tx.try_send(ping).is_err() {
+                tracing::debug!("tick ping to {host} dropped (writer dead/full)");
+            }
+        }
+    }
+
+    fn complete_pong(&self, link_hostname: &str, seq: u64) {
+        let entry = self.pending.lock().unwrap().remove(&seq);
+        let Some((peer, t0)) = entry else {
+            return; // 迟到/未知 seq
+        };
+        // seq 全局唯一但双端各自计数会撞号：Pong 只在其发起链路上可信。
+        if peer != link_hostname {
+            return;
+        }
+        let rtt = t0.elapsed().as_millis() as u64;
+        {
+            let mut l = self.links.lock().unwrap();
+            if let Some(st) = l.get_mut(&peer) {
+                st.rtt_ms = Some(rtt);
+            }
+        }
+        let api = self.api_pings.lock().unwrap().remove(&seq);
+        if let Some(tx) = api {
+            let _ = tx.send(rtt); // API ping 等它；Rtt 事件仍广播（peers 快照与事件都算数）
+        }
+        let _ = self.events.send(PeerEvent::Rtt(peer, rtt));
+    }
+
+    fn attach(self: &Arc<Self>, hostname: &str, attempt: Arc<Attempt>, writer: JoinHandle<()>) {
+        let mut l = self.links.lock().unwrap();
+        let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
+        if let Some(old) = st.writer.replace(writer) {
+            old.abort(); // 上一尝试的 writer 若还挂着，杀掉
+        }
+        st.attempt = Some(attempt);
+        st.last_error = None; // 重拨成功即清陈旧错误
+    }
+
+    /// 摘除当前尝试（清 attempt → 该链路的 tick/ping 入口关闭）。
+    fn detach(&self, hostname: &str, attempt: &Arc<Attempt>) {
+        let mut l = self.links.lock().unwrap();
+        if let Some(st) = l.get_mut(hostname) {
+            if st
+                .attempt
+                .as_ref()
+                .is_some_and(|a| Arc::ptr_eq(a, attempt))
+            {
+                st.attempt = None;
+            }
+        }
+    }
+
+    fn set_last_error(&self, hostname: &str, e: &str) {
+        let mut l = self.links.lock().unwrap();
+        let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
+        st.last_error = Some(e.to_string());
+    }
+
+    fn set_display(&self, hostname: &str, d: String) {
+        let mut l = self.links.lock().unwrap();
+        let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
+        st.display = Some(d);
+    }
+
+    /// 对端明确 Bye：立即判离线（比等 staleness 快一拍），事件仍走翻转去重。
+    fn force_offline(&self, hostname: &str) {
+        let ev = {
+            let mut l = self.links.lock().unwrap();
+            let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
+            st.last_alive = None;
+            if st.online {
+                st.online = false;
+                Some(PeerEvent::Offline(hostname.to_string()))
+            } else {
+                None
+            }
+        };
+        if let Some(ev) = ev {
+            let _ = self.events.send(ev);
+        }
+    }
+
+    fn send_on(&self, hostname: &str, msg: Msg) -> Result<(), OsnetError> {
+        let tx = {
+            let l = self.links.lock().unwrap();
+            l.get(hostname)
+                .and_then(|st| st.attempt.as_ref())
+                .map(|a| a.tx.clone())
+        };
+        let tx = tx.ok_or_else(|| OsnetError::Unreachable(format!("no link to {hostname}")))?;
+        tx.try_send(msg)
+            .map_err(|_| OsnetError::Timeout(format!("writer channel full/closed: {hostname}")))
+    }
+
+    /// source 名单 ∪ 已知链路 → 状态快照。
+    pub fn peers(&self) -> Vec<PeerState> {
+        let mut hosts: HashSet<String> = self
+            .source
+            .peers()
+            .into_iter()
+            .map(|(h, _)| h)
+            .filter(|h| *h != self.local.hostname)
+            .collect();
+        {
+            let l = self.links.lock().unwrap();
+            hosts.extend(l.keys().cloned());
+        }
+        let mut out = Vec::with_capacity(hosts.len());
+        for h in hosts {
+            let snap = {
+                let l = self.links.lock().unwrap();
+                l.get(&h)
+                    .map(|st| (st.display.clone(), st.online, st.rtt_ms, st.last_error.clone()))
+            };
+            let (display, online, rtt, err) = snap.unwrap_or((None, false, None, None));
+            let display_name = display
+                .or_else(|| self.source.display_name(&h))
+                .unwrap_or_else(|| h.clone());
+            out.push(PeerState {
+                hostname: h,
+                display_name,
+                app_online: online,
+                rtt_ms: rtt,
+                last_error: err,
+            });
+        }
+        out.sort_by(|a, b| a.hostname.cmp(&b.hostname));
+        out
+    }
+
+    pub fn events(&self) -> broadcast::Receiver<PeerEvent> {
+        self.events.subscribe()
+    }
+
+    /// API ping：任何角色都可对已拨链路发 Ping（非 pinger 靠它拿 RTT）。
+    /// 有写通道 → 注册 pending seq + oneshot，await 裹 timeout → Err(Timeout)；无 → Err(Unreachable)。
+    pub async fn ping(&self, hostname: &str, timeout: Duration) -> Result<u64, OsnetError> {
+        let seq = self.next_seq();
+        let (resp_tx, resp_rx) = oneshot::channel::<u64>();
+        self.api_pings.lock().unwrap().insert(seq, resp_tx);
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(seq, (hostname.to_string(), Instant::now()));
+        let ping = Msg::Known(KnownMsg::Ping {
+            seq,
+            ts_millis: now_millis(),
+        });
+        if let Err(e) = self.send_on(hostname, ping) {
+            self.cleanup_ping(seq);
+            return Err(e);
+        }
+        match tokio::time::timeout(timeout, resp_rx).await {
+            Ok(Ok(rtt)) => Ok(rtt),
+            _ => {
+                self.cleanup_ping(seq);
+                Err(OsnetError::Timeout(format!("ping {hostname}")))
+            }
+        }
+    }
+
+    fn cleanup_ping(&self, seq: u64) {
+        self.pending.lock().unwrap().remove(&seq);
+        self.api_pings.lock().unwrap().remove(&seq);
+    }
+
+    /// 名单已变提示：广播 RosterHint 给所有在线链路。
+    pub fn send_hint(&self) {
+        let hosts: Vec<String> = {
+            let l = self.links.lock().unwrap();
+            l.iter()
+                .filter(|(_, st)| st.online)
+                .map(|(h, _)| h.clone())
+                .collect()
+        };
+        for h in hosts {
+            let _ = self.send_on(&h, Msg::Known(KnownMsg::RosterHint));
+        }
+    }
+
+    /// 尽力 Bye（try_send 入队，writer 任务不被 abort、自然冲送后退出）→ abort 其余全部句柄。
+    /// Bye 是 best-effort：dataplane 无 Drop-close，对端离线判定仍靠 staleness。
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        {
+            let l = self.links.lock().unwrap();
+            for (_h, st) in l.iter() {
+                if st.online {
+                    if let Some(a) = st.attempt.as_ref() {
+                        let _ = a.tx.try_send(Msg::Known(KnownMsg::Bye {
+                            reason: "stop".into(),
+                        }));
+                    }
+                }
+            }
+        }
+        {
+            let mut hs = self.shutdown.lock().unwrap();
+            for h in hs.drain(..) {
+                h.abort(); // supervisor/accept/跟踪任务立停；writer 不在 shutdown 表内——
+                           // supervisor future 释放 kill_tx 后 writer 冲送 Bye 再退出（A9：写半活到写完成）
+            }
+        }
+        {
+            // 摘除所有写通道引用：tick/ping 立即得到 Unreachable。
+            let mut l = self.links.lock().unwrap();
+            for st in l.values_mut() {
+                st.attempt = None;
+            }
+        }
+    }
+}
+
+/// 帧写出：timeout(write_timeout) 包裹；超时与 IO 错都归 Timeout（写死=链路死）。
+async fn timeout_write(d: Duration, w: &mut BoxedWrite, msg: &Msg) -> Result<(), OsnetError> {
+    tokio::time::timeout(d, encode(w, msg))
+        .await
+        .map_err(|_| OsnetError::Timeout("frame write timed out".into()))?
+        .map_err(|e| OsnetError::Timeout(format!("frame write io: {e}")))
+}
+
+/// backoff ±30% jitter（Global Constraints）。
+fn jitter(base: Duration) -> Duration {
+    let f: f64 = rand::rng().random_range(0.7..1.3);
+    base.mul_f64(f)
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}

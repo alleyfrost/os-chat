@@ -5,6 +5,7 @@ fn cfg() -> OsnetConfig {
         network_name: "oschat-ab12cd34".into(),
         network_secret: "s3cr3't\"quote".into(),
         hostname: "dev-1".into(),
+        display_name: "MBA".into(), // roster 侧显示名，不进 TOML
         instance_name: "dev-1-4242".into(),
         virtual_ipv4: "10.77.0.2/24".into(),
         peer_uris: vec!["tcp://127.0.0.1:11010".into()],
@@ -21,6 +22,7 @@ fn toml_contains_no_tun_and_identity() {
     assert!(t.contains("hostname = \"dev-1\""));
     assert!(t.contains("ipv4 = \"10.77.0.2/24\""));
     assert!(t.contains("tcp://127.0.0.1:11010"));
+    assert!(!t.contains("display_name")); // easytier TomlConfig 无此 key，误入即解析失败
 }
 
 #[test]
