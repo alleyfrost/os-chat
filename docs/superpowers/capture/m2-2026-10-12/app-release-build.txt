@@ -1,0 +1,4 @@
+   Compiling app v0.1.0 (/Users/alleyfrost/projects/apps/os-chat/crates/app)
+    Finished `release` profile [optimized] target(s) in 11.91s
+cargo build --release -p app --features custom-protocol  60.36s user 1.04s system 513% cpu 11.949 total
+-rwxr-xr-x@ 1 alleyfrost  staff  49004896 Oct 12 06:39 target/release/app

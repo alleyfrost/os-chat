@@ -1,0 +1,28 @@
+ASSERTION 1 PASS: 双向在线，耗时 0s（门槛 ≤30s）
+EVENT 1 dev-2 online
+EVENT 1 dev-1 online
+ASSERTION 2 PASS: STATE dev-2 Studio online rtt=0ms
+ASSERTION 3 INFO: pid=25111 rss=26832KB（门槛 ≤40960KB）
+ASSERTION 3 INFO: pid=25112 rss=26912KB（门槛 ≤40960KB）
+ASSERTION 3 PASS: 双 serve RSS 均 ≤40960KB
+ASSERTION 4 PASS: kill B → dev-2 offline 事件 0 → 1，延迟 0s（门槛 ≤5s；tick200×miss3=600ms）
+EVENT 2 dev-2 offline
+ASSERTION 5 PASS: dev-2 online 事件 1 → 2 增加，耗时 1s（门槛 ≤30s）
+EVENT 1 dev-2 online
+EVENT 3 dev-2 online
+INFO（非门禁）: serve_b2 亦见 EVENT 1 dev-1 online —— 双向恢复
+CONCURRENT PASS (2x256MB simultaneous)
+ASSERTION 6 PASS: CONCURRENT PASS (2x256MB simultaneous)（耗时 6s）
+CLEANUP OK: 无残留进程
+----- serve_a.log EVENT 全量 -----
+EVENT 1 dev-2 online
+EVENT 2 dev-2 offline
+EVENT 3 dev-2 online
+EVENT 4 dev-2 offline
+EVENT 5 dev-2 online
+----- serve_b.log EVENT 全量 -----
+EVENT 1 dev-1 online
+----- serve_b2.log EVENT 全量 -----
+EVENT 1 dev-1 online
+EVENT 2 dev-1 offline
+INTEGRATION PASS

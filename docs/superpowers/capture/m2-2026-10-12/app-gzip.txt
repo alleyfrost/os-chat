@@ -1,0 +1,5 @@
+     276  index.html
+    1959  assets/index-cNOjZ6U2.css
+   34099  assets/index-CESCUNAt.js
+GZIP_TOTAL=36334
+UI BUDGET PASS: 36334B < 204800B（依赖只有 vue 本体，无组件库）
