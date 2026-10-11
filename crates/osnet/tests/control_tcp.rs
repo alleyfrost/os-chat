@@ -467,3 +467,93 @@ async fn online_flip_broadcasts_roster_hint_on_the_link() {
     assert_eq!(src.count(), 0, "hint test must not trip the unknown-name refresh path");
     e.stop();
 }
+
+/// 卫生包 item 1c 的反向钉（裁决 5）：hint 只在假→真翻转那一次发——
+/// 已在线链路的后续帧不得再广播（重拨往返/连点不放大）。
+#[tokio::test]
+async fn repeat_touch_on_online_link_does_not_amplify_hints() {
+    const DIAL_TARGET: u16 = 21052; // 紧随 brief 段 21045-21051；全仓无其他占用（计划文件预留至 21052）
+    const ENGINE_PORT: u16 = 21053;
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], DIAL_TARGET)))
+        .await
+        .unwrap();
+    let src = ProbeSource::new(vec![(
+        "dev-2".into(),
+        listener.local_addr().unwrap(),
+        "Two".into(),
+    )]);
+    // dev-3 非 pinger：不自动发 tick Ping，一切帧都来自本用例，hint 计数只可能来自 touch 翻转。
+    let e = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src.clone(),
+        LocalInfo {
+            hostname: "dev-3".into(),
+            display_name: "Three".into(),
+        },
+        fast_hb(),
+        ENGINE_PORT,
+    );
+    e.start();
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("engine never dialed its roster peer")
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(3), decode(&mut sock))
+        .await
+        .expect("no hello from engine");
+    assert!(
+        matches!(first, Ok(Some(Msg::Known(KnownMsg::Hello { .. })))),
+        "expected hello, got {first:?}"
+    );
+    // Ping#1：假→真翻转 → 恰好一个 hint（hint 在 try_send(Pong) 之前入队，必在 Pong{1} 前到达）
+    encode(&mut sock, &Msg::Known(KnownMsg::Ping { seq: 1, ts_millis: 0 }))
+        .await
+        .unwrap();
+    let mut hints = 0usize;
+    let mut answered = false;
+    for _ in 0..8 {
+        let Ok(Ok(Some(m))) =
+            tokio::time::timeout(Duration::from_secs(2), decode(&mut sock)).await
+        else {
+            break;
+        };
+        match m {
+            Msg::Known(KnownMsg::RosterHint) => hints += 1,
+            Msg::Known(KnownMsg::Pong { seq: 1 }) => {
+                answered = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(answered, "engine never answered Ping#1");
+    assert_eq!(hints, 1, "first flip must broadcast exactly one hint");
+    // Ping#2/#3：同链路已在线 → hint 计数不得再动（链路靠 Ping 刷 fresh，全程不翻转）
+    for seq in 2..=3u64 {
+        encode(&mut sock, &Msg::Known(KnownMsg::Ping { seq, ts_millis: 0 }))
+            .await
+            .unwrap();
+        let mut saw_pong = false;
+        for _ in 0..8 {
+            let Ok(Ok(Some(m))) =
+                tokio::time::timeout(Duration::from_secs(2), decode(&mut sock)).await
+            else {
+                break;
+            };
+            match m {
+                Msg::Known(KnownMsg::RosterHint) => hints += 1,
+                Msg::Known(KnownMsg::Pong { seq: s }) if s == seq => {
+                    saw_pong = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_pong, "engine never answered Ping#{seq}");
+    }
+    assert_eq!(
+        hints, 1,
+        "repeat touches on an online link must not amplify hints (spec §8.1c)"
+    );
+    e.stop();
+}

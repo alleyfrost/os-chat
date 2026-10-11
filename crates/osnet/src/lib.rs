@@ -2,7 +2,7 @@
 //! 及 Task 4 控制面：roster 客户端 + ControlEngine（心跳/重连/事件/ping）。
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -36,13 +36,16 @@ pub struct OverlayPeerSource {
     tx: watch::Sender<(u64, Vec<(String, SocketAddr)>)>,
     /// 名单版本缓存：peers() 同步返回时带上当前 version。
     version: watch::Receiver<(u64, Vec<(String, SocketAddr)>)>,
-    _forwarder: JoinHandle<()>,
+    /// 名单转发任务：`PeerSource::stop()` 显式 abort。
+    /// 以前它靠 roster watch 的 sender drop 才结束，而 sender 被 `Arc<Self>` 持有 → 永不退出
+    /// （spec §8.3：Android 反复起停、集成脚本反复起进程的句柄堆积都卡在这）。
+    forwarder: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl OverlayPeerSource {
     pub fn new(roster: Arc<RosterSync>) -> Arc<Self> {
         let (tx, version) = watch::channel((0u64, Vec::new()));
-        let _forwarder = {
+        let forwarder = {
             let roster = roster.clone();
             let mut rx = roster.state_watch();
             let map = Self::map_state;
@@ -64,7 +67,7 @@ impl OverlayPeerSource {
             roster,
             tx,
             version,
-            _forwarder,
+            forwarder: Mutex::new(Some(forwarder)),
         })
     }
 
@@ -105,6 +108,12 @@ impl PeerSource for OverlayPeerSource {
     fn refresh(&self) {
         self.roster.poll_now();
     }
+
+    fn stop(&self) {
+        if let Some(h) = self.forwarder.lock().unwrap().take() {
+            h.abort();
+        }
+    }
 }
 
 /// 组装体：easytier 实例 + roster 轮询 + 控制引擎，一把 start/stop。
@@ -113,6 +122,10 @@ pub struct Osnet {
     _roster_task: JoinHandle<()>,
     pub roster: Arc<RosterSync>,
     pub engine: Arc<ControlEngine>,
+    /// 数据面 Transport 出口：`osshare` 侧（`osctl serve --share` / app）用它构造
+    /// `ShareServer`/`ShareClient`——osshare 不许自己碰 easytier（P1 隔离墙）。
+    pub transport: Arc<dyn Transport>,
+    source: Arc<dyn PeerSource>,
 }
 
 impl Osnet {
@@ -132,15 +145,17 @@ impl Osnet {
         inst.wait_ready(Duration::from_secs(30)).await?;
         let roster = RosterSync::new(roster_cfg);
         let _roster_task = roster.clone().spawn();
-        let source = OverlayPeerSource::new(roster.clone());
+        let source: Arc<dyn PeerSource> = OverlayPeerSource::new(roster.clone());
         let transport: Arc<dyn Transport> = Arc::new(DataplaneTransport::new(inst.instance()));
-        let engine = ControlEngine::new(transport, source, local, hb, CTRL_PORT);
+        let engine = ControlEngine::new(transport.clone(), source.clone(), local, hb, CTRL_PORT);
         engine.start();
         Ok(Arc::new(Self {
             inst,
             _roster_task,
             roster,
             engine,
+            transport,
+            source,
         }))
     }
 
@@ -158,6 +173,7 @@ impl Osnet {
 
     pub async fn stop(self) -> Result<(), OsnetError> {
         self.engine.stop();
+        self.source.stop(); // 名单转发任务随 stop 退出（spec §8.3）
         self._roster_task.abort();
         self.inst.stop().await
     }
@@ -203,5 +219,42 @@ mod tests {
         // 名单外 hostname → resolve/peers 均无
         let hosts: HashSet<String> = src.version.borrow().1.iter().map(|(h, _)| h.clone()).collect();
         assert!(!hosts.contains("dev-4"));
+    }
+
+    /// 卫生包 item 3：`stop()` 后 roster 变更不得再流进 `peers()`——转发任务真的死了。
+    /// 观测口是行为而非 `is_finished()`：任务若还活着，v2 名单一定会被搬进来。
+    #[tokio::test]
+    async fn source_stop_kills_the_forwarder() {
+        let roster = RosterSync::new(RosterConfig {
+            intro_url: "http://127.0.0.1:1".into(),
+            network_name: "n".into(),
+            device_token: "t".into(),
+        });
+        let src = OverlayPeerSource::new(roster.clone());
+        let row = |h: &str, ip: &str| DeviceRow {
+            hostname: h.into(),
+            display_name: h.into(),
+            platform: "macos".into(),
+            virtual_ipv4: ip.into(),
+        };
+        roster.state_tx.send((1, vec![row("dev-2", "10.77.0.3")])).unwrap();
+        for _ in 0..100 {
+            if !src.peers().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(src.peers().len(), 1, "forwarder must carry roster → peers");
+        PeerSource::stop(&*src);
+        roster
+            .state_tx
+            .send((2, vec![row("dev-2", "10.77.0.3"), row("dev-3", "10.77.0.4")]))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(
+            src.peers().len(),
+            1,
+            "forwarder must not run after PeerSource::stop()"
+        );
     }
 }

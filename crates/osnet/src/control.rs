@@ -580,7 +580,7 @@ impl ControlEngine {
         {
             let mut l = self.links.lock().unwrap();
             for (h, st) in l.iter_mut() {
-                let now_online = st.last_alive.map_or(false, |t| t.elapsed() < lim);
+                let now_online = st.last_alive.is_some_and(|t| t.elapsed() < lim);
                 if st.online && !now_online {
                     st.online = false;
                     fired.push(PeerEvent::Offline(h.clone()));
