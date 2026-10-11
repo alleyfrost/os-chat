@@ -474,7 +474,8 @@ impl Outbox {
                     .outbox_set_state(id, target, OutState::Queued, Some(token.as_str()), None)
                     .await;
                 // 条目只在 Retry 清：Delivered/Failed 是终态、行不再进进度路径，留着只是把上次
-                // 时刻冻在表里 ⇒ 基数由单轮派发上限 DUE_LIMIT 与终态回收有界地慢增长，收口留 M3。
+                // 时刻冻在表里 ⇒ 累计基数由 prune() 对终态行的回收节奏封顶（DUE_LIMIT 只界定
+                // 单轮派发条数，不界定本表的累计规模），收口留 M3。
                 self.last_progress.lock().unwrap().remove(&(id.to_string(), target.to_string()));
                 self.publish(id, target, OutState::Queued, Some(token), attempts, None);
             }

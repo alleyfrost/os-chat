@@ -74,7 +74,7 @@ fn share_error_display_is_token_only() {
     assert_eq!(e.token, ShareToken::Checksum);
 }
 
-/// osnet 三类 → token 的映射钉死（spec §9：复用 classify_dataplane 已确立的口径）。
+/// osnet 四类 → token 的映射钉死（spec §9：复用 classify_dataplane 已确立的口径）。
 #[test]
 fn osnet_error_maps_to_share_tokens() {
     use osnet::OsnetError;

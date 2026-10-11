@@ -26,7 +26,8 @@ impl ShareError {
     }
 
     /// osnet 四类 → token（spec §9：复用 classify_dataplane 已确立的口径，不重分桶）。
-    /// `Config` 只在 `crates/osnet/src/instance.rs` 的配置装配期构造，分享路径运行期不可达；
+    /// `ShareError::osnet` 的生产调用点全仓唯一 = `client.rs` 里 `transport.dial` 的 `map_err`，
+    /// 而 dial 只产 Timeout/Unreachable ⇒ `Config` 在分享路径上不可达；
     /// 留臂不是死码，是它哪天泄漏过来时仍有确定的桶（删臂就变成 panic 面）。
     pub fn osnet(e: &OsnetError) -> Self {
         let token = match e {

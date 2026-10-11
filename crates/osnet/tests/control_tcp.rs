@@ -472,7 +472,7 @@ async fn online_flip_broadcasts_roster_hint_on_the_link() {
 /// 已在线链路的后续帧不得再广播（重拨往返/连点不放大）。
 #[tokio::test]
 async fn repeat_touch_on_online_link_does_not_amplify_hints() {
-    const DIAL_TARGET: u16 = 21052; // 紧随 brief 段 21045-21051；全仓无其他占用（计划文件预留至 21052）
+    const DIAL_TARGET: u16 = 21052; // 紧随 brief 段 21045-21051；全仓无其他占用（计划端口段 21045-21055 内）
     const ENGINE_PORT: u16 = 21053;
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], DIAL_TARGET)))
         .await
