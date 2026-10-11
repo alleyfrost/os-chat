@@ -179,6 +179,7 @@ async fn new_tmp_resets_slot_and_take_tmp_claims_it() {
     let p2 = s.new_tmp("t1").unwrap();
     assert_eq!(std::fs::metadata(&p2).unwrap().len(), 0, "重开槽必须清残留半截数据");
     assert_eq!(s.take_tmp("t1").as_deref(), Some(p.as_path()), "take_tmp 不得删文件");
+    assert!(p.exists(), "take_tmp 不得删文件");
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -206,3 +207,49 @@ async fn paths_follow_layout() {
     assert_eq!(b, d.join("blobs").join("i1").join("photo.png"));
     std::fs::remove_dir_all(&d).ok();
 }
+
+/// busy_timeout 必须对池内「每一条」连接生效（G7 采样期不许出现 SQLITE_BUSY）。
+/// 池 max_connections(4) 且连接懒创建：一次性 `PRAGMA busy_timeout … execute(&pool)`
+/// 只覆盖执行它的那一条连接，其余连接只能靠 sqlx 内置默认值兜底——保证必须显式、
+/// 逐连接（SqliteConnectOptions::busy_timeout），不得靠隐式默认或一条偏斜的 pragma。
+/// 本例构造确定性场景：外部写者占住 WAL 写锁期间，并发发起两条 inbox_insert——
+/// 一条占住池连接 1 并阻塞持锁，另一条迫使池新建连接 2（懒创建的第二条物理连接，
+/// 用 TEMP TABLE 隔离取证确认其独立，见修复报告）。连接 2 必须以 5000ms 等锁
+/// （本例 200ms 后放锁 → 成功），而非立刻 SQLITE_BUSY。
+#[tokio::test]
+async fn all_pooled_write_connections_honor_busy_timeout() {
+    let (s, d, _) = open("busy").await;
+    // 外部独立连接池先取走 WAL 唯一写位且不放（busy_timeout 只影响自己的等待行为）
+    let ext = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(d.join(DB_FILE))
+                .busy_timeout(std::time::Duration::from_millis(5000)),
+        )
+        .await
+        .unwrap();
+    let mut tx = ext.begin().await.unwrap();
+    sqlx::query("INSERT INTO inbox (id,kind,from_hostname,from_display,meta_json,size,received_at) VALUES ('lock','text','p','p','{}',0,0)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // 200ms 后放锁：远小于 5000ms——busy_timeout 真正生效的等待连接必然成功
+    let releaser = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tx.commit().await.unwrap();
+    });
+    let ra = inbox("busy-a", "dev-2");
+    let rb = inbox("busy-b", "dev-2");
+    let (a, b) = tokio::join!(s.inbox_insert(&ra), s.inbox_insert(&rb));
+    releaser.await.unwrap();
+    assert!(
+        a.is_ok() && b.is_ok(),
+        "池内新建连接必须按 busy_timeout=5000ms 等锁（200ms 后放锁即成功），不得立刻 SQLITE_BUSY: a={a:?} b={b:?}"
+    );
+    // 3 = busy-a + busy-b + 外部写者提交的 'lock' 行
+    assert_eq!(s.inbox_list(None, 10, 0).await.unwrap().len(), 3);
+    ext.close().await;
+    std::fs::remove_dir_all(&d).ok();
+}
+

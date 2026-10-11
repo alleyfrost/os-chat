@@ -2,7 +2,7 @@
 //! 若交叉门要换 rusqlite，替换面收敛在本文件。
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use sqlx::Row;
@@ -128,11 +128,17 @@ impl Store {
             recovered = true;
             pool = Self::pool(&db).await?;
         }
-        // WAL 是库级持久设置：收件箱读与分享面写并发时不互斥（G7 采样期不许出现 SQLITE_BUSY）。
+        // WAL 是写进库文件头的持久属性（与 busy_timeout 不同）：任意一条连接执行一次即
+        // 固化，之后所有打开该文件的连接自动继承——一次性 execute(&pool) 对它是正确形态。
+        // 收件箱读与分享面写并发时不互斥（G7 采样期不许出现 SQLITE_BUSY）。
         sqlx::query("PRAGMA journal_mode=WAL").execute(&pool).await
             .map_err(|e| ShareError::storage(e.to_string()))?;
-        sqlx::query("PRAGMA busy_timeout=5000").execute(&pool).await
-            .map_err(|e| ShareError::storage(e.to_string()))?;
+        // busy_timeout 不走 PRAGMA：它是每条连接的运行时设置、不落库文件，
+        // `PRAGMA busy_timeout=5000` execute(&pool) 只覆盖执行该语句的那一条连接，
+        // 而池 max_connections(4) 的连接是懒创建的——写入路径（outbox_enqueue 的
+        // pool.begin、inbox_insert）可能落在从未执行该 pragma 的新连接上。
+        // 5000ms 保证改在 SqliteConnectOptions::busy_timeout 显式逐连接下发（见 Self::pool），
+        // 不再依赖 sqlx 内置默认值兜底，也不留一条语义撒谎的一次性语句。
         for stmt in DDL.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             sqlx::query(stmt).execute(&pool).await
                 .map_err(|e| ShareError::storage(e.to_string()))?;
@@ -143,7 +149,13 @@ impl Store {
     async fn pool(db: &Path) -> Result<SqlitePool, ShareError> {
         let opts = SqliteConnectOptions::new()
             .filename(db)
-            .create_if_missing(true);
+            .create_if_missing(true)
+            // busy_timeout 是 per-connection 运行时设置（不像 journal_mode=WAL 会落库文件头
+            // 被后来连接继承），必须在每条连接 establish 时下发：connect options 正是该位置，
+            // 池内 4 条懒创建连接（含写入路径）都保证显式 5000ms（G7：不许出现 SQLITE_BUSY）。
+            // 注：sqlx ≥0.8 的 SqliteConnectOptions 默认值恰好也是 5s，但那是库实现细节——
+            // 计划数字（5000ms/4 连接/WAL）由本行显式钉死，不随 sqlx 默认漂移。
+            .busy_timeout(Duration::from_millis(5000));
         SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(opts)
