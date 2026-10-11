@@ -161,20 +161,54 @@ wait_out() { # wait_out <serve日志> <id> <target> <state> <max秒> <描述>
 #       本机实测最慢 ≈2.1MB/s ⇒ 一条 ≈0.12s；
 #     · 从 kill -9 到重启后首条进度行实测 1.28s，而重启路径含 wait_for 30 SHARE ready，
 #       拨号失败后的退避兜底是 30s（backoff() 首轮 = 30×2^0）；
-#   ⇒ 90s 完全没有新的 id/target 行只可能是传输卡死，不是窗不够。
+#   ⇒ 在传（最后一行是 sending）时 90s 没有新的 id/target 行只可能是传输卡死，不是窗不够。
 #   不许改成时间戳判据或吞吐阈值——那会把「在不在动」换成「快不快」，等于换判据。
+#
+# I-2 修订（run3/run4 的 G4 假红逼出；判据与送达窗一字未动）：沉默预算必须跟着
+#   「下一次 OUT 行的合法间隔」走，否则就是把调度器的正常退避判成卡死。
+#     · 最后一行是 sending ⇒ 传输在飞，进度回调每 256KiB 一条，SILENT 无新行＝真卡死；
+#     · 最后一行是 queued N ⇒ 该 id/target 刚失败，下一次事件要等 outbox.rs:77
+#       backoff(N)=min(30×2^(N-1),600) 秒（N=3 是 120s、N=4 是 240s）才会再来一行。
+#   用固定的 90s 去断第二种，任何失败三次以上的传输都会被抢跑判红——run3/run4 的 G4
+#   正是死在这里（界后 `queued 1 write-timeout` → `queued 2 busy` → `queued 3 busy`，
+#   第 4 次按退避要等 120s，而 90s 沉默规则先判了「卡死」）。
+#   本轮抬的只是「什么算异常沉默」；送达窗 max、判据三件套、文件大小、门序都不动，
+#   失败与慢仍由窗和 `OUT INFO` / `G* INFO` 行如实暴露。
+silence_budget() { # silence_budget <serve日志> <id> <target> <默认沉默秒> → 允许的最大沉默秒
+  local log=$1 id=$2 tg=$3 def=$4 last state tries gap
+  last=$(grep -E -- "^OUT $id $tg " "$D/$log" 2>/dev/null | tail -1 || true)
+  [ -n "$last" ] || { echo "$def"; return 0; }
+  read -r _ _ _ state tries _ <<<"$last" || true
+  [ "$state" = "queued" ] || { echo "$def"; return 0; }
+  case "$tries" in ''|*[!0-9]*) echo "$def"; return 0 ;; esac
+  [ "$tries" -ge 1 ] || { echo "$def"; return 0; }
+  if [ "$tries" -gt 6 ]; then tries=6; fi     # 30×2^5=960 已被 600 封顶，防左移溢出
+  gap=$(( 30 * (1 << (tries - 1)) ))          # 与 crates/osshare/src/outbox.rs:77 backoff() 同式
+  if [ "$gap" -gt 600 ]; then gap=600; fi
+  echo $(( gap + def ))
+  return 0
+}
 wait_out_live() { # wait_out_live <serve日志> <id> <target> <state> <max秒> <沉默秒> <描述>
   local log=$1 id=$2 tg=$3 st=$4 max=$5 SILENT=$6 desc=$7
   local pat="^OUT $id $tg $st " end=$((SECONDS + max))
-  local KB=0 prev=-1 last_change=$SECONDS
+  local n prev=-1 last_change=$SECONDS budget=$SILENT last
   while [ "$SECONDS" -lt "$end" ]; do
     # state 行出现即成功，与 wait_out 同一条 ERE、同一个语义。
     grep -qE -- "$pat" "$D/$log" 2>/dev/null && return 0
-    KB=$(grep -cE -- "^OUT $id $tg " "$D/$log" 2>/dev/null || true)
-    KB=${KB:-0}
-    if [ "$KB" != "$prev" ]; then prev=$KB; last_change=$SECONDS; fi   # 计数变化即重置沉默计时
-    [ "$((SECONDS - last_change))" -lt "$SILENT" ] \
-      || fail "$desc —— 进度沉默 ${SILENT}s（最后读数 ${KB} 行）：传输卡死，不是窗不够"
+    n=$(grep -cE -- "^OUT $id $tg " "$D/$log" 2>/dev/null || true)
+    n=${n:-0}
+    if [ "$n" != "$prev" ]; then
+      prev=$n; last_change=$SECONDS
+      budget=$(silence_budget "$log" "$id" "$tg" "$SILENT")
+      if [ "$budget" != "$SILENT" ]; then
+        echo "OUT INFO: $id $tg 在等退避 ⇒ 沉默预算 ${budget}s（送达窗 ${max}s 不变）"
+      fi
+    fi
+    # 末行只在判死的那一刻取——每次循环都 tail 一遍日志是白送的开销，而这条路径一轮最多走一次。
+    if ! [ "$((SECONDS - last_change))" -lt "$budget" ]; then
+      last=$(grep -E -- "^OUT $id $tg " "$D/$log" 2>/dev/null | tail -1 || true)
+      fail "$desc —— 该 id/target 的 OUT 行沉默 ${budget}s（最后读数 ${n} 行，末行：${last:-无}）：卡死或退避阶梯超出诚实预算，不是窗不够"
+    fi
     sleep 0.2
   done
   fail "$desc —— ${max}s 内未找到 [$pat]"
