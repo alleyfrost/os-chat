@@ -120,4 +120,8 @@ spec 的阈值、门定义与 M2/M4 范围划分未动。
 - [x] §3 无空白判定行（全表登记为「未跑 + 前置 + 补记路径」，无空格）
 - [x] §4/§5/§6 已读过一遍（欠账与回写是本文档的全部「非读数」内容）
 - [ ] `m2-ui-checklist.md` §15 已填，截图在 `$CAP`（当前 §15 已填 = 0，`app-*.png` = 0；等用户真机 run）
-- [x] 归档内不含 `oschat.toml` 内容、`secret`、`device_token`（提交前对 `$CAP` 全文 grep 校验，见收尾提交记录）
+- [x] 归档内不含 `oschat.toml` 内容、`secret` 值、`device_token`（`$CAP` 全文按**取值形态**扫描：
+      `^\s*secret\s*=`、`device_token\s*=`、`network_name\s*=\s*"`、PEM 头 → **零命中**；
+      按**裸词**扫 `secret` 会有两条命中，那是 `app-cargo-workspace.txt:174/:219` 的 Rust **测试函数名**
+      （`toml_escapes_quotes_in_secret`、`network_name_and_secret_shapes`），是标识符不是配置内容。
+      裸词扫法会随测试命名而变化，本条以取值形态为准）
