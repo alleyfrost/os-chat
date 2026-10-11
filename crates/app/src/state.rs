@@ -1,0 +1,126 @@
+//! 进程内共享状态：一份 Arc 内部体，多处 clone。
+//!
+//! 为什么是 `Arc<Inner>`：`Osnet::stop(self)` 按值收，必须先 `Arc::try_unwrap` 取回内体
+//! （Plan A run.rs 的裁决 5）。若泵任务各持一份 `Arc<Osnet>`，try_unwrap 必然失败、
+//! 数据面停不干净。故：**只有 Hub 持 Osnet**，泵只拿 `Arc<Outbox>` / `Arc<Store>`。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // 中毒不 panic（同仓先例：osshare/src/outbox.rs lock_inflight）：取回 inner 继续读状态。
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 本窗口内活的圈子：组网 + 分享面的只读句柄。
+pub struct Hub {
+    pub cfg: osshare::config::SavedConfig,
+    pub osnet: std::sync::Arc<osnet::Osnet>,
+    pub store: std::sync::Arc<osshare::store::Store>,
+    pub outbox: std::sync::Arc<osshare::outbox::Outbox>,
+}
+
+pub struct Inner {
+    /// `OSCHAT_DATA_DIR` 或系统配置目录下的 oschat（osshare::config::data_dir）。
+    pub dir: PathBuf,
+    pub hub: Mutex<Option<Arc<Hub>>>,
+    /// bootstrap 进行中：连点「加入圈子」不得起重复的 Osnet::start。
+    pub booting: AtomicBool,
+    /// 恢复事实（SQLite 损坏重建）：`store#recovered` 事件的一次性兜底读法。
+    pub recovered: AtomicBool,
+    /// 最近一次 bootstrap 失败的人话（P4：只有 user_copy/friendly_error 出来的中文）。
+    pub last_error: Mutex<Option<String>>,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl AppState {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                dir,
+                hub: Mutex::new(None),
+                booting: AtomicBool::new(false),
+                recovered: AtomicBool::new(false),
+                last_error: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// 命令侧统一入口：没就绪就返回固定中文（不 panic、不透传内部串）。
+    pub fn hub(&self) -> Result<Arc<Hub>, String> {
+        lock(&self.inner.hub)
+            .clone()
+            .ok_or_else(|| NET_NOT_READY.to_string())
+    }
+
+    pub fn set_error(&self, msg: Option<String>) {
+        *lock(&self.inner.last_error) = msg;
+    }
+
+    pub fn error(&self) -> Option<String> {
+        lock(&self.inner.last_error).clone()
+    }
+
+    pub fn mark_booting(&self) -> bool {
+        !self.inner.booting.swap(true, Ordering::Acquire)
+    }
+
+    pub fn boot_done(&self) {
+        self.inner.booting.store(false, Ordering::Release);
+    }
+
+    pub fn recovered(&self) -> bool {
+        self.inner.recovered.load(Ordering::Acquire)
+    }
+
+    pub fn set_recovered(&self, v: bool) {
+        self.inner.recovered.store(v, Ordering::Release);
+    }
+}
+
+/// 未入网/未就绪时给 UI 的唯一一句人话（Task 5 的泄露钉测要求它不含内部术语）。
+pub const NET_NOT_READY: &str = "还没有连上圈子，正在重试；也可以先创建或加入一个圈子";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// app 的状态体必须能在多份 clone 间共享：main.rs 的 Builder、setup 闭包、
+    /// RunEvent::Exit 闭包各拿一份，但 hub 只能有一份（Osnet::stop 按值收 Arc 内体）。
+    #[test]
+    fn app_state_is_a_shared_arc_handle() {
+        let a = AppState::new(PathBuf::from("/tmp/oschat-app-state"));
+        let b = a.clone();
+        assert!(Arc::ptr_eq(&a.inner, &b.inner));
+        assert!(b.hub().is_err(), "未 bootstrap 前不得有 hub");
+    }
+
+    /// 锁中毒不许 panic：pump 任务若在 panic 里持有过 outbox 锁，命令侧还得能读状态。
+    /// （上一份 brief 的 lock 实现会 panic，与这条钉测自相矛盾——已按 outbox.rs
+    /// lock_inflight 型改为 into_inner，见执行报告的 override 3。）
+    #[test]
+    fn poisoned_lock_yields_the_inner_value() {
+        // Mutex 用 Arc 共享：原样 `Mutex::new(7u8)` move 进线程后主线程再也碰不到 m
+        // （brief 原文即此隐患，未及跑就写不出断言）；`lock()` 经 Deref 仍收 &Mutex，语义不变。
+        let m = std::sync::Arc::new(std::sync::Mutex::new(7u8));
+        let m2 = m.clone();
+        let t = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("poison on purpose");
+        });
+        let _ = t.join();
+        assert!(m.is_poisoned(), "上游线程 panic 后 Mutex 必须处于中毒态");
+        assert_eq!(*lock(&m), 7u8, "中毒锁要能取回 inner 值而不是 panic");
+
+        let state = AppState::new(PathBuf::from("/tmp/oschat-app-poison"));
+        state.set_error(Some("x".into()));
+        assert_eq!(state.error().as_deref(), Some("x"));
+        state.set_error(None);
+        assert_eq!(state.error(), None);
+    }
+}
