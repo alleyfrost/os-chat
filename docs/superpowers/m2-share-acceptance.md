@@ -222,3 +222,11 @@ kill "$A" "$B2" 2>/dev/null; wait 2>/dev/null || true
 > 由采集机 `/tmp/m2vps/`、`/tmp/m2-1gb/` 上**同一份 raw**补齐——B 侧 `RECV` 行入档、G2 的 OUT 进度序列改为
 > 完整 grep（不再抽段）、A 侧 EVENT 全量与 `STATE dev-2` 状态面入档、`serve` 命令回显补回重定向与 `$!`。
 > **没有新增或重跑任何一次运行**，raw 之外只有两处标注（以 `# 订正：` / 「执行者注」显式区分）。
+>
+> **实机待观察登记（全分支评审 N-3，doc-only，不改本表任何一行的门/证据语义）**：Task 8 观察面
+> ①（静默对端重拨节奏 ≈ 每 `stale_limit + jittered backoff`，而非每 `backoff`）与 ②（宽限窗内
+> `peers()` 快照对该静默对端始终 `app_online=false`）已由源码静态证实——`crates/osnet/src/control.rs:64-65`
+> （`stale_limit = tick × miss_limit`）、`:366-368`（online 只来自入向帧 ⇒ 静默对端从未为真）、
+> `:583-587`（Offline 只在真→假翻转上产生）。但 §5 的 VPS 归档是「对端被 kill」型场景（`#7` 行），
+> 不是「已知但静默」型 ⇒ ① 从未被观察、② 只由 `vps-g5.log` 的 STATE 面间接给过一次读数
+> ⇒ 两条登记为 **Plan B / M3 实机待观察项**，本地门不门速率、公网档只登记读数的口径不变。
