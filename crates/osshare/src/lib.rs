@@ -4,13 +4,14 @@
 pub mod config;
 pub mod error;
 pub mod store;
+pub mod wire;
 
 pub use config::{data_dir, SavedConfig, CONFIG_FILE};
 pub use error::{user_copy, ShareError};
 pub use store::{now_ms, InboxRow, Opened, OutRow, OutState, Store};
+pub use wire::{chunk_buf, recv_frame, send_bin, send_msg, Timeouts, MAX_CONCURRENT_TRANSFERS};
 
 // 后续任务逐个打开：
-// pub mod wire;    Task 4
 // pub mod server;  Task 5
 // pub mod client;  Task 6
 // pub mod outbox;  Task 7
