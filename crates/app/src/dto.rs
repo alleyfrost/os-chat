@@ -1,0 +1,420 @@
+//! 出界形态：IPC 上流动的**只有**这几个结构体的 JSON，Rust 内部类型一律不过界。
+//!
+//! 命名纪律：serde `camelCase`（JS 侧习惯），错误两项固定 `errorToken`（kebab，来自
+//! `ShareToken::as_str()`）+ `errorCopy`（来自 `osshare::error::user_copy`）。
+//! 裁决 3：前端**不建第二张文案表**——文案单源在 Rust，前端只渲染收到的 `errorCopy`。
+//! 时间戳一律 epoch 毫秒整数过界，本地时区由前端渲染（spec §6）。
+
+use osnet::PeerState;
+use osshare::config::SavedConfig;
+use osshare::error::user_copy;
+use osshare::outbox::StateEvent;
+use osshare::store::InboxRow;
+use osshare_proto::{KnownShareItem, ShareItem};
+use serde::Serialize;
+
+/// `circle_status` / `create_circle` / `join_circle` 的返回体（spec §6）。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleDto {
+    /// 本机有可用的 oschat.toml（不等于已连上）。
+    pub joined: bool,
+    /// 组网 + 分享面就绪（Hub 存在）。
+    pub ready: bool,
+    pub network_name: String,
+    pub display_name: String,
+    pub hostname: String,
+    pub virtual_ipv4: String,
+    pub platform: String,
+    /// 匹配码：给用户看、拿去另一台设备入网的字符串。不是凭证。
+    pub current_code: Option<String>,
+    /// 裁决 C：`store#recovered` 的兜底读法。
+    pub recovered: bool,
+    /// 最近一次装配失败的人话（None = 没有）。
+    pub error_copy: Option<String>,
+}
+
+/// 左栏设备行。`last_error` 故意没有（裁决 D）。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerDto {
+    pub hostname: String,
+    pub display_name: String,
+    pub online: bool,
+    pub rtt_ms: Option<u64>,
+    /// 该会话未读条数（spec §7 左栏角标）。0 也照样出界——前端不需要 `??`。
+    pub unread: i64,
+}
+
+/// `unread` 来自 `Store::inbox_unread_counts()`（`Vec<(from_hostname, n)>`）。
+/// 传 `&[]` 是合法的：命令侧在库里查不到计数（例如刚装配好的首帧）就全 0。
+/// 两个入参都是纯数据，因此这条函数可单测；**泵与 `peers` 命令共用它**，角标口径只有一处定义。
+pub fn peers_dto(rows: &[PeerState], unread: &[(String, i64)]) -> Vec<PeerDto> {
+    let mut v: Vec<PeerDto> = rows
+        .iter()
+        .map(|p| PeerDto {
+            hostname: p.hostname.clone(),
+            display_name: p.display_name.clone(),
+            online: p.app_online,
+            rtt_ms: p.rtt_ms,
+            unread: unread
+                .iter()
+                .find(|(h, _)| h == &p.hostname)
+                .map(|(_, n)| *n)
+                .unwrap_or(0),
+        })
+        .collect();
+    // 左栏顺序稳定：在线优先，再按 hostname 升序。前端不再自己排序，避免两次渲染打架。
+    // 排序键不含任何时间依赖，因此可单测（Step 1 三条排序断言就是它的门）。
+    v.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.hostname.cmp(&b.hostname)));
+    v
+}
+
+pub fn circle_dto(
+    cfg: Option<&SavedConfig>,
+    joined: bool,
+    ready: bool,
+    recovered: bool,
+    error_copy: Option<String>,
+) -> CircleDto {
+    // 未入网返回空串而不是 null：前端不需要对五个身份字段各写一次 null 检查。
+    let (network_name, display_name, hostname, virtual_ipv4, current_code) = match cfg {
+        Some(c) => (
+            c.network_name.clone(),
+            c.display_name.clone(),
+            c.hostname.clone(),
+            c.virtual_ipv4.clone(),
+            c.current_code.clone(),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            None,
+        ),
+    };
+    CircleDto {
+        joined,
+        ready,
+        network_name,
+        display_name,
+        hostname,
+        virtual_ipv4,
+        // 平台串取编译目标，**不**取 `SavedConfig.platform`：未入网的设备上还没有配置文件，
+        // 而窗口此刻就需要底色（Task 7 的 `[data-platform=…]` CSS 分支）。配置文件里那一份
+        // 是给 intro-svc 的名单看的（安卓设备也往里写），两者用途不同，别合。
+        platform: std::env::consts::OS.to_string(),
+        current_code,
+        recovered,
+        error_copy,
+    }
+}
+
+/// 收件条目（`inbox_list` 的一项与 `inbox#new` 的载荷**同一个类型**，这是 Task 5 一条专测的对象）。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxDto {
+    pub id: String,
+    /// 库里 `inbox.kind` 列：`text` | `file` | `unknown`。单源，不从 meta 反推。
+    pub kind: String,
+    pub from_hostname: String,
+    pub from_display: String,
+    pub size: i64,
+    /// epoch 毫秒；本地时区由前端渲染（spec §6）。
+    pub received_at: i64,
+    pub read: bool,
+    pub text: Option<String>,
+    pub file_name: Option<String>,
+    /// `blob_path.is_some()`。**路径本身不过界**（spec §5.1 的 `blobs/<id>/<name>` 是实现细节，
+    /// 出界等于给前端一条拼本机路径的能力）。前端只用它决定「另存到…」是否可点。
+    pub has_blob: bool,
+    /// 未知 kind 或 meta 解析失败时的原文（spec §7「不隐藏不报错」）。已知 kind 恒为 None。
+    pub raw: Option<String>,
+}
+
+/// `inbox.kind` 与 meta 的解析结果可能不一致（库里写 `text`、meta 是坏 JSON），
+/// 这时**两边都不许骗人**：`text` 留 None，`raw` 给出原文。前端见 `raw` 即显示摘要 + 升级提示。
+pub fn entry(r: &InboxRow) -> InboxDto {
+    let item = serde_json::from_str::<ShareItem>(&r.meta_json).ok();
+    let (text, file_name) = match &item {
+        Some(ShareItem::Known(KnownShareItem::Text { body })) => (Some(body.clone()), None),
+        Some(ShareItem::Known(KnownShareItem::File { name, .. })) => (None, Some(name.clone())),
+        // ShareItem::Unknown 与解析失败都走这里：kind 已经是 "unknown"（服务端写的），raw 兜住显示。
+        Some(ShareItem::Unknown(_)) | None => (None, None),
+    };
+    let raw = match &item {
+        Some(ShareItem::Unknown(_)) | None => Some(r.meta_json.clone()),
+        Some(ShareItem::Known(_)) => None,
+    };
+    InboxDto {
+        id: r.id.clone(),
+        kind: r.kind.clone(),
+        from_hostname: r.from_hostname.clone(),
+        from_display: r.from_display.clone(),
+        size: r.size,
+        received_at: r.received_at,
+        read: r.read,
+        text,
+        file_name,
+        has_blob: r.blob_path.is_some(),
+        raw,
+    }
+}
+
+/// `outbox#state` 的载荷。**只带进度，不带 total_size**：字节总数住在 `OutDto`（`outbox_list`）里，
+/// 前端按 id 把两者合成一张卡片（Task 6）。这个分工不是偷懒——spec §6 明写 progress 只存在于内存态，
+/// 重启后行回 `queued` 而百分比归零，若把 total 塞进事件，重启后的一瞬间就会出现「有百分比、无排队态」。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OutEventDto {
+    pub id: String,
+    pub target: String,
+    /// `OutState::as_str()`：`queued` | `sending` | `delivered` | `failed`。
+    pub state: String,
+    pub error_token: Option<String>,
+    pub error_copy: Option<String>,
+    pub attempts: i64,
+    /// 已交字节（内存态进度）。None = 当前没有进度可报（queued / 刚重启）。
+    pub sent: Option<u64>,
+}
+
+pub fn out_event(e: &StateEvent) -> OutEventDto {
+    OutEventDto {
+        id: e.id.clone(),
+        target: e.target.clone(),
+        state: e.state.as_str().to_string(),
+        error_token: e.error_token.as_ref().map(|t| t.as_str().to_string()),
+        // 裁决 3：token 与文案成对出界，文案由 Rust 单源生成。
+        error_copy: e.error_token.map(|t| user_copy(t).to_string()),
+        attempts: e.attempts,
+        sent: e.sent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osnet::PeerState;
+    use osshare::config::SavedConfig;
+    use osshare::outbox::StateEvent;
+    use osshare::store::{InboxRow, OutState};
+    use osshare_proto::ShareToken;
+
+    fn peer(h: &str, d: &str, online: bool, rtt: Option<u64>, err: Option<&str>) -> PeerState {
+        PeerState {
+            hostname: h.into(),
+            display_name: d.into(),
+            app_online: online,
+            rtt_ms: rtt,
+            last_error: err.map(str::to_string),
+        }
+    }
+
+    /// 裁决 D 的钉：last_error 是上游原文，绝不出界。
+    /// 输入顺序故意「离线在前」——排序断言才有意义。
+    #[test]
+    fn peers_dto_maps_state_sorts_online_first_and_never_carries_last_error() {
+        let v = peers_dto(
+            &[
+                peer("dev-2", "Studio", false, None, Some("DataPlaneError { kind: NoOverlayRoute }")),
+                peer("dev-1", "MBA", true, Some(4), None),
+            ],
+            &[],
+        );
+        let j = serde_json::to_string(&v).unwrap();
+        assert!(j.contains("\"hostname\":\"dev-1\""), "{j}");
+        assert!(j.contains("\"rttMs\":4"), "{j}");
+        assert!(j.contains("\"online\":true") && j.contains("\"online\":false"), "{j}");
+        assert!(!j.contains("DataPlaneError"), "{j}");
+        assert!(!j.contains("NoOverlayRoute"), "{j}");
+        assert!(!j.contains("lastError"), "{j}");
+        // 离线项不许被丢掉：左栏要能列出「灰点」设备
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].hostname, "dev-1", "在线项排在前面");
+        assert_eq!(v[1].hostname, "dev-2");
+        assert_eq!(v[1].rtt_ms, None);
+        assert_eq!(v[1].unread, 0, "没有计数时是 0，不是 null");
+    }
+
+    /// 同为在线时按 hostname 升序：排序键必须完全确定，否则同一份数据两次渲染会换位置。
+    #[test]
+    fn peers_dto_is_fully_deterministic() {
+        let v = peers_dto(
+            &[
+                peer("dev-3", "C", true, None, None),
+                peer("dev-1", "A", true, None, None),
+                peer("dev-2", "B", true, None, None),
+            ],
+            &[],
+        );
+        assert_eq!(
+            v.iter().map(|p| p.hostname.as_str()).collect::<Vec<_>>(),
+            vec!["dev-1", "dev-2", "dev-3"]
+        );
+    }
+
+    /// 未读计数按 hostname 挂到对应行上：库里返回的顺序与 peers() 不一致也必须挂对。
+    /// 排序**不**按未读排（左栏顺序变了用户会以为设备掉线过）。
+    #[test]
+    fn peers_dto_attaches_unread_by_hostname() {
+        let v = peers_dto(
+            &[
+                peer("dev-1", "MBA", true, None, None),
+                peer("dev-2", "Studio", true, None, None),
+            ],
+            &[("dev-2".into(), 3), ("ghost".into(), 9)],
+        );
+        assert_eq!(v[0].unread, 0, "dev-1 无计数");
+        assert_eq!(v[1].unread, 3, "dev-2 计数挂在正确的行上");
+        assert_eq!(v.len(), 2, "名单里没有的 hostname（ghost）不得凭空多出一行");
+    }
+
+    /// 裁决 3 + 泄露钉测的雏形：CircleDto 里没有 secret / device_token / intro_url / bootstrap_peers。
+    #[test]
+    fn circle_dto_drops_every_credential() {
+        let cfg = SavedConfig {
+            network_name: "oschat-abcd1234".into(),
+            secret: "SUPERSECRETFORMEONLY".into(),
+            hostname: "dev-1".into(),
+            virtual_ipv4: "10.77.0.2".into(),
+            display_name: "MBA".into(),
+            platform: "macos".into(),
+            device_token: "DEVTOKENFORMEONLY".into(),
+            intro_url: "https://intro.example".into(),
+            bootstrap_peers: vec!["tcp://127.0.0.1:11010".into()],
+            current_code: Some("123456".into()),
+        };
+        let d = circle_dto(Some(&cfg), true, true, false, None);
+        let j = serde_json::to_string(&d).unwrap();
+        for leak in ["SUPERSECRETFORMEONLY", "DEVTOKENFORMEONLY", "intro.example", "11010", "bootstrapPeers"] {
+            assert!(!j.contains(leak), "{leak} 泄进 circle_status: {j}");
+        }
+        assert!(j.contains("\"networkName\":\"oschat-abcd1234\""), "{j}");
+        assert!(j.contains("\"virtualIpv4\":\"10.77.0.2\""), "{j}");
+        // 匹配码是给用户看的（他要拿这串去另一台设备加入），不是凭证。
+        assert!(j.contains("\"currentCode\":\"123456\""), "{j}");
+        assert!(j.contains("\"ready\":true") && j.contains("\"joined\":true"), "{j}");
+        assert!(j.contains("\"errorCopy\":null"), "{j}");
+    }
+
+    /// 未入网态：三个身份字段是空串而不是 null——前端因此不需要对它们做 null 检查。
+    /// `platform` 在这条路径上必须非空：它来自编译目标而不是配置文件，Task 7 的
+    /// `[data-platform=…]` CSS 分支从未入网的第一屏就需要它选底色。
+    #[test]
+    fn circle_dto_without_config_is_empty_not_null() {
+        let d = circle_dto(None, false, false, false, None);
+        assert!(!d.joined && !d.ready);
+        assert_eq!(d.network_name, "");
+        assert_eq!(d.current_code, None);
+        assert_eq!(d.platform, std::env::consts::OS);
+        assert!(!d.platform.is_empty(), "未入网时 platform 不能是空串——CSS 分支会退化");
+        let j = serde_json::to_string(&d).unwrap();
+        assert!(j.contains("\"displayName\":\"\""), "{j}");
+        assert!(j.contains(&format!("\"platform\":\"{}\"", std::env::consts::OS)), "{j}");
+    }
+
+    fn row(kind: &str, meta: &str, blob: Option<&str>) -> InboxRow {
+        InboxRow {
+            id: "b0".into(),
+            kind: kind.into(),
+            from_hostname: "dev-2".into(),
+            from_display: "Studio".into(),
+            meta_json: meta.into(),
+            blob_path: blob.map(str::to_string),
+            size: 4096,
+            received_at: 1_715_758_447_950,
+            read: false,
+            deleted: false,
+        }
+    }
+
+    /// 文本条目：`body` 从 meta_json 里取出来放在 `text`，`kind` 以库里列为准（不落第二事实源）。
+    /// `raw` 必须是 None——已知 kind 不需要原文摘要，前端才不会被诱导出「两条都渲染」。
+    #[test]
+    fn entry_expands_text_meta() {
+        let e = entry(&row("text", r#"{"kind":"text","body":"hi"}"#, None));
+        assert_eq!(e.kind, "text");
+        assert_eq!(e.text.as_deref(), Some("hi"));
+        assert_eq!(e.file_name, None);
+        assert_eq!(e.raw, None);
+        assert!(!e.has_blob, "文本条目没有 blob");
+        assert_eq!(e.received_at, 1_715_758_447_950);
+        let j = serde_json::to_string(&e).unwrap();
+        assert!(j.contains("\"fromDisplay\":\"Studio\""), "{j}");
+        assert!(!j.contains("deleted"), "{j}");
+    }
+
+    /// 文件条目：给名字与 has_blob（「另存到…」按钮的唯一启用条件），不给 blob 路径。
+    /// `blobPath` 一旦出界，前端就有能力拼出一条本机文件路径——那是 IPC 契约之外的口子。
+    #[test]
+    fn entry_expands_file_meta_without_the_blob_path() {
+        let e = entry(&row(
+            "file",
+            r#"{"kind":"file","name":"report.pdf","size":4096,"sha256":"aa"}"#,
+            Some("blobs/b0/report.pdf"),
+        ));
+        assert_eq!(e.kind, "file");
+        assert_eq!(e.file_name.as_deref(), Some("report.pdf"));
+        assert_eq!(e.text, None);
+        assert!(e.has_blob);
+        assert_eq!(e.raw, None);
+        let j = serde_json::to_string(&e).unwrap();
+        assert!(j.contains("\"fileName\":\"report.pdf\""), "{j}");
+        assert!(j.contains("\"hasBlob\":true"), "{j}");
+        for leak in ["blobs/b0", "blobPath", "sha256"] {
+            assert!(!j.contains(leak), "{leak} 泄进 inbox DTO: {j}");
+        }
+    }
+
+    /// 未知 kind（spec §7「不隐藏不报错」）：kind 用库里的 "unknown"，原文进 `raw` 供摘要显示。
+    /// meta_json 解析不出 ShareItem 也走同一条路径——坏 meta 不该让整条记录消失。
+    #[test]
+    fn entry_keeps_unknown_kind_as_raw_text() {
+        let e = entry(&row("unknown", r#"{"kind":"handoff","device":"tv"}"#, None));
+        assert_eq!(e.kind, "unknown");
+        assert_eq!(e.text, None);
+        assert!(e.raw.as_deref().unwrap().contains("handoff"));
+        // 解析失败的同一条路径：库里 kind=text 但 meta 是坏 JSON
+        let bad = entry(&row("text", "{ not json", None));
+        assert_eq!(bad.kind, "text");
+        assert_eq!(bad.text, None, "解析失败不得凭空造出一个空正文");
+        assert!(bad.raw.is_some(), "坏 meta 必须仍然可见");
+    }
+
+    /// 进度事件形态：state 用 `OutState::as_str()`（kebab），错误两项按裁决 3 成对出现。
+    /// `sent` 是已交字节，载荷里**没有** total——前端把这条合进 `outbox_list` 的行（Task 6/8），
+    /// 因为 total_size 在行里，重启后行回 queued 而进度归零，两半各有一个事实源。
+    #[test]
+    fn out_event_carries_token_and_copy_together() {
+        let e = out_event(&StateEvent {
+            id: "b0".into(),
+            target: "dev-2".into(),
+            state: OutState::Failed,
+            error_token: Some(ShareToken::NoOverlayRoute),
+            attempts: 3,
+            sent: None,
+        });
+        assert_eq!(e.state, "failed");
+        assert_eq!(e.error_token.as_deref(), Some("no-overlay-route"));
+        assert_eq!(e.error_copy.as_deref(), Some(user_copy(ShareToken::NoOverlayRoute)));
+        assert_eq!(e.attempts, 3);
+        assert_eq!(e.sent, None);
+        let j = serde_json::to_string(&e).unwrap();
+        assert!(j.contains("\"errorToken\":\"no-overlay-route\""), "{j}");
+        assert!(j.contains("对方设备当前不可达"), "{j}");
+
+        // 有 token 必有 copy；无 token 必两者皆空——前端可以只看 errorCopy。
+        let q = out_event(&StateEvent {
+            id: "b0".into(),
+            target: "all".into(),
+            state: OutState::Sending,
+            error_token: None,
+            attempts: 0,
+            sent: Some(262_144),
+        });
+        assert_eq!(q.state, "sending");
+        assert_eq!(q.error_copy, None);
+        assert_eq!(q.sent, Some(262_144));
+    }
+}

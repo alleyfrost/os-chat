@@ -84,6 +84,27 @@ impl AppState {
     pub fn set_recovered(&self, v: bool) {
         self.inner.recovered.store(v, Ordering::Release);
     }
+
+    pub fn dir(&self) -> PathBuf {
+        self.inner.dir.clone()
+    }
+
+    pub fn has_hub(&self) -> bool {
+        lock(&self.inner.hub).is_some()
+    }
+
+    /// 装配成功：Hub 进状态，plane 的拥有权进 plane 槽（它按值被 `stop`，不能被克隆）。
+    pub fn install_hub(&self, hub: Arc<Hub>, plane: osshare::plane::SharePlane) {
+        *lock(&self.inner.plane) = Some(plane);
+        *lock(&self.inner.hub) = Some(hub);
+    }
+
+    /// 收尾用：一次把两个槽**取走**。返回 None = 从没装配成功过，无事可做。
+    pub fn take_for_shutdown(&self) -> Option<(Option<osshare::plane::SharePlane>, Arc<Hub>)> {
+        let plane = lock(&self.inner.plane).take();
+        let hub = lock(&self.inner.hub).take()?;
+        Some((plane, hub))
+    }
 }
 
 /// 未入网/未就绪时给 UI 的唯一一句人话（Task 5 的泄露钉测要求它不含内部术语）。

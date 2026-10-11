@@ -5,9 +5,10 @@
 //! 依赖方向（spec §2）：app → osshare → osnet → easytier。Tauri 依赖只出现在本 crate。
 //! IPC 契约（spec §6）：13 条命令 + 4 类事件；Rust 侧是唯一事实源，Vue 不轮询。
 
+pub mod commands;
+pub mod dto;
 pub mod state;
+pub mod supervisor;
 
 // 后续任务逐个打开：
-// pub mod dto;        Task 4/5
-// pub mod supervisor; Task 4
-// pub mod commands;   Task 5
+// （Task 4 打开 commands 的第一条 circle_status；Task 5 补满 13 条）

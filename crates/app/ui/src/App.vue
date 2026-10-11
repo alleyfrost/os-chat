@@ -2,19 +2,26 @@
 import { onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 
-const phase = ref('加载中…')
+const joined = ref(false)
+const ready = ref(false)
+const errorCopy = ref('')
 
 onMounted(async () => {
   try {
-    phase.value = await invoke('circle_status_placeholder')
+    const d = await invoke('circle_status')
+    joined.value = d.joined
+    ready.value = d.ready
+    errorCopy.value = d.errorCopy ?? ''
   } catch (e) {
-    phase.value = String(e)
+    errorCopy.value = String(e)
   }
 })
 </script>
 
 <template>
-  <div class="shell">{{ phase }}</div>
+  <div class="shell">
+    {{ errorCopy || (ready ? '已连上圈子' : joined ? '正在连接…' : '还没有圈子') }}
+  </div>
 </template>
 
 <style scoped>

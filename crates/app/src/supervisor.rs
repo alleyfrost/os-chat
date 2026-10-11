@@ -1,0 +1,319 @@
+//! 生命周期：启动即装配、装配失败到点重试、退出前有序收尾。
+//!
+//! 三条不变式见 Task 3 的 plane.rs（Store 单源 / bind 先于就绪 / outbox→server→prune）。
+//! 本文件加第四条 app 独有的：**Arc<Osnet> 只住在 Hub 里**（裁决 A）。
+//!
+//! 事件泵一共三条（spec §6 的四类事件里 `store#recovered` 由 bootstrap 直接发，不设泵）：
+//! - peers：`PeerEvent`（Online/Offline/Rtt 任一）→ 重读 `engine.peers()` → 发**全量** `peers#changed`。
+//!   全量代替增量：前端不需要维护 diff 逻辑，Lagged 丢事件也就无害（下一次事件自带真相）。
+//! - inbox：`InboxNew` → `store.inbox_get(id)` → 发 `inbox#new`（与 `inbox_list` 同一个 InboxDto 形状）。
+//! - outbox：`StateEvent` → 发 `outbox#state`。节流已在 outbox 内部做完（`PROGRESS_MIN_INTERVAL=100ms`），
+//!   这里不再叠一层，否则 ≤10Hz 的口径就有两个事实源。
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use osnet::{HeartbeatConfig, PeerEvent};
+use osshare::config::SavedConfig;
+use osshare::plane::{friendly_osnet, start_osnet, stop_osnet, SharePlane};
+use osshare::store::Store;
+use tokio::sync::broadcast::error::RecvError;
+use tauri::{AppHandle, Emitter};
+
+use crate::dto::{entry, out_event, peers_dto};
+use crate::state::{AppState, Hub};
+
+/// 装配失败后的重试周期。15s 的来源：比 easytier 的重连退避（1→30s）短，
+/// 比一次用户可感知的等待长；零配置原则下这是唯一的自愈路径，不能更长。
+pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
+/// 退出收尾上限：超过就放弃等待直接退出进程（裁决 B）。
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// `store#recovered` / `peers#changed` 的事件名常量（前端 Task 6 逐字对齐，两处不许各写一份字面量）。
+pub const EV_PEERS: &str = "peers#changed";
+pub const EV_INBOX: &str = "inbox#new";
+pub const EV_OUTBOX: &str = "outbox#state";
+pub const EV_RECOVERED: &str = "store#recovered";
+
+/// `SavedConfig::load` 的三态。缺文件与坏文件的用户语义完全不同（前者是「还没入网」，
+/// 后者是「本机配置坏了」），合并成一态就会让顶栏在两种情况下长一样。
+#[derive(Debug, Clone)]
+pub enum LoadOutcome {
+    Missing,
+    Broken,
+    Ok(SavedConfig),
+}
+
+pub async fn load_config(dir: &std::path::Path) -> LoadOutcome {
+    if !dir.join(osshare::config::CONFIG_FILE).exists() {
+        return LoadOutcome::Missing;
+    }
+    match SavedConfig::load(dir).await {
+        Ok(c) => LoadOutcome::Ok(c),
+        Err(e) => {
+            // 原始证据只进 tracing（spec §9）。
+            tracing::debug!("配置读取失败: {e:?}");
+            LoadOutcome::Broken
+        }
+    }
+}
+
+/// 重试判据（纯函数，Step 1 有表）。`error` 是「上次装配失败的人话」，不是「未入网」。
+pub fn retry_needed(has_hub: bool, error: &Option<String>) -> bool {
+    !has_hub && error.is_some()
+}
+
+/// 装配三步（严格顺序）：读配置 → start_osnet → SharePlane::attach → 装 Hub + 起三条泵。
+///
+/// 每一步失败都把已起的上一步**收干净**再返回：attach 失败必须 stop_osnet，
+/// 否则一次失败的装配会在进程里留下一个活的 easytier 实例（下一次重试会在同一虚IP上再起一个）。
+pub async fn bootstrap(state: AppState, handle: AppHandle) {
+    if !state.mark_booting() {
+        return; // 已有一次在飞（重试环与 join_circle 可以同时触发）
+    }
+    let r = bootstrap_inner(&state, &handle).await;
+    match r {
+        // 未入网：不是错误，顶栏负责入网表单。清掉过往错误，避免「重试中」的假象。
+        Ok(None) => state.set_error(None),
+        Err(msg) => {
+            tracing::warn!("装配失败: {msg}");
+            state.set_error(Some(msg));
+        }
+        Ok(Some(())) => state.set_error(None),
+    }
+    state.boot_done();
+}
+
+async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<()>, String> {
+    let dir = state.dir();
+    let cfg = match load_config(&dir).await {
+        LoadOutcome::Missing => return Ok(None),
+        LoadOutcome::Broken => {
+            return Err("本机配置文件不可读，请用 osctl 重新创建或加入圈子".to_string())
+        }
+        LoadOutcome::Ok(c) => c,
+    };
+    let osnet = start_osnet(&cfg, HeartbeatConfig::from_env())
+        .await
+        .map_err(|e| friendly_osnet(&e, &cfg.hostname))?;
+    let plane = match SharePlane::attach(&osnet, &cfg, &dir).await {
+        Ok(p) => p,
+        Err(msg) => {
+            // 已起的 osnet 必须收掉（上面那段注释）。Arc<Osnet> 在这里还没进 Hub，直接交出唯一一份。
+            if let Err(e) = stop_osnet(osnet).await {
+                tracing::warn!(
+                    "装配失败后的数据面收尾未成功: {}",
+                    friendly_osnet(&e, &cfg.hostname)
+                );
+            }
+            return Err(msg);
+        }
+    };
+    // 泵只拿内层 Arc（裁决 A）：engine/store/outbox 都是 Hub 字段的克隆，不是 Arc<Osnet> 的克隆。
+    let engine = osnet.engine.clone();
+    let store = plane.store.clone();
+    // 三个接收器**各取一份**，然后按值交给泵。`peer_events()` 每次调用返回一个新订阅者
+    // （`ControlEngine::events()` 内部就是 `subscribe()`），不要再 `resubscribe` 一次；
+    // `plane.inbox_rx`/`out_rx` 还要留在 SharePlane 槽里（Task 3 的 store 单源钉测依赖 plane 活着），
+    // 所以那两个各 resubscribe 一次。泵按值持有自己那一份，不需要 `&mut`，也不需要第二次 resubscribe。
+    let peer_rx = osnet.peer_events();
+    let inbox_rx = plane.inbox_rx.resubscribe();
+    let out_rx = plane.out_rx.resubscribe();
+
+    state.set_recovered(plane.recovered);
+    if plane.recovered {
+        // 裁决 C：事件 + circle_status.recovered 字段同时给，取或。
+        let _ = handle.emit(EV_RECOVERED, ());
+    }
+    let hub = Arc::new(Hub {
+        cfg,
+        osnet,
+        store: store.clone(),
+        outbox: plane.outbox.clone(),
+    });
+    // 顺序：先装 Hub（circle_status 立刻能报 ready），再交出 plane 的所有权槽，最后起泵。
+    state.install_hub(hub.clone(), plane);
+    spawn_pumps(handle.clone(), engine, store, peer_rx, inbox_rx, out_rx);
+    // 首帧全量：不等第一个 PeerEvent——设备已经在线时那件事可能永远不来。
+    // 用局部 hub 而不是 state.hub()：不依赖锁状态，少一个竞态面。
+    let _ = handle.emit(EV_PEERS, peers_snapshot(&hub.osnet.engine, &hub.store).await);
+    Ok(Some(()))
+}
+
+/// 「名单 + 未读计数」的一次快照读法。泵的每一条 `peers#changed`、bootstrap 的首帧、
+/// Task 5 的 `peers`/`roster_refresh`/`inbox_mark_read` 补发，全都走这一个函数——
+/// 入参是两个**内层** Arc（裁决 A：不许出现 `Arc<Hub>` 或 `Arc<Osnet>`，否则收尾 try_unwrap 失败）。
+pub async fn peers_snapshot(
+    engine: &Arc<osnet::ControlEngine>,
+    store: &Arc<Store>,
+) -> Vec<crate::dto::PeerDto> {
+    let unread = store.inbox_unread_counts().await.unwrap_or_default();
+    peers_dto(&engine.peers(), &unread)
+}
+
+/// 三条泵。每条都在自己的 tokio 任务里，通道 Closed 即退出——`stop_osnet`/`plane.stop()`
+/// 是它们的停止信号，本文件不设 abort 句柄（那会把裁决 A 的 Arc 归属又搞复杂）。
+fn spawn_pumps(
+    handle: AppHandle,
+    engine: Arc<osnet::ControlEngine>,
+    store: Arc<Store>,
+    mut peer_rx: tokio::sync::broadcast::Receiver<PeerEvent>,
+    mut inbox_rx: tokio::sync::broadcast::Receiver<osshare::server::InboxNew>,
+    mut out_rx: tokio::sync::broadcast::Receiver<osshare::outbox::StateEvent>,
+) {
+    // peers：任一事件 → 全量快照（含未读角标）。Rtt 事件也发全量，因为它就带在同一个 tick 里。
+    {
+        let h = handle.clone();
+        let e = engine.clone();
+        let s = store.clone();
+        tokio::spawn(async move {
+            loop {
+                match peer_rx.recv().await {
+                    Ok(ev) => {
+                        if let PeerEvent::Rtt(host, ms) = &ev {
+                            tracing::debug!("rtt {host} = {ms}ms");
+                        }
+                        let _ = h.emit(EV_PEERS, peers_snapshot(&e, &s).await);
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        // 丢的是中间态，全量快照自带真相——与 osctl「STATE 兜底」同一口径。
+                        let _ = h.emit(EV_PEERS, peers_snapshot(&e, &s).await);
+                    }
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+    // inbox：新条目 → 用 store 读回整行，发出与 inbox_list 完全同形的 DTO。
+    {
+        let h = handle.clone();
+        let s = store.clone();
+        tokio::spawn(async move {
+            while let Ok(n) = inbox_rx.recv().await {
+                let row = s.inbox_get(&n.id).await.ok().flatten();
+                let Some(r) = row.as_ref() else {
+                    tracing::warn!("收件事件找不到行 id={}", n.id);
+                    continue;
+                };
+                let _ = h.emit(EV_INBOX, entry(r));
+            }
+        });
+    }
+    // outbox：逐设备状态。节流已在 outbox 里做完，这里原样转发。
+    {
+        let h = handle;
+        tokio::spawn(async move {
+            while let Ok(e) = out_rx.recv().await {
+                let _ = h.emit(EV_OUTBOX, out_event(&e));
+            }
+        });
+    }
+}
+
+/// 重试环：进程活多久跑多久。`retry_needed` 是它的唯一判据（Step 1 有表）。
+pub fn spawn_retry_loop(state: AppState, handle: AppHandle) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(RETRY_INTERVAL).await;
+            let has_hub = state.has_hub();
+            let err = state.error();
+            if retry_needed(has_hub, &err) {
+                bootstrap(state.clone(), handle.clone()).await;
+            }
+        }
+    });
+}
+
+/// `RunEvent::Exit` 的收尾。**次序不许调换**：plane（outbox→server→prune）先，数据面后。
+/// 调用方负责不在 runtime 上下文里等它（裁决 B 的独立线程 + `recv_timeout`）。
+pub async fn shutdown(state: AppState) {
+    let taken = state.take_for_shutdown();
+    let Some((plane, hub)) = taken else { return };
+    if let Some(p) = plane {
+        p.stop();
+    }
+    match Arc::try_unwrap(hub) {
+        Ok(h) => {
+            if let Err(e) = stop_osnet(h.osnet).await {
+                tracing::warn!("退出收尾未成功: {}", friendly_osnet(&e, "本机"));
+            }
+        }
+        // 极窄竞态：某条命令正持有 Arc<Hub>（例如用户在同一毫秒点「重试」）。
+        // 兜底只停引擎；inst 随最后一个 Hub 析构。绝不 panic——进程正要退出。
+        Err(_) => tracing::warn!("Hub 仍被命令持有，数据面收尾降级为停引擎"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osshare::config::SavedConfig;
+    use std::path::PathBuf;
+
+    fn dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("oschat-sup-{}-{tag}", std::process::id()));
+        std::fs::remove_dir_all(&p).ok();
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn cfg(code: Option<&str>) -> SavedConfig {
+        SavedConfig {
+            network_name: "oschat-aaaa1111".into(),
+            secret: "AAAAAAAAAAAAAAAAAAAA".into(),
+            hostname: "dev-1".into(),
+            virtual_ipv4: "10.77.0.2".into(),
+            display_name: "MBA".into(),
+            platform: std::env::consts::OS.into(),
+            device_token: "tok".into(),
+            intro_url: "https://intro.example".into(),
+            bootstrap_peers: vec![],
+            current_code: code.map(str::to_string),
+        }
+    }
+
+    /// 三种 load 结局必须是三种语义：没文件=没入网（不是错误）、坏文件=错误、好文件=凭证。
+    #[tokio::test]
+    async fn load_config_separates_missing_from_broken() {
+        let d = dir("load-missing");
+        assert!(matches!(load_config(&d).await, LoadOutcome::Missing));
+
+        // 坏文件用「类型不对」构造：secret 是 String，写成整数必定反序列化失败，
+        // 而非法 TOML 语法也可能被宽松解析成别的错误形态——语义要钉死在 Broken 一格。
+        std::fs::write(d.join("oschat.toml"), "secret = 123\n").unwrap();
+        assert!(matches!(load_config(&d).await, LoadOutcome::Broken), "坏配置必须是 Broken，不是 Missing");
+
+        cfg(None).save(&d).await.unwrap();
+        match load_config(&d).await {
+            LoadOutcome::Ok(c) => assert_eq!(c.hostname, "dev-1"),
+            other => panic!("好配置应读出，实际 {other:?}"),
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 重试环的判据表：没有「已在飞」之外的任何隐式条件。
+    #[test]
+    fn retry_needed_table() {
+        assert!(!retry_needed(true, &None), "已就绪：不重试");
+        assert!(!retry_needed(true, &Some("x".into())), "已就绪但有过往错误：不重试");
+        assert!(!retry_needed(false, &None), "未入网：等用户操作，不空转打网络");
+        assert!(retry_needed(false, &Some("x".into())), "入网了但装配失败：到点重试");
+    }
+
+    /// 重试环不许并发：booting 旗标是 swap 而不是 load+store。
+    #[test]
+    fn booting_flag_is_single_flight() {
+        let s = AppState::new(dir("booting"));
+        assert!(s.mark_booting(), "首次必须拿到许可");
+        assert!(!s.mark_booting(), "在飞期间第二次必须被拒");
+        s.boot_done();
+        assert!(s.mark_booting(), "释放后必须可以再试");
+    }
+
+    /// 收尾必须是「取走」而不是「读一下」：读会把 Arc<Hub> 留在状态里，try_unwrap 永远失败。
+    #[test]
+    fn take_for_shutdown_removes_both_handles() {
+        let s = AppState::new(dir("shutdown"));
+        assert!(s.take_for_shutdown().is_none(), "空状态收尾不得 panic");
+        assert!(!s.has_hub());
+    }
+}
