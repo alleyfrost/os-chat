@@ -3,12 +3,13 @@
 
 pub mod config;
 pub mod error;
+pub mod store;
 
 pub use config::{data_dir, SavedConfig, CONFIG_FILE};
 pub use error::{user_copy, ShareError};
+pub use store::{now_ms, InboxRow, Opened, OutRow, OutState, Store};
 
 // 后续任务逐个打开：
-// pub mod store;   Task 3
 // pub mod wire;    Task 4
 // pub mod server;  Task 5
 // pub mod client;  Task 6
