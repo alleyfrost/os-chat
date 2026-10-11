@@ -55,6 +55,8 @@ VPS 是 Debian 12（glibc 2.36）。用同基座的 `rust:1.90-bookworm` 镜像�
 （勘误记录：曾依次尝试 ① `cross`——musl 镜像 amd64-only 且内部 rustup 在模拟下拒绝安装工具链，弃用；② `rust:1.90-alpine` musl host——amd64 模拟下容器 C 工具链残破，`libsqlite3-sys` 找不到 `stdio.h`、proc-macro 链接缺 `crti.o`，弃用；③ `cargo-zigbuild` 交叉 musl——构建机无 zig，任务约定不安装系统依赖，未实跑。本节 docker-gnu 路线为唯一实跑通过路径。）
 
 依赖树事实不变：intro-svc 不依赖 reqwest（`ring` 只在 osnet/osctl 树里）、`kcp-sys` 属 easytier（osnet）、`-p intro-svc` 无需 protoc（实测 `cargo tree -p intro-svc` 零 prost 命中）；osctl 按 §6.1 在设备宿主机构建，VPS 不需要它。仅当把构建范围扩展为连 osnet 一起交叉时，才需 musl C 链与宿主 protoc ≥3.6。
+（M2 已把这条落地：`scripts/m2/cross_check.sh` 的容器里装 `musl-tools` / `gcc-mingw-w64-x86-64` /
+`protobuf-compiler`，且基座必须是 `rust:1.96-bookworm`——见本文档 §1.2 与 specs/2026-10-10-m2-share-design.md §10 的 G8 勘误。）
 
 ```bash
 # 手工等价命令（实际由 scripts/m1/deploy_vps.sh 一键完成：编译→上传→systemd→nginx→探针）

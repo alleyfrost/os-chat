@@ -320,8 +320,18 @@ enum ShareToken {
 **VPS 公网实链路**：本地脚本全绿后，按 `docs/superpowers/m1-deploy-vps.md` 的采集纪律在公网 hub 上复跑一次
 G1/G2/G5（跨 NAT 真实路径），原始输出同样归档——沿用 M1「本地为门、公网为证」的双层形态。
 
-**编译门**：`cargo check -p osshare -p osnet --target x86_64-pc-windows-msvc` 与 `x86_64-unknown-linux-musl`
-（只 check，不 link 不打包）。
+**编译门 G8**（2026-10-11 勘误：原口径在本机不可跑，实跑口径固化在 `scripts/m2/cross_check.sh`）：
+① `cargo check -p osshare-proto --target x86_64-pc-windows-msvc`（宿主；协议层零 C 依赖，msvc 语义由这条承担）；
+② `cargo check -p osshare -p osnet --target x86_64-unknown-linux-musl`；
+③ `cargo check -p osshare -p osnet --target x86_64-pc-windows-gnu`。
+②③ 都在 docker `rust:1.96-bookworm --platform linux/amd64` 内跑，容器里装 `musl-tools`
+（ring / kcp-sys / zstd-safe 的 C 段）、`gcc-mingw-w64-x86-64`（同，换成 mingw）、`protobuf-compiler`
+（easytier-proto 的 prost-build 0.14）。只 check，不 link 不打包——原意一字不动。
+为什么不是 `osshare`/`osnet` × msvc：`cargo check` 会真跑 build script，含 C 段的成员在 macOS 宿主
+拿不到 MSVC 的 C 编译器，补 xwin 类工具链正是本条要避免的；windows 源码面由 ③ 覆盖（`cfg(windows)`
+分支与 `*-sys` C 段同一份，msvc/gnu 的差异只在 `windows-targets` 内部），真正的 msvc **产物**门留 M4 打包机。
+基座为什么是 1.96 不是 M1 的 1.90：easytier workspace `rust-version = "1.95"`（`EasyTier/Cargo.toml:22`），
+1.90 会在解析 `easytier-core` 时被 cargo 的 MSRV 检查拒掉；M1 用 1.90 是因为它只构建 `-p intro-svc`（树里无 easytier）。
 
 **UI 手测清单**（交用户）：创建/加入、发文本、发文件、拖拽、另存、未读角标、部分送达、离线排队、断网恢复。
 

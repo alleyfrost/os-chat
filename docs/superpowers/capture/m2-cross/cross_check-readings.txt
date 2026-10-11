@@ -1,0 +1,5 @@
+MSVC_EXIT=0  (osshare-proto x x86_64-pc-windows-msvc, host)
+TOOLCHAIN rustc=rustc 1.96.1 (31fca3adb 2026-06-26) protoc=libprotoc 3.21.12 musl-gcc=/usr/bin/musl-gcc mingw-gcc=/usr/bin/x86_64-w64-mingw32-gcc
+DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0
+G8 PASS: ① osshare-proto × msvc(宿主) ② osshare+osnet × linux-musl ③ osshare+osnet × windows-gnu（只 check，不链接不打包）
+全量日志: target/g8-cross_check.log（读数文件: /Users/alleyfrost/projects/apps/os-chat/docs/superpowers/capture/m2-cross/cross_check-readings.txt）
