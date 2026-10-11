@@ -16,6 +16,8 @@ crate-type = ["lib"]
 # 生产构建必须显式开这条：tauri-macros 里 `dev = cfg!(not(feature = "custom-protocol"))`，
 # 不开时 debug 与 release 都走 dev 分支——generate_context! 嵌入空资产、窗口永远加载 devUrl，
 # 裸 release 二进制起来就是白屏（没人在 1420 上服务）。
+# （dev 分支的前提是 devUrl 有值：`dev && dev_url.is_some()` 才嵌空资产；本配置一直设着它。
+#   真机口径由 tauri-codegen 的 `config_parent.join(frontendDist)` 决定，见上面图标那段同源。）
 # 发布门（Task 10）：先 npm --prefix crates/app/ui run build，再
 # cargo build --release -p app --features custom-protocol
 # —— 开了这条 frontendDist 才会被编译期读取，dist 缺失或路径错都是编译 panic 而非运行时白屏。
