@@ -142,7 +142,8 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       这条也不许截图，见 §14 的「凭证纪律（硬性）」）。
       测完 Cmd-Q，再按 U1 的命令起回 `$M/app` 那扇。
 - [ ] **U8 匹配码负路径文案。** 在**另一个空目录**的未入网首屏试（U7 跑完的 `$M/app2` 已经 joined，拿它测只会看到表单不出现；
-      `mkdir -p "$M/app3"` 再起一扇）：
+      `mkdir -p "$M/app3"` 后用 `env OSCHAT_DATA_DIR="$M/app3" cargo run -q -p app` 起一扇——
+      这扇在两试之后**仍停在未入网首屏**，U19 的拖拽测的就是它）：
       ① 码填 `000000` → 期望红字「匹配码不存在，请核对后重试」；
       ② 显示名留空 → 期望「创建圈子」「加入圈子」**都是禁用态**（前端就拦住，不发请求）。
       **判定**：出现英文串、`404`、HTTP 细节 = FAIL（P4：只有表驱动中文出界）。
@@ -237,7 +238,8 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       松手 → 遮罩消失 → 卡片出现，且目标就是左栏当前选中的那台（不是「最近一台」也不是「全部」）。
 - [ ] **U18 一次拖多个。** Finder 里框选 3 个文件一起拖入 → 期望 3 张卡**按序**出现（串行 `sendFile`，
       一张一个回包），不是三张同时闪出来。
-- [ ] **U19 未入网时拖入不发送。** 在 app2 的未入网首屏（或 `$M/app` 未创建前）拖文件进去：
+- [ ] **U19 未入网时拖入不发送。** 用 U8 那扇**还没加入**的 `$M/app3` 窗拖文件进去
+      （`$M/app` 从 U5 起、`$M/app2` 从 U7 起都已 joined，拿它们测不出「未入网」这一半）：
       期望遮罩**不亮**、右栏什么都不多。
       **判定**：遮罩在未 ready 时也亮 = FAIL（Task 8 的 `dropping = phase !== 'leave' && ready`）；
       亮了但松手报错红字 = FAIL（应静默丢弃而不是把「你没入网」骂一遍）。
@@ -331,8 +333,10 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       # inbox_list 是 received_at **降序**，所以最新那条在 head 不在 tail；
       # §3 的「全部-<HHMM>」那条文本早已落在 dev-3 库里，取 tail 会拿几小时前那条去减 T0，得一个大负数。
       R=$(env OSCHAT_DATA_DIR="$M/d3" $O inbox --peer dev-1 | awk '$1=="INBOX" && $6+0>0 {print $6}' | head -1)
-      [ -n "$R" ] || echo "未触发：d3 的库里还没有 dev-1 的收件事件（先判未触发，别把空值喂给 Δms 算出 NaN）"
-      node -e 'console.log("Δms =", Number(process.argv[2]) - Number(process.argv[1]))' "$T0" "$R"
+      if [ -z "$R" ]; then echo "未触发：d3 的库里还没有 dev-1 的收件事件——本条判未触发，别接着算 Δms"; fi
+      # 空 R 喂进 node 得到的是**大负数**（`Number("")=0`，Δ = -T0），看着像超时其实什么都没测到，
+      # 所以下面这行必须关在 if 里；`[ -n ] && node …` 的写法在 R 为空时会返回非零，别省这一步。
+      if [ -n "$R" ]; then node -e 'console.log("Δms =", Number(process.argv[2]) - Number(process.argv[1]))' "$T0" "$R"; fi
       ```
       期望：app 里那张「排队中」的卡**自己**变「已送达」（谁都不必点）；d3 的库里出现了那条；
       `Δms` ≤ 5000。
