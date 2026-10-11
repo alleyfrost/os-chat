@@ -109,6 +109,9 @@ G4_WINDOW=$(( G4_MB * DELIVERY_SEC_PER_MB ))   # 256s
 #   90s 内一行新进度都没有只能是卡死，不是窗不够。判据是「有没有在动」，与速率无关。
 PROGRESS_SILENT_SEC=90
 DISK_MIN_KB=3670016         # 3.5GiB：896MiB 源文件 + 同量 blob + tmp 余量
+# 反向指路：下面注入的 2000/2000ms 只为本脚本的三门服务（窗短才测得到超时分支），
+#   1GB 档与 VPS 公网复跑档必须用生产默认（写 10s / idle 30s），见
+#   docs/superpowers/m2-share-acceptance.md §4/§5——把这里放宽等于让 G3/G4 空转。
 SERVE_ENV=(OSNET_HB_TICK_MS=200 OSSHARE_WRITE_TIMEOUT_MS=2000 OSSHARE_IDLE_TIMEOUT_MS=2000)
 
 D=$(mktemp -d)

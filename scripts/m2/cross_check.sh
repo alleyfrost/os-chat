@@ -85,7 +85,7 @@ docker run --rm --platform linux/amd64 \
     #                           （RUN2: Unable to find libclang）
     #   clang                 → bindgen 驱动需要 clang 内建头 stddef.h / mm_malloc.h
     #                           （RUN3: ikcp.h 引 'stddef.h'、mingw malloc.h 引 'mm_malloc.h' file not found；
-    #                           内建头在 bookworm 由 clang 包落 /usr/lib/llvm-14/lib/clang/*/include，
+    #                           内建头在 bookworm 随 libclang-common-14-dev（clang 的传递依赖）落 /usr/lib/llvm-14/lib/clang/*/include，
     #                           libclang-dev 单独装不带）
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
       musl-tools gcc-mingw-w64-x86-64 protobuf-compiler libprotobuf-dev libclang-dev clang || exit 21
