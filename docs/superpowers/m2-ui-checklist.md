@@ -134,7 +134,9 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       env OSCHAT_DATA_DIR="$M/app2" $O create --name MBA-Seed     # 期望 circle created + code: <6位>
       env OSCHAT_DATA_DIR="$M/app2" cargo run -q -p app           # 未入网首屏 → 填名字 + 填那张码 → 「加入圈子」
       ```
-      期望：顶栏进 joined，圈子名与 `cat "$M/app2/oschat.toml"` 里的 `network_name` 一致（**别截图这个文件**）。
+      期望：顶栏进 joined，圈子名与 `grep network_name "$M/app2/oschat.toml"` 的取值一致
+      （**只 grep 这一个键**：`oschat.toml` 里 `secret` 是明文凭证，`cat` 它会把圈子密钥打进终端；
+      这条也不许截图，见 §凭证纪律）。
       测完 Cmd-Q，再按 U1 的命令起回 `$M/app` 那扇。
 - [ ] **U8 匹配码负路径文案。** 在 app2 的未入网首屏（或重开一个空目录窗）试：
       ① 码填 `000000` → 期望红字「匹配码不存在，请核对后重试」；
