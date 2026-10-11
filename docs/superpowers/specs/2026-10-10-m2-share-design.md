@@ -39,7 +39,7 @@
 | G5 | 目标离线→排队；上线事件→自动补达 | 脚本断言补达延迟 ≤5s（事件驱动，非退避计时） |
 | G6 | 「发给全部」部分送达逐设备状态如实显示 | 集成测 + UI 手测清单 |
 | G7 | RSS ≤ **45MB/实例**（release，双向在线 + 一次 256MB 传输后采样） | 脚本采样，M1 基线 28MB，osshare 增量预算 7MB |
-| G8 | `cargo check` 过 `x86_64-pc-windows-msvc` 与 `x86_64-unknown-linux-musl` | CI/本地，不链接不打包（避免引 xwin 类工具链） |
+| G8 | `scripts/m2/cross_check.sh` 退出码 0，三口径全绿：① `cargo check -p osshare-proto --target x86_64-pc-windows-msvc`（宿主）② `osshare`+`osnet` × `x86_64-unknown-linux-musl` ③ × `x86_64-pc-windows-gnu`（②③ 在 docker `rust:1.96-bookworm` 内） | 本地，只 check 不链接不打包；原「osshare/osnet × msvc」口径已勘误（2026-10-11），理由见 §10 与脚本头注释 |
 | G9 | osshare/osnet 单元 + 集成测试全绿，本地可重复跑 | `cargo test --workspace` |
 
 ### 明确出 M2（不因此回改上面任何一条）
@@ -324,9 +324,14 @@ G1/G2/G5（跨 NAT 真实路径），原始输出同样归档——沿用 M1「�
 ① `cargo check -p osshare-proto --target x86_64-pc-windows-msvc`（宿主；协议层零 C 依赖，msvc 语义由这条承担）；
 ② `cargo check -p osshare -p osnet --target x86_64-unknown-linux-musl`；
 ③ `cargo check -p osshare -p osnet --target x86_64-pc-windows-gnu`。
-②③ 都在 docker `rust:1.96-bookworm --platform linux/amd64` 内跑，容器里装 `musl-tools`
-（ring / kcp-sys / zstd-safe 的 C 段）、`gcc-mingw-w64-x86-64`（同，换成 mingw）、`protobuf-compiler`
-（easytier-proto 的 prost-build 0.14）。只 check，不 link 不打包——原意一字不动。
+②③ 都在 docker `rust:1.96-bookworm --platform linux/amd64` 内跑，容器里装六个 apt 包（以
+`scripts/m2/cross_check.sh` 的 apt 行为准）：`musl-tools`（② musl C 链：ring / kcp-sys / zstd-safe 的 cc 段）、
+`gcc-mingw-w64-x86-64`（③ windows-gnu 的 C 链：同一批 cc 段换 mingw）、`protobuf-compiler`（protoc 二进制，
+easytier-proto 的 prost-build 0.14）、`libprotobuf-dev`（protoc 编译时要能解析 `google/protobuf/*.proto`
+well-known types——`peer_rpc.proto` import 的 `timestamp.proto`，实测 RUN1 `File not found`）、`libclang-dev`
+（kcp-sys 的 bindgen 需要 libclang，实测 RUN2 `Unable to find libclang`）、`clang`（bindgen 驱动需要 clang
+内建头 `stddef.h` / `mm_malloc.h`，实测 RUN3；`libclang-dev` 单独装不带内建头）。
+只 check，不 link 不打包——原意一字不动。
 为什么不是 `osshare`/`osnet` × msvc：`cargo check` 会真跑 build script，含 C 段的成员在 macOS 宿主
 拿不到 MSVC 的 C 编译器，补 xwin 类工具链正是本条要避免的；windows 源码面由 ③ 覆盖（`cfg(windows)`
 分支与 `*-sys` C 段同一份，msvc/gnu 的差异只在 `windows-targets` 内部），真正的 msvc **产物**门留 M4 打包机。
