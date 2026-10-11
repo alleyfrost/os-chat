@@ -1,6 +1,6 @@
 # M2 — 真机 UI 手测清单
 
-日期：2026-10-__（首跑当天填）· 分支 `sdd/m2-app` · 依据 `specs/2026-10-10-m2-share-design.md`（§6 接线、§7 UI、§9 文案、§10 分工）
+日期：2026-10-__（首跑当天填）· 分支 `main` · 依据 `specs/2026-10-10-m2-share-design.md`（§6 接线、§7 UI、§9 文案、§10 分工）
 
 这份清单收的是**只有眼睛和手能验**的那一半。另一半（文本/文件互发、256MB、断点续传、校验失配、并发上限、
 退避与清理的时间边界）由 `plans/2026-10-10-m2-osshare.md` Task 13 的 `scripts/m2/integration_local.sh` 断言，
@@ -41,8 +41,12 @@ npm --prefix crates/app/ui run build   # 期望：生成 dist/，无 error
 cargo test -p app --lib                # 期望：24 条全绿
 bash scripts/m2/ui_budget.sh           # 期望：UI BUDGET PASS
 
-# 3) 两个二进制。debug 构建：app 侧 tracing 在 dev profile 才是 debug 级，日志够看
-cargo build -q -p app -p osctl
+# 3) 两个二进制。debug 构建：app 侧 tracing 在 dev profile 才是 debug 级，日志够看。
+#    app 必须带 `--features custom-protocol`：不开这条时 dev 与 release 都走 tauri 的 dev 分支，
+#    窗口永远加载 devUrl（127.0.0.1:1420），而 `cargo run` 不会跑 beforeDevCommand
+#    ⇒ 起来是**白屏**，那是构建口径问题不是界面缺陷（osctl 是命令行，不带 feature 照常）。
+cargo build -q -p osctl
+cargo build -q -p app --features custom-protocol
 
 # 4) 专用数据目录（绝不碰 ~/Library/Application Support/oschat——那是真凭证）
 M="$HOME/oschat-m2-ui"
@@ -73,7 +77,7 @@ export O="$PWD/target/debug/osctl"
 ## 1. 首屏与零配置（未入网）
 
 ```bash
-env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
+env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
 ```
 
 - [ ] **U1 空目录起窗。** 期望一扇透明玻璃窗：顶栏只有 `oschat` + 两个输入框（占位文案
@@ -135,14 +139,14 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       env OSCHAT_DATA_DIR="$M/seed" $O create --name MBA-Seed     # 期望 circle created + code: <6位>
       # seed 必须落在**另一个目录**：$M/app2 里只要已有凭证，窗一起来就是 joined（U9 与裁决 E），
       # 「加入」表单永远不出现，本条要验的那次兑换也就从来没发生过。
-      env OSCHAT_DATA_DIR="$M/app2" cargo run -q -p app           # 未入网首屏 → 填名字 + 填那张码 → 「加入圈子」
+      env OSCHAT_DATA_DIR="$M/app2" cargo run -q -p app --features custom-protocol           # 未入网首屏 → 填名字 + 填那张码 → 「加入圈子」
       ```
       期望：顶栏进 joined，圈子名与 `grep network_name "$M/app2/oschat.toml"` 的取值一致
       （**只 grep 这一个键**：`oschat.toml` 里 `secret` 是明文凭证，`cat` 它会把圈子密钥打进终端；
       这条也不许截图，见 §14 的「凭证纪律（硬性）」）。
       测完 Cmd-Q，再按 U1 的命令起回 `$M/app` 那扇。
 - [ ] **U8 匹配码负路径文案。** 在**另一个空目录**的未入网首屏试（U7 跑完的 `$M/app2` 已经 joined，拿它测只会看到表单不出现；
-      `mkdir -p "$M/app3"` 后用 `env OSCHAT_DATA_DIR="$M/app3" cargo run -q -p app` 起一扇——
+      `mkdir -p "$M/app3"` 后用 `env OSCHAT_DATA_DIR="$M/app3" cargo run -q -p app --features custom-protocol` 起一扇——
       这扇在两试之后**仍停在未入网首屏**，U19 的拖拽测的就是它）：
       ① 码填 `000000` → 期望红字「匹配码不存在，请核对后重试」；
       ② 显示名留空 → 期望「创建圈子」「加入圈子」**都是禁用态**（前端就拦住，不发请求）。
@@ -151,7 +155,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       UI 侧只验它和 osctl 用的是**同一张表**（Task 1 的搬运没造出第二处文案）。
 - [ ] **U9 已有凭证时不再出现入网表单（裁决 E 的界面形态）。**
       ```bash
-      env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app     # 目录不删
+      env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol     # 目录不删
       ```
       期望：直接进 joined 形态，两个输入框不出现。
       **判定**：`本机已经连上圈子了。要换一个圈子请先退出本程序，再用 osctl 重新加入`
@@ -394,7 +398,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       find "$M/app/blobs" -type f | wc -l
       # 3) Cmd-Q 完全退出 app，然后把库写成垃圾
       printf 'not a database at all' > "$M/app/data.sqlite"
-      env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
+      env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       ```
       期望：窗**正常起来**；顶栏下方一条横幅：
       「本机记录库损坏过，已自动重建：文件都还在，收发历史需要重新同步。」+「知道了」按钮；
@@ -423,7 +427,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
       VALUES ('probe-unknown','video','dev-2','Studio-B','{"kind":"video","duration":12}',1024,
               CAST(strftime('%s','now') AS INTEGER)*1000,0,0);
       SQL
-      env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app
+      env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       ```
       期望右栏最下方多一条**左侧**气泡：`.who` = `Studio-B`，正文两行——
       「不认识的条目类型，这条要更新版本才能读。」+ 原文摘要（那段 meta_json 的原文，超过 160 字截断加省略号）；
@@ -502,7 +506,7 @@ cp "$M"/serve_d*.log "$D/"                    # 陪练侧的契约行日志一�
 - 关键 PASS 各一张截图，**所有 FAIL 必须有截图**；断网/崩溃类附 app 侧日志片段。
 - 起 app 时把日志落盘（debug 构建的 subscriber 已是 debug 级；若发现日志太薄，显式给一层）：
   ```bash
-  RUST_LOG=app=debug,osshare=debug env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app 2>&1 | tee "$D/app-run.log"
+  RUST_LOG=app=debug,osshare=debug env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol 2>&1 | tee "$D/app-run.log"
   ```
 - 逐条判定结果直接写进 §15（跑的人改这份文档），原始文件留在 `capture/m2-<date>/`——沿用 M1 的采集纪律。
 - **凭证纪律（硬性）**：归档里不得出现 `oschat.toml` 的**内容**、`secret`、`device_token`。
