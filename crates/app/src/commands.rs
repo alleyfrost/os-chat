@@ -28,6 +28,10 @@ const NEED_BODY: &str = "要发的内容是空的";
 const NO_FILE_TO_SAVE: &str = "这条记录没有可保存的文件（可能已被清理）";
 const ENTRY_GONE: &str = "这条记录已经不在了";
 const SAVE_INTO_DATA_DIR: &str = "不能保存到 oschat 自己的数据目录里";
+// 写入侧（建父目录 / copy 失败）与「没有源文件」是两回事：源在、目标写不进去时，
+// 说「可能已被清理」会把用户支去翻收件箱。Fix round 1（F2）经控制方授权新增第七常量；
+// 同 ALREADY_LIVE 的口径：固定中文、给出出路、无路径无上游原文无内部术语，原始 IO 证据只进 tracing。
+const SAVE_WRITE_FAILED: &str = "没能保存到这个位置，目标位置写不进去——请换一个位置或清理后重试";
 
 /// `ShareError` → 人话：只用 token，`detail`（上游原文）进日志（spec §9）。
 fn share_msg(ctx: &str, e: &ShareError) -> String {
@@ -56,10 +60,37 @@ fn page(limit: Option<u32>) -> u32 {
     }
 }
 
+/// 把路径锚到它**最近的存在祖先**上再解析：从末尾逐段剥掉不存在的分量、`canonicalize`
+/// 剩下的前缀（这一步顺带消掉 `..` 与符号链接）、然后把剥掉的分量原样接回去。
+/// 目标文件此刻通常还不存在（那是保存面板要写的位置），所以不能直接 canonicalize 整条路径。
+/// `canonicalize` 失败就退回未解析的祖先——至多退化成词法比较，不比现状更差，绝不 panic。
+fn resolve_anchored(p: &Path) -> PathBuf {
+    let mut trailing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = p;
+    // 循环必然终止：剥到根（`/` 或盘符）必然存在；`file_name()`/`parent()` 给 None 时也停。
+    while !cursor.exists() {
+        let Some(name) = cursor.file_name() else { break };
+        trailing.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else { break };
+        cursor = parent;
+    }
+    let mut resolved = cursor.canonicalize().unwrap_or_else(|_| cursor.to_path_buf());
+    for name in trailing.iter().rev() {
+        resolved.push(name);
+    }
+    resolved
+}
+
 /// 裁决 H：目标在数据目录**之外**才允许写。
-/// `starts_with` 走 `Path` 而不是字符串前缀，`/tmp/oschat` 与 `/tmp/oschat-2` 才不会被混为一谈。
+/// 两侧都先过 `resolve_anchored`（解析后再比）：纯词法的 `starts_with` 会被
+/// `/tmp/../<data_dir>/oschat.toml` 这类拼接与「词法在外、解析后在内」的符号链接绕过——
+/// 而这条检查要堵的恰恰是被注入的 webview 覆盖自己凭证文件，所以它**读文件系统**（这正是目的，
+/// 不是疏漏；brief 里「两道检查都是纯函数」对本函数不再成立）。
+/// 比较仍走 `Path::starts_with`（按分量不比字符串），`/tmp/oschat` 与 `/tmp/oschat-2` 不混为一谈。
 fn outside_data_dir(dir: &Path, dest: &Path) -> bool {
-    !dest.starts_with(dir)
+    let dir = resolve_anchored(dir);
+    let dest = resolve_anchored(dest);
+    !dest.starts_with(&dir)
 }
 
 /// 「另存」的源：只认库里的 `blob_path`，且此刻必须还是个文件（spec §5.3 的 7 天清理可能已经抹掉它）。
@@ -307,7 +338,7 @@ pub async fn outbox_retry(
 }
 
 /// 另存收件里的文件。源 = 库里的 `blob_path`（前端从不持有路径），目标 = 前端给的保存面板路径。
-/// 两道检查（`outside_data_dir` + `blob_source`）都是纯函数，Step 1 各有表。
+/// 检查两道：`blob_source`（纯函数）+ `outside_data_dir`（解析后再比，要读文件系统，见其注释）；Step 1 各有表。
 #[tauri::command]
 pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Result<(), String> {
     let hub = state.hub()?;
@@ -327,14 +358,15 @@ pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Re
         tokio::fs::create_dir_all(parent)
             .await
             .map_err(|e| {
+                // 原始 IO 证据只进日志；给用户的是「存不下来」这一句可操作的话（F2 起有专属常量）。
                 tracing::warn!("save_to 建父目录失败: {e}");
-                NO_FILE_TO_SAVE.to_string()
+                SAVE_WRITE_FAILED.to_string()
             })?;
     }
     tokio::fs::copy(&src, &to).await.map_err(|e| {
-        // 原始 IO 证据只进日志；给用户的是「存不下来」这一句可操作的话。
+        // 源文件此刻是存在的（`blob_source` 刚验过）——失败原因是目标写不进去，别说「可能已被清理」。
         tracing::warn!("save_to copy 失败: {e}");
-        NO_FILE_TO_SAVE.to_string()
+        SAVE_WRITE_FAILED.to_string()
     })?;
     Ok(())
 }
@@ -376,6 +408,29 @@ mod tests {
         assert!(!outside_data_dir(dir, Path::new("/tmp/oschat-data/nested/x.pdf")));
         assert!(outside_data_dir(dir, Path::new("/tmp/oschat-data-2/x.pdf")), "同前缀不同目录不能被误杀");
         assert!(outside_data_dir(dir, Path::new("/Users/me/Desktop/report.pdf")));
+        // 词法比较的绕过路径：`..` 拼在数据目录前面，starts_with 判「目录外」，解析后却在目录内。
+        assert!(
+            !outside_data_dir(dir, Path::new("/tmp/../tmp/oschat-data/oschat.toml")),
+            "词法 `..` 不许绕过裁决 H"
+        );
+        // 符号链接绕行同理：`escape` 是指向数据目录的软链，dest 词法在外、解析后在内。
+        // 只在 unix 下建软链（Windows 没有 std 的 symlink 等价物，且 canonicalize 按构造堵住这一类）。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let base = std::env::temp_dir().join(format!("oschat-h-guard-{}", std::process::id()));
+            std::fs::remove_dir_all(&base).ok();
+            std::fs::create_dir_all(&base).unwrap();
+            let data = base.join("data");
+            std::fs::create_dir_all(&data).unwrap();
+            let escape = base.join("escape");
+            symlink(&data, &escape).unwrap();
+            assert!(
+                !outside_data_dir(&data, &escape.join("oschat.toml")),
+                "符号链接不许绕过裁决 H"
+            );
+            std::fs::remove_dir_all(&base).ok();
+        }
     }
 
     /// 「另存」的源只认库里的 `blob_path`，而且此刻必须真的存在。

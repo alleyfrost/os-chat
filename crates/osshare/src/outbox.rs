@@ -35,8 +35,8 @@ pub enum Target {
 
 impl Target {
     /// 「发给谁」的唯一解析口径（裁决 G）：`osctl send <target>` 与 app 的 `send_text` 共用。
-    /// 只认 trim 后全等的 `all`（大小写不敏感）；带空格的 `" all "` 按具名目标走，
-    /// 让名单去拒绝——把「其实只想发给一台」误展开成群发是不可逆的，宁可拒绝。
+    /// 只认全等的 `all`（大小写不敏感），**不 trim**：两侧空白会落进 `One`——
+    /// `" all "` 按具名目标走，让名单去拒绝——把「其实只想发给一台」误展开成群发是不可逆的，宁可拒绝。
     pub fn parse(arg: &str) -> Self {
         if arg.eq_ignore_ascii_case("all") {
             Target::All

@@ -247,7 +247,9 @@ pub async fn shutdown(state: AppState) {
                 tracing::warn!("退出收尾未成功: {}", friendly_osnet(&e, "本机"));
             }
         }
-        // 极窄竞态：某条命令正持有 Arc<Hub>（例如用户在同一毫秒点「重试」）。绝不 panic——进程正要退出。
+        // 不是极窄竞态：`send_file` 的 `Job::file` 哈希阶段（百 MB 量级 ≈ 亚秒到秒级）全程持有 Arc<Hub>
+        // （传输阶段不持有——泵只持内层 Arc）。后果被三层夹住：数据面已先停、SHUTDOWN_TIMEOUT=3s 截断收尾、
+        // 进程随即退出由 OS 回收。绝不 panic——进程正要退出。
         Err(held) => {
             // 兜底：交出 Hub 里那份 osnet 的一次引用，由 stop_osnet 自己判「独占→完整 stop / 仍共享→停引擎」。
             tracing::warn!("Hub 仍被命令持有，数据面收尾降级");
