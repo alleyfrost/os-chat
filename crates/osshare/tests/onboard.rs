@@ -1,0 +1,374 @@
+//! osshare::onboard 测试。
+//!
+//! 搬来的 4 条 = osctl 原 main.rs 的测试，断言逐字不动（搬运不改语义的可证部分）。
+//! 新增 5 条 = 假 intro-svc：一条手写的 HTTP/1.1 TcpListener。不用 axum/reqwest-test——
+//! osshare 不许出现 web 框架（spec §2），也不该为测试往生产依赖里塞东西。
+
+use osshare::config::SavedConfig;
+use osshare::onboard::{
+    create_at, epoch_to_rfc3339, friendly_error, gen_network_name, gen_secret, join_at,
+    refresh_code, revoke_code,
+};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+
+// ---- 搬来的 4 条（逐字）----
+
+#[test]
+fn error_table_maps_wire_variants() {
+    assert_eq!(friendly_error(404, Some("code_not_found")), "匹配码不存在，请核对后重试");
+    assert_eq!(friendly_error(410, Some("code_expired")), "匹配码已过期，请在创建设备上刷新");
+    assert_eq!(friendly_error(410, Some("code_used")), "匹配码已被使用");
+    assert_eq!(friendly_error(409, Some("circle_full")), "圈子已满");
+    assert_eq!(friendly_error(409, Some("circle_exists")), "圈子名已存在，请重新创建");
+    assert_eq!(friendly_error(429, Some("rate_limited")), "尝试过于频繁，请稍后再试");
+    assert_eq!(friendly_error(401, Some("unauthorized")), "设备凭证无效或无权操作，请在创建设备上重试");
+}
+
+#[test]
+fn error_table_generic_fallback_never_leaks() {
+    let g = friendly_error(400, None);
+    assert_eq!(g, "服务暂时不可用，请稍后重试");
+    assert_eq!(friendly_error(500, Some("internal")), "服务暂时不可用，请稍后重试");
+    assert_eq!(friendly_error(422, Some("invalid_request")), "服务暂时不可用，请稍后重试");
+    assert!(!friendly_error(410, None).contains("internal"));
+}
+
+#[test]
+fn rfc3339_epoch_conversions() {
+    assert_eq!(epoch_to_rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(epoch_to_rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
+    // 闰日两端
+    assert_eq!(epoch_to_rfc3339(1_709_251_199), "2024-02-29T23:59:59Z");
+    assert_eq!(epoch_to_rfc3339(1_704_067_200), "2024-01-01T00:00:00Z");
+    assert_eq!(epoch_to_rfc3339(1_735_689_600), "2025-01-01T00:00:00Z");
+}
+
+#[test]
+fn network_name_and_secret_shapes() {
+    let nn = gen_network_name();
+    assert!(nn.starts_with("oschat-"), "{nn}");
+    assert_eq!(nn.len(), "oschat-".len() + 8, "{nn}");
+    let sec = gen_secret();
+    assert_eq!(sec.len(), 20);
+    assert!(sec.chars().all(|c| c.is_ascii_alphanumeric()), "{sec}");
+    assert_ne!(gen_secret(), sec); // 随机性（碰撞概率可忽略）
+}
+
+// ---- 假 intro-svc ----
+
+/// 一次请求的记账：方法、路径、全部请求头（小写名→值拼成的 Vec）、体。
+#[derive(Clone, Debug)]
+struct Seen {
+    method: String,
+    path: String,
+    headers: Vec<String>,
+    body: String,
+}
+
+/// 路由表项：(方法, 路径) → (状态码, 体)。
+type Route = (String, String, u16, String);
+
+/// 起一条假 intro：命中路由回固定响应，未命中回 500。返回 base URL 与记账表句柄。
+/// accept 环无限循环，测试末尾 abort 即可（每个测试各自一个端口，互不串）。
+async fn fake_intro(routes: Vec<Route>) -> (String, Arc<Mutex<Vec<Seen>>>, JoinHandle<()>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
+    let table = Arc::new(routes);
+    let sink = seen.clone();
+    let h = tokio::spawn(async move {
+        loop {
+            let (sock, _) = l.accept().await.unwrap();
+            let table = table.clone();
+            let sink = sink.clone();
+            tokio::spawn(async move { serve_conn(sock, table, sink).await });
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), seen, h)
+}
+
+/// 一条连接上连续处理请求（reqwest 会复用连接，必须循环读；对端关闭即 read 到 0 → 退出）。
+async fn serve_conn(mut sock: TcpStream, table: Arc<Vec<Route>>, sink: Arc<Mutex<Vec<Seen>>>) {
+    loop {
+        let Some(seen) = read_one(&mut sock).await else { return };
+        let status_body = table
+            .iter()
+            .find(|(m, p, _, _)| *m == seen.method && *p == seen.path)
+            .map(|(_, _, s, b)| (*s, b.clone()))
+            .unwrap_or((500, "{\"error\":\"unhandled\"}".to_string()));
+        sink.lock().unwrap().push(seen);
+        let head = format!(
+            "HTTP/1.1 {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: keep-alive\r\n\r\n",
+            status_body.0,
+            status_body.1.len()
+        );
+        if sock.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        if sock.write_all(status_body.1.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// 读请求行 + 头（到空行）+ content-length 体。半截/EOF → None（连接结束）。
+async fn read_one(sock: &mut TcpStream) -> Option<Seen> {
+    let start = read_line(sock).await?;
+    let mut parts = start.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    let mut len = 0usize;
+    loop {
+        let h = read_line(sock).await?;
+        if h.trim_end().is_empty() {
+            break;
+        }
+        if let Some(v) = h
+            .to_ascii_lowercase()
+            .strip_prefix("content-length:")
+            .map(str::trim)
+        {
+            len = v.parse().unwrap_or(0);
+        } else {
+            headers.push(h.trim_end().to_string());
+        }
+    }
+    let mut body = vec![0u8; len];
+    if len > 0 {
+        sock.read_exact(&mut body).await.ok()?;
+    }
+    Some(Seen {
+        method,
+        path,
+        headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
+}
+
+async fn read_line(sock: &mut TcpStream) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        match sock.read(&mut b).await.ok()? {
+            0 => return if bytes.is_empty() { None } else { Some(finish(bytes)) },
+            _ => {
+                if b[0] == b'\n' {
+                    return Some(finish(bytes));
+                }
+                bytes.push(b[0]);
+            }
+        }
+    }
+}
+
+fn finish(mut bytes: Vec<u8>) -> String {
+    bytes.push(b'\n');
+    String::from_utf8_lossy(&bytes).trim_end().to_string()
+}
+
+fn dir(tag: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(format!("oschat-onboard-{}-{tag}", std::process::id()));
+    std::fs::remove_dir_all(&p).ok();
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// refresh/revoke 是 owner 语义：必须先从**已落盘**的配置认出 code 与 device_token。
+/// 这两个测试测的就是「认得出 + 带得上 + 落得回」，所以种子用 osshare 自己的 save 写，
+/// 而不是手搓 TOML 文件（手搓会把字段名拼错的失败伪装成被测行为）。
+async fn seed_into(d: &Path, base: &str, code: &str) {
+    SavedConfig {
+        network_name: "oschat-seed0000".into(),
+        secret: "SEEDSEEDSEEDSEEDSEED11".into(),
+        hostname: "dev-1".into(),
+        virtual_ipv4: "10.77.0.2".into(),
+        display_name: "MBA".into(),
+        platform: std::env::consts::OS.into(),
+        device_token: "tok-1".into(),
+        intro_url: base.into(),
+        bootstrap_peers: vec!["tcp://127.0.0.1:11010".into()],
+        current_code: Some(code.into()),
+    }
+    .save(d)
+    .await
+    .unwrap();
+}
+
+/// create 的种子响应（intro-svc 的 wire 事实：expires_at 为 epoch 秒，T5 起钉死）。
+const CREATED: &str = "{\"code\":\"123456\",\"expires_at\":1700000000,\
+\"device\":{\"hostname\":\"dev-1\",\"virtual_ipv4\":\"10.77.0.2\",\"device_token\":\"tok-1\"},\
+\"bootstrap_peers\":[\"tcp://127.0.0.1:11010\"]}";
+
+const REDEEMED: &str = "{\"network_name\":\"oschat-abcd1234\",\"secret\":\"S3cr3tS3cr3tS3cr3t\",\
+\"device\":{\"hostname\":\"dev-2\",\"virtual_ipv4\":\"10.77.0.3\",\"device_token\":\"tok-2\"},\
+\"bootstrap_peers\":[\"tcp://127.0.0.1:11010\"],\"intro_url\":\"\"}";
+
+#[tokio::test]
+async fn create_posts_local_identity_and_saves_config() {
+    let (base, seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles".into(),
+        201,
+        CREATED.into(),
+    )])
+    .await;
+    let d = dir("create");
+    let o = create_at(&base, &d, "MBA").await.unwrap();
+    srv.abort();
+
+    // 出界形态：契约行需要的三项
+    assert_eq!(o.code, "123456");
+    assert_eq!(o.expires_at, 1_700_000_000);
+    assert_eq!(o.cfg.hostname, "dev-1");
+    assert_eq!(o.cfg.display_name, "MBA");
+    assert_eq!(o.cfg.platform, std::env::consts::OS);
+    assert_eq!(o.cfg.intro_url, base);
+    assert_eq!(o.cfg.bootstrap_peers, vec!["tcp://127.0.0.1:11010".to_string()]);
+    assert_eq!(o.cfg.current_code.as_deref(), Some("123456"));
+
+    // 落盘 = 返回的同一份（app 与 osctl 之后都靠它认出圈子）
+    let loaded = SavedConfig::load(&d).await.unwrap();
+    assert_eq!(loaded.hostname, o.cfg.hostname);
+    assert_eq!(loaded.device_token, o.cfg.device_token);
+    assert_eq!(loaded.current_code, o.cfg.current_code);
+
+    // 请求体是本地生成的身份四元组（network_name/secret 随机，只钉形态）
+    let s = &seen.lock().unwrap()[0];
+    assert_eq!((s.method.as_str(), s.path.as_str()), ("POST", "/v1/circles"));
+    let j: serde_json::Value = serde_json::from_str(&s.body).unwrap();
+    assert!(j["network_name"].as_str().unwrap().starts_with("oschat-"));
+    assert_eq!(j["secret"].as_str().unwrap().len(), 20);
+    assert_eq!(j["display_name"], "MBA");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[tokio::test]
+async fn join_falls_back_to_called_base_when_intro_url_empty() {
+    let (base, _seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles/654321/redeem".into(),
+        200,
+        REDEEMED.into(),
+    )])
+    .await;
+    let d = dir("join-fallback");
+    let cfg = join_at(&base, &d, "654321", "Air").await.unwrap();
+    srv.abort();
+
+    assert_eq!(cfg.hostname, "dev-2");
+    assert_eq!(cfg.virtual_ipv4, "10.77.0.3");
+    // intro_url 为空（部署未配 INTRO_URL）→ 回落实际调用的 base（M1 的既有语义）
+    assert_eq!(cfg.intro_url, base);
+    // 兑换码已消耗：joiner 不持有 current_code（refresh/revoke 是 owner 语义）
+    assert_eq!(cfg.current_code, None);
+    assert!(SavedConfig::load(&d).await.is_ok(), "join 必须落盘");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// P4：404 与 410/used 必须是两条不同的中文，且库里不能留下半个凭证。
+#[tokio::test]
+async fn join_maps_status_and_variant_to_distinct_lines() {
+    let (base, _seen, srv) = fake_intro(vec![
+        (
+            "POST".into(),
+            "/v1/circles/000000/redeem".into(),
+            404,
+            "{\"error\":\"code_not_found\"}".into(),
+        ),
+        (
+            "POST".into(),
+            "/v1/circles/111111/redeem".into(),
+            410,
+            "{\"error\":\"code_used\"}".into(),
+        ),
+    ])
+    .await;
+    let d = dir("join-err");
+    let a = join_at(&base, &d, "000000", "Air").await.unwrap_err().to_string();
+    let b = join_at(&base, &d, "111111", "Air").await.unwrap_err().to_string();
+    srv.abort();
+    assert_eq!(a, "匹配码不存在，请核对后重试");
+    assert_eq!(b, "匹配码已被使用");
+    assert_ne!(a, b, "两条必须不同：spec §9 要用户能分辨「核对」还是「刷新」");
+    assert!(SavedConfig::load(&d).await.is_err(), "失败路径不得落盘");
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[tokio::test]
+async fn refresh_updates_saved_code_and_sends_bearer() {
+    let d = dir("refresh");
+    let (base, seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles/111111/refresh".into(),
+        200,
+        "{\"code\":\"222222\",\"expires_at\":1700003600}".into(),
+    )])
+    .await;
+    seed_into(&d, &base, "111111").await;
+
+    let (code, exp) = refresh_code(&d).await.unwrap();
+    srv.abort();
+    assert_eq!(code, "222222");
+    assert_eq!(epoch_to_rfc3339(exp), "2023-11-14T23:13:20Z");
+    assert_eq!(
+        SavedConfig::load(&d).await.unwrap().current_code.as_deref(),
+        Some("222222"),
+        "刷新必须落盘，否则下次 refresh 打在旧码上"
+    );
+    let s = &seen.lock().unwrap()[0];
+    assert_eq!((s.method.as_str(), s.path.as_str()), ("POST", "/v1/circles/111111/refresh"));
+    assert!(
+        s.headers
+            .iter()
+            .any(|h| h.to_ascii_lowercase() == "authorization: bearer tok-1"),
+        "refresh 必须带 device_token：{:?}",
+        s.headers
+    );
+    std::fs::remove_dir_all(&d).ok();
+}
+
+#[tokio::test]
+async fn revoke_clears_code_and_non_json_error_collapses() {
+    let d = dir("revoke");
+    let (base, seen, srv) = fake_intro(vec![
+        ("DELETE".into(), "/v1/circles/333333".into(), 200, "{}".into()),
+        // axum 的 400 默认是纯文本：不是 JSON → key=None → 通用兜底行
+        (
+            "POST".into(),
+            "/v1/circles/404040/refresh".into(),
+            400,
+            "Invalid HTTP request received.".into(),
+        ),
+    ])
+    .await;
+    seed_into(&d, &base, "333333").await;
+
+    revoke_code(&d).await.unwrap();
+    assert_eq!(SavedConfig::load(&d).await.unwrap().current_code, None);
+    // 计划原文此处是 `let del = &seen.lock().unwrap()[0];`——edition 2021 的 let 语句
+    // 临时量（含 MutexGuard）存活到块末，锁会一直握着：下一处 `seen.lock()` 与假服务
+    // 的记账锁全部自死锁（实测挂死）。收窄到显式块、取 clone；断言文本一字未动。
+    let del = {
+        let g = seen.lock().unwrap();
+        g[0].clone()
+    };
+    assert_eq!((del.method.as_str(), del.path.as_str()), ("DELETE", "/v1/circles/333333"));
+
+    // 吊销后没有码：refresh 必须**直接报错且不发请求**（那是 owner 语义，不是网络问题）
+    let e = refresh_code(&d).await.unwrap_err().to_string();
+    assert_eq!(e, "当前设备没有可用的匹配码（仅创建设备可刷新/吊销）");
+    assert_eq!(seen.lock().unwrap().len(), 1, "无码时不得发请求");
+
+    // 非 JSON 的 400 → 折叠成通用行，不含上游原文
+    seed_into(&d, &base, "404040").await;
+    let late = refresh_code(&d).await.unwrap_err().to_string();
+    srv.abort();
+    assert_eq!(late, "服务暂时不可用，请稍后重试");
+    assert!(!late.contains("Invalid HTTP"));
+    std::fs::remove_dir_all(&d).ok();
+}

@@ -4,6 +4,7 @@
 pub mod client;
 pub mod config;
 pub mod error;
+pub mod onboard;
 pub mod outbox;
 pub mod server;
 pub mod store;
@@ -12,6 +13,7 @@ pub mod wire;
 pub use client::{hash_file, new_id, Job, Report, ShareClient};
 pub use config::{data_dir, SavedConfig, CONFIG_FILE};
 pub use error::{user_copy, ShareError};
+pub use onboard::{create, join, refresh_code, revoke_code, Created};
 pub use outbox::{
     is_terminal, job_from_row, Outbox, PeerResolver, RosterResolver, StateEvent, Target,
 };

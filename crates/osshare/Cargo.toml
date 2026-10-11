@@ -19,5 +19,7 @@ tracing = "0.1"
 # query!/query_as!（全仓零命中，且无 DATABASE_URL 时它们根本编不过），feature 收窄留 M3。
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 sha2 = "0.10"
-uuid = { version = "1", features = ["v7"] }
+uuid = { version = "1", features = ["v4", "v7"] }
 rand = "0.9"
+# Plan B Task 1：onboard（intro-svc HTTP 客户端）上移带入；与 osctl 原行逐字同参。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
