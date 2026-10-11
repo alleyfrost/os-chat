@@ -196,11 +196,33 @@ impl Store {
         &self.dir
     }
 
-    pub fn tmp_path(&self, id: &str) -> PathBuf {
-        self.dir.join(TMP_DIR).join(format!("{id}.part"))
+    /// id 消毒的唯一收口（控制器裁决 1；Task 3 评审记为 deferred minor，Task 5 是第一个
+    /// 消费 peer 可控 `ShareMeta.id` 的入口，在此落地）：
+    /// `{id}.part` 与 `blobs/<id>/<name>` 只有本文件这一处拼接，`../../x` 这类 id
+    /// 能写穿 tmp/blobs 之外。与 `name` 的消毒不同，**id 不许静默改写**（取末段重写会
+    /// 让两条不同分享在幂等键上悄悄合并）；故校验口径为「末段必须等于 id 本身」：
+    /// 含 `/`、`\`、`\0` 或 `.`/`..`/空 即非法，返回 ShareError。
+    /// token 复用既有 10 词表里的 StorageIo（拒绝发生在存储路径装配层，是诚实归类；
+    /// P4：不得新增 token），原始 id 只进 detail → tracing，绝不跨 IPC/DB/契约行。
+    pub fn check_id(id: &str) -> Result<(), ShareError> {
+        let no_sep = !id.contains('/') && !id.contains('\\') && !id.contains('\0');
+        // ""、"."、".." 的 file_name() 为 None → 一并落在此处拒绝
+        let last_is_whole =
+            no_sep && Path::new(id).file_name().is_some_and(|f| f == std::ffi::OsStr::new(id));
+        if last_is_whole {
+            Ok(())
+        } else {
+            Err(ShareError::storage(format!("illegal share id {id:?}")))
+        }
     }
 
-    pub fn blob_path(&self, id: &str, name: &str) -> PathBuf {
+    pub fn tmp_path(&self, id: &str) -> Result<PathBuf, ShareError> {
+        Self::check_id(id)?;
+        Ok(self.dir.join(TMP_DIR).join(format!("{id}.part")))
+    }
+
+    pub fn blob_path(&self, id: &str, name: &str) -> Result<PathBuf, ShareError> {
+        Self::check_id(id)?;
         // 名称消毒：只取文件名末段，杜绝 "../" 与绝对路径注入
         let safe = Path::new(name)
             .file_name()
@@ -208,7 +230,7 @@ impl Store {
             .unwrap_or_else(|| "unnamed".to_string());
         let safe = safe.replace('/', "_").replace('\0', "_");
         let safe = if safe.is_empty() { "unnamed".to_string() } else { safe };
-        self.dir.join(BLOBS_DIR).join(id).join(safe)
+        Ok(self.dir.join(BLOBS_DIR).join(id).join(safe))
     }
 
     /// tmp 是否该被清理（纯函数，单测时间注入）。
@@ -219,10 +241,10 @@ impl Store {
     /// 为 id 准备干净的 tmp/<id>.part：建 tmp/、清同 id 残留（truncate 空文件），返回可写路径。
     /// 先写 tmp → 全量 hash 通过 → rename 进 blobs（spec §5.1）；Task 5/6 的落盘接缝。
     pub fn new_tmp(&self, id: &str) -> Result<PathBuf, ShareError> {
+        let p = self.tmp_path(id)?; // id 消毒单点：非法 id 到不了拼路径
         let dir = self.dir.join(TMP_DIR);
         std::fs::create_dir_all(&dir)
             .map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
-        let p = self.tmp_path(id);
         std::fs::File::create(&p)
             .map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
         Ok(p)
@@ -230,9 +252,9 @@ impl Store {
 
     /// 认领已存在的 tmp 槽（续传前置检查）：文件存在 → Some(path)，否则 None。
     /// 不删除文件——rename 进 blobs 由调用方完成（保持本层纯存储职责）。
+    /// 非法 id → None：越出目录的槽位一律不得被认领（裁决 1 的读侧半）。
     pub fn take_tmp(&self, id: &str) -> Option<PathBuf> {
-        let p = self.tmp_path(id);
-        p.exists().then_some(p)
+        self.tmp_path(id).ok().filter(|p| p.exists())
     }
 
     pub async fn inbox_has(&self, id: &str) -> Result<bool, ShareError> {

@@ -158,10 +158,12 @@ async fn tmp_lifecycle_and_prune_window() {
     assert!(!Store::tmp_should_drop(1, 7 * 86_400_000));
     assert!(Store::tmp_should_drop(0, 7 * 86_400_000 + 1));
     let (s, d, _) = open("prune").await;
-    let fresh = s.tmp_path("t-fresh");
+    // 订正（裁决 1 的签名波及）：tmp_path 现返回 Result——id 消毒收口在 Store，
+    // 合法 id 的既有断言逐处 .unwrap()，语义不变。
+    let fresh = s.tmp_path("t-fresh").unwrap();
     std::fs::write(&fresh, b"x").map_err(|e| e.to_string()).unwrap();
     assert_eq!(s.prune_tmp(now_ms()).await.unwrap(), 0, "刚写的 tmp 不得被清");
-    assert!(s.tmp_path("t-fresh").exists());
+    assert!(s.tmp_path("t-fresh").unwrap().exists());
     std::fs::remove_dir_all(&d).ok();
 }
 
@@ -173,7 +175,7 @@ async fn new_tmp_resets_slot_and_take_tmp_claims_it() {
     let (s, d, _) = open("tmpslot").await;
     assert!(s.take_tmp("t1").is_none(), "未建过的 tmp 槽不得被认领");
     let p = s.new_tmp("t1").unwrap();
-    assert_eq!(p, s.tmp_path("t1"));
+    assert_eq!(p, s.tmp_path("t1").unwrap());
     assert!(p.exists(), "new_tmp 必须建出可写空文件");
     std::fs::write(&p, b"partial").unwrap();
     let p2 = s.new_tmp("t1").unwrap();
@@ -202,9 +204,30 @@ async fn prune_delivered_only_after_30_days() {
 #[tokio::test]
 async fn paths_follow_layout() {
     let (s, d, _) = open("paths").await;
-    assert_eq!(s.tmp_path("i1").file_name().unwrap(), "i1.part");
-    let b = s.blob_path("i1", "photo.png");
+    assert_eq!(s.tmp_path("i1").unwrap().file_name().unwrap(), "i1.part");
+    let b = s.blob_path("i1", "photo.png").unwrap();
     assert_eq!(b, d.join("blobs").join("i1").join("photo.png"));
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 控制器裁决 1（Task 3 评审 deferred minor，Task 5 落地）：`ShareMeta.id` 由 peer 控制，
+/// id 的消毒必须收口在 Store——tmp_path/blob_path/new_tmp 是 `{id}.part` 与
+/// `blobs/<id>/<name>` 的唯一拼接点，非法 id（含 `/`、`\`、`\0`、`.`/`..`、空）
+/// 一律 ShareError，绝不静默改写（id 是幂等键）。take_tmp 拒收非法槽位。
+/// token 复用既有 StorageIo——P4 词表冻结 10 个，不得为此新增。
+#[tokio::test]
+async fn illegal_ids_are_rejected_at_store() {
+    let (s, d, _) = open("idcheck").await;
+    for bad in ["../../x", "a/b", "a\\b", "evil\0name", "", "..", ".", "/abs", "x/../y"] {
+        assert!(s.tmp_path(bad).is_err(), "tmp_path 必须拒绝 {bad:?}");
+        assert!(s.blob_path(bad, "n").is_err(), "blob_path 必须拒绝 {bad:?}");
+        assert!(s.new_tmp(bad).is_err(), "new_tmp 必须拒绝 {bad:?}");
+        assert!(s.take_tmp(bad).is_none(), "take_tmp 不得认领非法槽位 {bad:?}");
+    }
+    // 合法 id 不误伤：uuid v7 / 点 / 连字符都是单层末段形态
+    assert!(s.tmp_path("0198abcd-5678-7def-8a9b-0c1d2e3f4a5b").is_ok());
+    assert!(s.tmp_path("ok.id-1").is_ok());
+    assert!(s.blob_path("ok.id-1", "pho/to.png").is_ok(), "name 仍走既有消毒，不因 id 校验收紧而回归");
     std::fs::remove_dir_all(&d).ok();
 }
 
