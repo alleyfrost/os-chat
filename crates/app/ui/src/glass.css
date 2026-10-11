@@ -1,5 +1,11 @@
-/* vibrancy 的前提：webview 本体不许有底色（window-vibrancy README 三条要求之一）。
-   Linux 退化路径靠 [data-platform="linux"] 的不透明渐变，Task 7 补全。 */
+/* crates/app/ui/src/glass.css
+   完整玻璃层。三条口径，改之前先读：
+   1. 叠层是「半透明面板 + 1px 高光内描边 + 柔阴影」（spec §7），**不做 backdrop-filter**：
+      webview 本体是透明的，它身后没有 DOM 可糊，模糊由系统 vibrancy（macOS）/ acrylic（Windows）/
+      深灰渐变（Linux 退化）负责。加 backdrop-filter 只会白烧 GPU（硬指标：性能）。
+   2. 类名是 Task 7 的契约表，组件不写 <style>：全局一份视觉，避免 scoped 的属性选择器加权打架。
+   3. 固定深色主题。没有主题开关、没有字体设置、没有图片与图标字体资源（零配置 P0 + gzip 预算）。 */
+
 html,
 body,
 #root {
@@ -14,13 +20,333 @@ body,
   --muted: #98a1b3;
   --accent: #7dd3c0;
   --danger: #f28b82;
+  --ok: #81c995;
+  --warn: #f4c98d;
   --glass: rgba(255, 255, 255, 0.06);
+  --panel: rgba(26, 28, 34, 0.46);
+  --panel-solid: rgba(20, 22, 27, 0.74);
   --stroke: rgba(255, 255, 255, 0.14);
+  --line: rgba(255, 255, 255, 0.08);
   --shadow: 0 10px 34px rgba(0, 0, 0, 0.42);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif;
+  font-size: 13px;
 }
 
 body {
   color: var(--text);
   -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* —— 外壳 ——
+   竖排用 flex：banner / notice / status 都是 v-if，grid-template-rows 少一个子元素会把 1fr 行
+   分配错位（grid 按文档顺序铺行）。.cols 里用 named areas 且三个子元素恒在，所以那里用 grid 安全。 */
+.shell {
+  --inset: 84px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 平台分支。`platform` 来自 Rust 的 std::env::consts::OS（Task 4 的 circle_dto），
+   未入网的第一屏就有值，所以这两条分支在创建圈子之前也生效。 */
+.shell[data-platform='macos'] { --inset: 84px; }
+.shell[data-platform='windows'],
+.shell[data-platform='linux'],
+.shell[data-platform='unknown'] { --inset: 14px; }
+
+/* Linux / 未知：没有系统毛玻璃，自己给一块深灰渐变底（spec §7 退化路径）。
+   Windows 不在这条里：acrylic 已经在 Rust 侧贴过底，再盖一层就把毛玻璃糊死了。 */
+.shell[data-platform='linux'],
+.shell[data-platform='unknown'] {
+  background: linear-gradient(160deg, #1b1f26 0%, #12151a 46%, #0d0f13 100%);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--shadow);
+}
+
+/* —— 顶栏 —— */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  flex: none;
+  padding: 0 14px 0 var(--inset);
+}
+
+/* 空白才拖着走。drag.js 的语义（源码事实：tauri-2.12.x/src/window/scripts/drag.js）：
+   裸 data-tauri-drag-region 只在「按下的目标就是这个元素」时触发拖拽，INPUT/BUTTON/LABEL 会阻断——
+   所以给一个专用元素，比整条 topbar 上挂属性更可预测。 */
+.dragfill {
+  flex: 1;
+  align-self: stretch;
+}
+
+.brand {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.14em;
+  user-select: text;
+}
+
+.onboard {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  padding: 6px 9px;
+  outline: none;
+  user-select: text;
+}
+
+input:focus,
+textarea:focus {
+  border-color: rgba(125, 211, 192, 0.6);
+}
+
+.name-input { width: 148px; }
+.code-input { width: 116px; letter-spacing: 0.16em; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+button:disabled { opacity: 0.42; cursor: default; }
+
+button.primary {
+  background: rgba(125, 211, 192, 0.18);
+  border-color: rgba(125, 211, 192, 0.5);
+  color: #d7f5ee;
+}
+
+/* —— 横幅与两条一行的状态 —— */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  margin: 8px 12px 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  background: rgba(242, 139, 130, 0.12);
+  border: 1px solid rgba(242, 139, 130, 0.34);
+}
+
+.banner button { margin-left: auto; padding: 3px 10px; font-size: 12px; }
+
+.notice { margin: 6px 14px 0; flex: none; color: var(--danger); font-size: 12px; }
+.status { margin: 6px 14px 0; flex: none; color: var(--muted); font-size: 12px; }
+.muted { color: var(--muted); }
+.empty { color: var(--muted); font-size: 12px; padding: 10px 8px; }
+.slot { padding: 12px 14px; color: var(--muted); font-size: 12px; }
+
+/* —— 三栏 —— */
+.cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'left main'
+    'left composer';
+  gap: 12px;
+  padding: 12px;
+}
+
+.col-left { grid-area: left; }
+.col-main { grid-area: main; }
+.col-composer { grid-area: composer; }
+
+.col-left,
+.col-main,
+.col-composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* —— 左栏设备行（Task 8 DeviceList） —— */
+.devs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dev {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.dev:hover { background: var(--glass); }
+.dev.active { background: rgba(125, 211, 192, 0.14); }
+.dev-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-rtt { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #5b6273; }
+.dot.on { background: var(--ok); box-shadow: 0 0 6px rgba(129, 201, 149, 0.55); }
+
+.badge {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #07100e;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* —— 会话流（Task 8 Conversation） —— */
+.stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bubble {
+  max-width: 68%;
+  padding: 8px 11px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.bubble.in { align-self: flex-start; }
+.bubble.out {
+  align-self: flex-end;
+  background: rgba(125, 211, 192, 0.16);
+  border-color: rgba(125, 211, 192, 0.34);
+}
+
+.stamp { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+
+.filecard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+
+.chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chip.sending { color: var(--accent); border-color: rgba(125, 211, 192, 0.4); }
+.chip.delivered { color: var(--ok); border-color: rgba(129, 201, 149, 0.4); }
+.chip.failed {
+  color: var(--danger);
+  border-color: rgba(242, 139, 130, 0.45);
+  background: rgba(242, 139, 130, 0.1);
+}
+
+.act { padding: 3px 9px; border-radius: 8px; font-size: 11px; }
+.upgrade { grid-column: 1 / -1; color: var(--warn); font-size: 11px; }
+
+.raw {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* —— 发送框（Task 8 Composer） —— */
+.composer { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.composer textarea { min-height: 58px; max-height: 160px; resize: none; line-height: 1.45; }
+.composer .row { display: flex; align-items: center; gap: 8px; }
+.composer .hint { margin-left: auto; color: var(--muted); font-size: 11px; }
+
+/* 拖拽进窗的遮罩：pointer-events 必须 none，否则 drop 之后鼠标事件被遮罩吃掉、拖放不生效。 */
+.drop {
+  position: fixed;
+  inset: 10px;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--accent);
+  border-radius: 18px;
+  background: rgba(10, 12, 16, 0.55);
+  font-size: 14px;
+  pointer-events: none;
+}
+
+/* —— 滚动条 —— */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }

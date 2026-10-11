@@ -200,3 +200,15 @@ test('saveTo 把保存面板给的绝对路径原样出界', async () => {
   assert.equal(s.state.notice, null)
   assert.deepEqual(seen, [['i1', '/Users/me/Downloads/x.pdf']])
 })
+
+test('dismissBanner 只关横幅，不碰别的状态', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_RECOVERED](null)
+  assert.equal(s.state.banner, true)
+  s.dismissBanner()
+  assert.equal(s.state.banner, false)
+  assert.equal(s.state.inbox.length, 1, '关闭横幅不是「重新拉一遍」')
+  assert.equal(s.state.notice, null, '也不写 notice')
+})

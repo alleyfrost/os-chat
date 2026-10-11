@@ -98,6 +98,10 @@ export function createStore(ipc) {
       if (r.ok && r.value) S.applyPeers(state, r.value)
     },
     select: (peer) => S.setActive(state, peer),
+    // spec §7：恢复事实是「一次性横幅」，不是弹窗、也不是每次读取都重提的常驻状态。
+    // 关掉就地写 banner=false；重启后又从 circle_status.recovered 读到 true 是 Plan A 的语义
+    // （Task 4 的 recovered 是 AtomicBool，进程活着期间不回落），横幅只在首帧出现一次即可。
+    dismissBanner: () => S.dismissBanner(state),
     async sendText(target, body) {
       const r = await attempt(() => ipc.sendText(target, body))
       if (r.ok && r.value) S.upsertOutbox(state, r.value)
