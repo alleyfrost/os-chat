@@ -67,6 +67,11 @@ pub fn retry_needed(has_hub: bool, error: &Option<String>) -> bool {
 /// 每一步失败都把已起的上一步**收干净**再返回：attach 失败必须 stop_osnet，
 /// 否则一次失败的装配会在进程里留下一个活的 easytier 实例（下一次重试会在同一虚IP上再起一个）。
 pub async fn bootstrap(state: AppState, handle: AppHandle) {
+    // 收尾一旦开跑，重试环/命令再进的 bootstrap 必须永久关门，否则会在 3s 窗口里把数据面重新装配起来。
+    // 必须先于 mark_booting：后查会让已收尾状态下 booting 被永久扣住（bootstrap 早退却不走 boot_done）。
+    if state.is_shutting_down() {
+        return;
+    }
     if !state.mark_booting() {
         return; // 已有一次在飞（重试环与 join_circle 可以同时触发）
     }
@@ -131,11 +136,13 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
         outbox: plane.outbox.clone(),
     });
     // 顺序：先装 Hub（circle_status 立刻能报 ready），再交出 plane 的所有权槽，最后起泵。
-    state.install_hub(hub.clone(), plane);
-    spawn_pumps(handle.clone(), engine, store, peer_rx, inbox_rx, out_rx);
+    // 不 clone 局部 hub：多留一份 Arc<Hub> 引用跨过下面的 await，会让收尾的 try_unwrap 合法地失败。
+    state.install_hub(hub, plane);
+    spawn_pumps(handle.clone(), engine.clone(), store.clone(), peer_rx, inbox_rx, out_rx);
     // 首帧全量：不等第一个 PeerEvent——设备已经在线时那件事可能永远不来。
-    // 用局部 hub 而不是 state.hub()：不依赖锁状态，少一个竞态面。
-    let _ = handle.emit(EV_PEERS, peers_snapshot(&hub.osnet.engine, &hub.store).await);
+    // 用局部 engine/store（进 Hub 前就取好的内层 Arc，裁决 A 的同一批克隆）：
+    // 不依赖锁状态、不引用 hub，Arc<Hub> 计数从 install 起就只有一份。
+    let _ = handle.emit(EV_PEERS, peers_snapshot(&engine, &store).await);
     Ok(Some(()))
 }
 
@@ -226,6 +233,9 @@ pub fn spawn_retry_loop(state: AppState, handle: AppHandle) {
 /// `RunEvent::Exit` 的收尾。**次序不许调换**：plane（outbox→server→prune）先，数据面后。
 /// 调用方负责不在 runtime 上下文里等它（裁决 B 的独立线程 + `recv_timeout`）。
 pub async fn shutdown(state: AppState) {
+    // 收尾一旦开跑，重试环/命令再进的 bootstrap 必须永久关门，否则会在 3s 窗口里把数据面重新装配起来。
+    // 必须是第一条语句：早退（无事可做）同样算收尾开跑。
+    state.begin_shutdown();
     let taken = state.take_for_shutdown();
     let Some((plane, hub)) = taken else { return };
     if let Some(p) = plane {
@@ -237,9 +247,16 @@ pub async fn shutdown(state: AppState) {
                 tracing::warn!("退出收尾未成功: {}", friendly_osnet(&e, "本机"));
             }
         }
-        // 极窄竞态：某条命令正持有 Arc<Hub>（例如用户在同一毫秒点「重试」）。
-        // 兜底只停引擎；inst 随最后一个 Hub 析构。绝不 panic——进程正要退出。
-        Err(_) => tracing::warn!("Hub 仍被命令持有，数据面收尾降级为停引擎"),
+        // 极窄竞态：某条命令正持有 Arc<Hub>（例如用户在同一毫秒点「重试」）。绝不 panic——进程正要退出。
+        Err(held) => {
+            // 兜底：交出 Hub 里那份 osnet 的一次引用，由 stop_osnet 自己判「独占→完整 stop / 仍共享→停引擎」。
+            tracing::warn!("Hub 仍被命令持有，数据面收尾降级");
+            let osnet = held.osnet.clone();
+            drop(held);
+            if let Err(e) = stop_osnet(osnet).await {
+                tracing::warn!("降级收尾未成功: {}", friendly_osnet(&e, "本机"));
+            }
+        }
     }
 }
 
@@ -302,18 +319,34 @@ mod tests {
     /// 重试环不许并发：booting 旗标是 swap 而不是 load+store。
     #[test]
     fn booting_flag_is_single_flight() {
-        let s = AppState::new(dir("booting"));
+        let d = dir("booting");
+        let s = AppState::new(d.clone());
         assert!(s.mark_booting(), "首次必须拿到许可");
         assert!(!s.mark_booting(), "在飞期间第二次必须被拒");
         s.boot_done();
         assert!(s.mark_booting(), "释放后必须可以再试");
+        std::fs::remove_dir_all(&d).ok();
     }
 
     /// 收尾必须是「取走」而不是「读一下」：读会把 Arc<Hub> 留在状态里，try_unwrap 永远失败。
     #[test]
     fn take_for_shutdown_removes_both_handles() {
-        let s = AppState::new(dir("shutdown"));
+        let d = dir("shutdown");
+        let s = AppState::new(d.clone());
         assert!(s.take_for_shutdown().is_none(), "空状态收尾不得 panic");
         assert!(!s.has_hub());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// 收尾一旦开跑，bootstrap 的门必须永久关闭——空状态上真调生产的 `shutdown`
+    /// （它无事可做会早退），早退也挡不住旗标落闸。断的全是真生产行为，无 mock。
+    #[tokio::test]
+    async fn shutdown_closes_the_bootstrap_gate_permanently() {
+        let d = dir("gate");
+        let s = AppState::new(d.clone());
+        assert!(!s.is_shutting_down(), "新建状态不得处于收尾态");
+        shutdown(s.clone()).await;
+        assert!(s.is_shutting_down(), "收尾开跑后 bootstrap 的门必须永久关闭");
+        std::fs::remove_dir_all(&d).ok();
     }
 }

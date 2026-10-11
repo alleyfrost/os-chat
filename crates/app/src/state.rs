@@ -29,6 +29,8 @@ pub struct Inner {
     pub plane: Mutex<Option<osshare::plane::SharePlane>>,
     /// bootstrap 进行中：连点「加入圈子」不得起重复的 Osnet::start。
     pub booting: AtomicBool,
+    /// 收尾已开跑：置真后 `bootstrap` 永久拒入（收尾与装配互斥）。
+    pub shutting_down: AtomicBool,
     /// 恢复事实（SQLite 损坏重建）：`store#recovered` 事件的一次性兜底读法。
     pub recovered: AtomicBool,
     /// 最近一次 bootstrap 失败的人话（P4：只有 user_copy/friendly_error 出来的中文）。
@@ -48,6 +50,7 @@ impl AppState {
                 hub: Mutex::new(None),
                 plane: Mutex::new(None),
                 booting: AtomicBool::new(false),
+                shutting_down: AtomicBool::new(false),
                 recovered: AtomicBool::new(false),
                 last_error: Mutex::new(None),
             }),
@@ -77,6 +80,15 @@ impl AppState {
         self.inner.booting.store(false, Ordering::Release);
     }
 
+    /// 收尾开闸：置真后 bootstrap 的门永久关闭（只置真，永不清回）。
+    pub fn begin_shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::Release);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.inner.shutting_down.load(Ordering::Acquire)
+    }
+
     pub fn recovered(&self) -> bool {
         self.inner.recovered.load(Ordering::Acquire)
     }
@@ -101,8 +113,10 @@ impl AppState {
 
     /// 收尾用：一次把两个槽**取走**。返回 None = 从没装配成功过，无事可做。
     pub fn take_for_shutdown(&self) -> Option<(Option<osshare::plane::SharePlane>, Arc<Hub>)> {
-        let plane = lock(&self.inner.plane).take();
+        // 两个槽由 `install_hub` 成对写入，先取 hub 才能保证「早退时 plane 必为 None」
+        // （反序会在假想的 hub 空/plane 有态下无声丢掉一个活 SharePlane，绕过 stop 次序）。
         let hub = lock(&self.inner.hub).take()?;
+        let plane = lock(&self.inner.plane).take();
         Some((plane, hub))
     }
 }
