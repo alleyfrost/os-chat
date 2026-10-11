@@ -599,14 +599,20 @@ use osnet::error::OsnetError;
 use osnet::transport::{BoxedListener, Listener};
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 /// 包装写半：**第二帧** Ack（末帧确认）的写永远挂起不返回（不唤醒），模拟
 /// 「写 future 活到超时被取消」。第一帧 Ack（握手 ack1）照常放行，
 /// 保证测试走的是「传输已完成、只差末帧 Ack 落笔」这条真实分支。
+///
+/// `stalled` 是桩的**自证旗标**（Task 13 评审 M-3）：前缀匹配认不出 Ack 时（例如写半被
+/// 拆成两段投递，header 与 body 各一次 `poll_write`），两帧都会照常转发——测试会以 0 成本
+/// 假绿，什么也没测。走进 `Poll::Pending` 分支时置位，测试体收到事件后断言它必须为真。
 struct SecondAckStall {
     inner: BoxedWrite,
     acks_forwarded: usize,
+    stalled: Arc<AtomicBool>,
 }
 
 impl tokio::io::AsyncWrite for SecondAckStall {
@@ -615,11 +621,13 @@ impl tokio::io::AsyncWrite for SecondAckStall {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        // get_mut() 已经把 Pin<&mut Self> 解成 &mut Self，acks_forwarded 的 &mut 借用照旧可用。
         let me = self.get_mut();
         // encode_frame 把 payload 整段交给一次 write_all：ShareMsg 是内部标签序列化，
         // Ack 的 JSON 以 {"type":"ack" 开头。
         if buf.starts_with(b"{\"type\":\"ack\"") {
             if me.acks_forwarded == 1 {
+                me.stalled.store(true, Ordering::SeqCst);
                 return Poll::Pending; // 末帧 Ack：永不完成，send_msg 的 timeout 是唯一出口
             }
             me.acks_forwarded += 1;
@@ -636,19 +644,28 @@ impl tokio::io::AsyncWrite for SecondAckStall {
 
 struct StallListener {
     inner: BoxedListener,
+    stalled: Arc<AtomicBool>,
 }
 
 #[async_trait]
 impl Listener for StallListener {
     async fn accept(&mut self) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
         let (r, w) = self.inner.accept().await?;
-        Ok((r, Box::new(SecondAckStall { inner: w, acks_forwarded: 0 })))
+        Ok((
+            r,
+            Box::new(SecondAckStall {
+                inner: w,
+                acks_forwarded: 0,
+                stalled: self.stalled.clone(),
+            }),
+        ))
     }
 }
 
 /// 真回环 TCP（握手与字节流都是实的），只把 accept 出来的写半包一层「末帧 Ack 挂起」。
 struct StallTransport {
     inner: TcpTransport,
+    stalled: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -665,7 +682,10 @@ impl Transport for StallTransport {
         port: u16,
         timeout: Duration,
     ) -> Result<BoxedListener, OsnetError> {
-        Ok(Box::new(StallListener { inner: self.inner.bind(port, timeout).await? }))
+        Ok(Box::new(StallListener {
+            inner: self.inner.bind(port, timeout).await?,
+            stalled: self.stalled.clone(),
+        }))
     }
 }
 
@@ -674,8 +694,13 @@ async fn file_receive_publishes_event_when_final_ack_write_stalls() {
     let dir = common::temp_dir("srv-ackstall");
     let store = Arc::new(Store::open(&dir).await.unwrap().store);
     let port = reserve_port();
+    // M-3：桩与测试体共享的自证旗标——末帧 Ack 到底有没有被挂起，由桩自己报告。
+    let stalled = Arc::new(AtomicBool::new(false));
     let server = ShareServer::start_with(
-        Arc::new(StallTransport { inner: TcpTransport::new() }),
+        Arc::new(StallTransport {
+            inner: TcpTransport::new(),
+            stalled: stalled.clone(),
+        }),
         store.clone(),
         port,
         fast_timeouts(),
@@ -703,6 +728,12 @@ async fn file_receive_publishes_event_when_final_ack_write_stalls() {
              RECV 契约行（Task 13 G2/G3/G4）会因此整类丢失"
         ),
     }
+    // M-3 的自证：事件收到 ⇒ 桩**必须**真的把末帧 Ack 挂起过。没挂起就是两帧照常写出、
+    // 本测试什么都没测（前缀匹配认不出 Ack、或写半被拆段时的 0 成本假绿）。
+    assert!(
+        stalled.load(Ordering::SeqCst),
+        "桩没挂起末帧 Ack——测试没测到东西"
+    );
     // 入库事实同样必须成立（与事件同源，不该靠重传再走一遍）。
     let row = store.inbox_get("ack-stall-1").await.unwrap().unwrap();
     assert_eq!(row.kind, "file");
