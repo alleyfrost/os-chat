@@ -552,3 +552,34 @@ async fn stop_releases_in_flight_id_claim() {
     assert_eq!(n.server.in_flight_count(), 0, "stop() 返回前必须清空 claim 登记");
     drop((r, w));
 }
+
+/// `SHARE ready` 契约行（Task 10）的事实源：bind 真成功才算 ready。
+/// 端口被占时 `wait_ready` 必须返回 false——否则 osctl 会把「没立起来」的分享面
+/// 报成就绪，脚本的第一次真实发送才会暴露，且那时已错过断言窗。
+#[tokio::test]
+async fn wait_ready_reflects_actual_bind() {
+    let dir = common::temp_dir("srv-ready");
+    let store = Arc::new(Store::open(&dir).await.unwrap().store);
+
+    let port = reserve_port();
+    let server =
+        ShareServer::start_with(Arc::new(TcpTransport::new()), store.clone(), port, fast_timeouts());
+    assert!(
+        server.wait_ready(Duration::from_secs(2)).await,
+        "bind 成功后 wait_ready 必须为 true"
+    );
+    server.stop();
+
+    // 换一个一定被占住的端口：先占再 start_with，bind 永远失败（accept_loop 按 dial 周期重试也拿不到）。
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy_port = busy.local_addr().unwrap().port();
+    let dead =
+        ShareServer::start_with(Arc::new(TcpTransport::new()), store, busy_port, fast_timeouts());
+    assert!(
+        !dead.wait_ready(Duration::from_millis(800)).await,
+        "端口被占时 wait_ready 不得为 true"
+    );
+    dead.stop();
+    drop(busy);
+    std::fs::remove_dir_all(&dir).ok();
+}

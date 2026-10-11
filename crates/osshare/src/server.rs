@@ -27,6 +27,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -81,6 +82,10 @@ pub struct ShareServer {
     /// 正在传输的 id 集合（finding 2 的第二道闸，与全局 permit 相互独立）。
     in_flight: Arc<Mutex<HashSet<String>>>,
     stopped: Arc<AtomicBool>,
+    /// bind 成功过一次即为 true——装配方（osctl / app）据此把 `SHARE ready` 契约行变成事实。
+    /// 不做「失听清零」：重 bind 间隙的不可达会由发送路径的 token 如实反映，
+    /// 装配门只关心「首个 listener 立起来过没有」。
+    ready: Arc<AtomicBool>,
     handles: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -126,16 +131,30 @@ impl ShareServer {
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TRANSFERS)),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             stopped: Arc::new(AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(false)),
             handles: Mutex::new(Vec::new()),
         });
         let s = this.clone();
-        let h = tokio::spawn(async move { s.accept_loop(transport, port).await });
+        let ready = this.ready.clone();
+        let h = tokio::spawn(async move { s.accept_loop(transport, port, ready).await });
         this.push_handle(h);
         this
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<InboxNew> {
         self.events.subscribe()
+    }
+
+    /// 等到 bind 确认（或 `max` 超时）。true=分享面真的在听。
+    pub async fn wait_ready(&self, max: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + max;
+        while !self.ready.load(Ordering::Relaxed) {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
     }
 
     pub fn stop(&self) {
@@ -163,7 +182,12 @@ impl ShareServer {
         self.stopped.load(Ordering::Relaxed)
     }
 
-    async fn accept_loop(self: Arc<Self>, transport: Arc<dyn Transport>, port: u16) {
+    async fn accept_loop(
+        self: Arc<Self>,
+        transport: Arc<dyn Transport>,
+        port: u16,
+        ready: Arc<AtomicBool>,
+    ) {
         loop {
             if self.stopped() {
                 return;
@@ -179,6 +203,7 @@ impl ShareServer {
                     continue;
                 }
             };
+            ready.store(true, Ordering::Relaxed);
             let mut listener = listener;
             loop {
                 if self.stopped() {

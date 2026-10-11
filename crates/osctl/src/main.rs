@@ -5,11 +5,15 @@
 //! - join：`joined as dev-N <ipv4>`
 //! - code refresh：`code: <6位> (expires <RFC3339 UTC>)`；revoke：`code revoked`
 //! - serve：事件行 `EVENT <seq> <hostname> online|offline` + 5s 快照 `STATE <host> <display> <online|offline> rtt=<n>ms`
+//! - serve --share：`SHARE ready port=7443`（bind 确认后才打）；损坏重建时先 `STORE recovered`
+//! - serve --share 事件行：`RECV <seq> <id> <kind> <from> <size> <name|->`（收件）、
+//!   `OUT <id> <target> <state> <attempts> <token|-> <sent|->`（outbox 逐设备状态，G6）
 //! - peers：表 `HOSTNAME DISPLAY ONLINE RTT_MS LAST_ERROR`（None 打 `-`）
 //! - ping：`pong <hostname> rtt=<n>ms`
 //! 失败一律 stderr 一行中文文案（P4：表驱动映射，绝不透传上游内部错误体）+ exit 1。
 
 mod run;
+mod share;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -52,8 +56,12 @@ enum Cmd {
         #[command(subcommand)]
         action: CodeAction,
     },
-    /// 前台常驻组网：事件行 + 5s STATE 快照，SIGTERM/ctrl_c 干净退出
-    Serve,
+    /// 前台常驻组网：事件行 + 5s STATE 快照，SIGTERM/ctrl_c 干净退出。
+    /// `--share` 同时挂分享面（7443 接收 + outbox 冲刷 + RECV/OUT 契约行）
+    Serve {
+        #[arg(long)]
+        share: bool,
+    },
     /// 一次性观测：起临时 Osnet 等全员 app_online，打表格后退出。
     /// 无常驻 serve 时用；与本机常驻 serve 不能同虚IP并存（同机勿同跑）
     Peers {
@@ -373,7 +381,7 @@ async fn run(args: Args) -> Result<(), String> {
     // serve/peers/ping 前缀加载落盘配置（未入网 → 引导语，exit 1）。
     let store = match &args.cmd {
         Cmd::Create { .. } | Cmd::Join { .. } | Cmd::Code { .. } => None,
-        Cmd::Serve | Cmd::Peers { .. } | Cmd::Ping { .. } => Some(
+        Cmd::Serve { .. } | Cmd::Peers { .. } | Cmd::Ping { .. } => Some(
             SavedConfig::load(&dir)
                 .await
                 .map_err(|e| e.to_string())?,
@@ -384,11 +392,9 @@ async fn run(args: Args) -> Result<(), String> {
         Cmd::Create { name } => cmd_create(&client, &intro_base(), &dir, name).await,
         Cmd::Join { code, name } => cmd_join(&client, &intro_base(), &dir, code, name).await,
         Cmd::Code { action } => cmd_code(&client, &dir, action).await,
-        Cmd::Serve => {
-            run::cmd_serve(store_ref.unwrap(), hb)
-                .await
-                .map_err(anyhow::Error::msg)
-        }
+        Cmd::Serve { share } => run::cmd_serve(store_ref.unwrap(), hb, &dir, share)
+            .await
+            .map_err(anyhow::Error::msg),
         Cmd::Peers { wait } => {
             run::cmd_peers(store_ref.unwrap(), hb, Duration::from_secs(wait))
                 .await

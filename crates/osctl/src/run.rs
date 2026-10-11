@@ -4,6 +4,10 @@
 //! hub 无身份可行，R2 回退**不启用** → `physical_listener = None`，
 //! `peer_uris = store.bootstrap_peers`（intro-svc 下发的 hub 物理地址）。
 //!
+//! 分享面（Task 10）：`serve --share` 在同一个 select 环里挂 ShareServer/Outbox 的接收器。
+//! 未挂分享面时两个接收器是 `None`，`recv_or_pending` 让对应分支永不 ready——
+//! `tokio::select!` 分支不支持 `#[cfg]`/条件，与 shutdown 信号同一套处理方式。
+//!
 //! 虚IP归一化（计划文本 bug，controller 裁决）：intro-svc 返回裸 `10.77.0.n`，
 //! easytier TOML 的 `ipv4` 需要 CIDR 全文 `10.77.0.n/24` —— 在 with_osnet 补掩码。
 //!
@@ -15,15 +19,21 @@
 //! 把观测窗口从「等对端名单收敛」折叠进观测本身。常驻 serve 不探测——
 //! 名单 60s 内自然收敛，心跳接管。
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use osnet::{
     HeartbeatConfig, LocalInfo, Osnet, OsnetConfig, OsnetError, PeerEvent, PeerState, RosterConfig,
 };
+use osshare_proto::SHARE_PORT;
 use tokio::sync::broadcast::error::RecvError;
 
 use osshare::config::SavedConfig;
+
+use crate::share::{
+    out_line, recv_line, share_ready_line, store_recovered_line, SharePlane,
+};
 
 /// serve STATE 快照周期（brief 钉死 5s，与 OSNET_HB_TICK_MS 无关）。
 const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
@@ -148,19 +158,25 @@ async fn stop_osnet(osnet: Arc<Osnet>) -> Result<(), OsnetError> {
 // ---- serve ----
 
 /// 前台常驻：事件行 + 5s STATE 快照；SIGTERM/ctrl_c → stop → 干净退出。
-pub async fn cmd_serve(store: &SavedConfig, hb: HeartbeatConfig) -> Result<(), String> {
+/// `share=true` 额外挂分享面：`SHARE ready` + RECV/OUT 契约行 + PeerEvent::Online 冲刷（G5）。
+pub async fn cmd_serve(
+    store: &SavedConfig,
+    hb: HeartbeatConfig,
+    dir: &Path,
+    share: bool,
+) -> Result<(), String> {
     let osnet = with_osnet(store, hb)
         .await
         .map_err(|e| friendly_osnet(&e, &store.hostname))?;
     let mut events = osnet.peer_events();
     let mut ticker = tokio::time::interval(SNAPSHOT_INTERVAL);
     let mut seq = 0u64;
+    let mut recv_seq = 0u64;
 
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| format!("无法监听 SIGTERM: {e}"))?;
     // SIGTERM（unix）与 ctrl_c 双通道 → 同一条 stop 收尾路径。
-    // tokio::select! 分支不支持 #[cfg]，改由 shutdown future 内聚信号差异。
     let shutdown = async {
         #[cfg(unix)]
         tokio::select! {
@@ -172,12 +188,47 @@ pub async fn cmd_serve(store: &SavedConfig, hb: HeartbeatConfig) -> Result<(), S
     };
     tokio::pin!(shutdown);
 
+    // 装配顺序即语义：bind 未确认成功就打印 `SHARE ready` 会把「端口没起来」瞒到
+    // 第一次真实发送才暴露——那时脚本的断言窗已经错过。
+    // （订正：brief 的 `let mut plane` 在本函数里从不原地改写——收尾是 `if let Some(p) = plane`
+    // 按值移出——`mut` 即 unused_mut，零 warning 约束下去掉。）
+    let plane = match share {
+        true => Some(SharePlane::attach(&osnet, store, dir).await?),
+        false => None,
+    };
+    if let Some(p) = &plane {
+        if p.recovered {
+            println!("{}", store_recovered_line());
+        }
+        println!("{}", share_ready_line(SHARE_PORT));
+    }
+    let mut inbox_rx = plane.as_ref().map(|p| p.inbox_rx.resubscribe());
+    let mut out_rx = plane.as_ref().map(|p| p.out_rx.resubscribe());
+
     loop {
         tokio::select! {
             ev = events.recv() => match ev {
                 Ok(PeerEvent::Online(h)) => {
                     seq += 1;
                     println!("{}", event_line(seq, &h, true));
+                    // G5：上线事件直接冲刷该设备的行（不受 next_retry_at 约束）。
+                    if let Some(p) = &plane {
+                        p.outbox.wake_host(&h);
+                        // 二次冲刷（2s 后）：对端的**分享面严格晚于控制面**就绪——
+                        // 7442 在 Osnet::start 里 bind，7443 要等 Store::open 之后（本任务 attach 的次序）。
+                        // 上线事件由第一份心跳/提示帧触发，完全可能早于对端的 7443；那一冲只会
+                        // 拨号失败并按退避记一次 attempts，于是「上线即补达」退化成 30s 后的自然重试，
+                        // G5 的 ≤5s 与 Task 13 的 G3/G4 窗口都不成立。这是生产事实（对端 app 冷启动
+                        // 就是这个次序），不是测试假象。wake_host 幂等：首冲已送达时这里空转。
+                        // 单测面 = Task 9 的 wake 机制用例 + Task 13 的 G5 脚本门；
+                        // select 分支本身不做单测（要 fake resolver + 真 Outbox + 时钟，成本远超收益）。
+                        let ob = p.outbox.clone();
+                        let hh = h.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            ob.wake_host(&hh);
+                        });
+                    }
                 }
                 Ok(PeerEvent::Offline(h)) => {
                     seq += 1;
@@ -185,9 +236,16 @@ pub async fn cmd_serve(store: &SavedConfig, hb: HeartbeatConfig) -> Result<(), S
                 }
                 // RTT 事件不进 stdout 契约行（每 tick 都发，会刷屏）；快照行已带 rtt。
                 Ok(PeerEvent::Rtt(..)) => {}
-                // 慢消费者丢事件：状态仍由 5s 快照兜底，不重订阅不失明。
+                // 慢消费者丢事件：STATE 快照与 `osctl inbox` 读库兜底，不失明。
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => break,
+            },
+            n = recv_or_pending(&mut inbox_rx) => {
+                recv_seq += 1;
+                println!("{}", recv_line(recv_seq, &n));
+            },
+            e = recv_or_pending(&mut out_rx) => {
+                println!("{}", out_line(&e));
             },
             _ = ticker.tick() => {
                 for p in osnet.peers() {
@@ -197,10 +255,31 @@ pub async fn cmd_serve(store: &SavedConfig, hb: HeartbeatConfig) -> Result<(), S
             _ = &mut shutdown => break,
         }
     }
-    // 裁决 5：显式 stop（ControlEngine 任务持 Arc<Self>，不 stop 不析构）。
+    // 裁决 5 + 收尾次序：分享面（outbox→server）先停，再拆 osnet 数据面。
+    if let Some(p) = plane {
+        p.stop();
+    }
     stop_osnet(osnet)
         .await
         .map_err(|e| friendly_osnet(&e, &store.hostname))
+}
+
+/// 分享面接收器的 select 占位读法：`None`（未挂分享面）或通道已 Closed → 永不返回，
+/// 等价于该分支不存在。Lagged 继续读——丢的是 sending 进度行，终态行仍会被下一条送达。
+/// `T: Clone` 是 `broadcast::Receiver::recv` 的既有要求（InboxNew/StateEvent 皆 Clone）。
+async fn recv_or_pending<T: Clone>(
+    rx: &mut Option<tokio::sync::broadcast::Receiver<T>>,
+) -> T {
+    loop {
+        match rx.as_mut() {
+            None => std::future::pending::<()>().await,
+            Some(r) => match r.recv().await {
+                Ok(v) => return v,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => std::future::pending::<()>().await,
+            },
+        }
+    }
 }
 
 // ---- peers ----
