@@ -102,6 +102,8 @@ pub trait PeerSource: Send + Sync + 'static {
     fn watch(&self) -> watch::Receiver<(u64, Vec<(String, SocketAddr)>)>;
     /// RosterHint 到达 → 请求即时刷新（roster 侧 = poll_now，内存源 = no-op）。
     fn refresh(&self) {}
+    /// 随宿主停机回收常驻任务（`OverlayPeerSource` 用它 abort 名单转发任务）。默认：无任务可收。
+    fn stop(&self) {}
 }
 
 /// 一次拨号尝试的写侧句柄：Arc 身份比对，防旧 writer 误摘新链路。
@@ -449,6 +451,11 @@ impl ControlEngine {
                     }
                     self.touch(&hostname);
                     self.set_display(&hostname, display_name);
+                    // 「新设备拨我 → 我立刻知道它存在」（spec §8.1）：自报名不在名单 → 催一次 roster。
+                    // 请求放大由 RosterSync 的 min_interval 窗口兜，这里每帧调都安全。
+                    if self.source_lookup(&hostname).is_none() {
+                        self.source.refresh();
+                    }
                     peer = Some(hostname);
                 }
                 Msg::Known(KnownMsg::Ping { seq, .. }) => {
@@ -560,6 +567,10 @@ impl ControlEngine {
         drop(l);
         if let Some(ev) = ev {
             let _ = self.events.send(ev);
+            // 链路刚建立 → 把手上的名单变化立刻告诉对端（spec §8.1 的后半条腿）。
+            // 只在假→真这一次翻转发；同一链路的后续帧只刷新 last_alive，不重复广播。
+            // links 锁已 drop —— send_hint/send_on 自己会再取同一把锁，不能在里面调。
+            self.send_hint();
         }
     }
 
@@ -652,6 +663,12 @@ impl ControlEngine {
         }
         st.attempt = Some(attempt);
         st.last_error = None; // 重拨成功即清陈旧错误
+        // 出向尝试的「首次宽限」：只刷新鲜度（last_alive），不碰 online、不发事件——
+        // F-1（8dc3cd0）删掉 Hello 入队处的 touch() 后，全新拨出链路的 last_alive=None
+        // 会让 wait_stale 首拍即 Ready，读环在对端回帧（哪怕 1ms 后的 Ping）之前当场判死；
+        // 互拨的成对场景靠 accept 侧 touch 掩盖了它，单向应答场景（新设备只接不拨）则
+        // Hello 的应答帧永远无人读。宽限=首个 staleness 窗口；online 判定仍只凭入向帧。
+        st.last_alive = Some(Instant::now());
     }
 
     /// 摘除当前尝试（清 attempt → 该链路的 tick/ping 入口关闭）。

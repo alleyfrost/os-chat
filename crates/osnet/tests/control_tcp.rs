@@ -3,9 +3,12 @@
 
 use osnet::control::{ControlEngine, HeartbeatConfig, LocalInfo, PeerEvent, PeerSource};
 use osnet::transport::{TcpTransport, Transport};
+use osshare_proto::{decode, encode, KnownMsg, Msg, PROTO_VERSION};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 // 独立端口段，避开 21001/21011/11010（dataplane/toml 测试）与 17540（intro-svc）。
@@ -38,6 +41,95 @@ impl PeerSource for InMemoryPeerSource {
     fn watch(&self) -> watch::Receiver<(u64, Vec<(String, SocketAddr)>)> {
         self.tx.subscribe()
     }
+}
+
+/// 卫生包探针源：`refresh()` 次数是「引擎被叫醒去拉名单」的唯一可观测口。
+/// `rows` 为空 → 引擎不拨出；`watch` 的 sender 必须由结构体持有（drop 会让 `changed()` 立刻 Err，
+/// 出向跟踪任务当场退出）。
+struct ProbeSource {
+    rows: Vec<(String, SocketAddr, String)>,
+    tx: watch::Sender<(u64, Vec<(String, SocketAddr)>)>,
+    refreshes: AtomicUsize,
+}
+
+impl ProbeSource {
+    fn new(rows: Vec<(String, SocketAddr, String)>) -> Arc<Self> {
+        let peers: Vec<_> = rows.iter().map(|(h, a, _)| (h.clone(), *a)).collect();
+        let (tx, _rx) = watch::channel((1, peers));
+        Arc::new(Self {
+            rows,
+            tx,
+            refreshes: AtomicUsize::new(0),
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.refreshes.load(Ordering::Relaxed)
+    }
+}
+
+impl PeerSource for ProbeSource {
+    fn peers(&self) -> Vec<(String, SocketAddr)> {
+        self.rows.iter().map(|(h, a, _)| (h.clone(), *a)).collect()
+    }
+    fn display_name(&self, hostname: &str) -> Option<String> {
+        self.rows
+            .iter()
+            .find(|(h, _, _)| h == hostname)
+            .map(|(_, _, d)| d.clone())
+    }
+    fn watch(&self) -> watch::Receiver<(u64, Vec<(String, SocketAddr)>)> {
+        self.tx.subscribe()
+    }
+    fn refresh(&self) {
+        self.refreshes.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// 连到引擎的 accept 口（bind 发生在 start 里的异步任务，故有界重试）。
+async fn dial_accept_port(port: u16) -> TcpStream {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match TcpStream::connect(addr).await {
+            Ok(s) => return s,
+            Err(_) => {
+                assert!(Instant::now() < deadline, "engine never bound {port}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+}
+
+fn hello(host: &str) -> Msg {
+    Msg::Known(KnownMsg::Hello {
+        proto: PROTO_VERSION,
+        hostname: host.into(),
+        display_name: format!("Mock-{host}"),
+    })
+}
+
+/// 只跑 accept 侧的单机引擎（不出向拨号：rows 由调用方决定）。
+fn accept_only(src: Arc<dyn PeerSource>, port: u16) -> Arc<ControlEngine> {
+    let e = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src,
+        LocalInfo {
+            hostname: "dev-2".into(),
+            display_name: "Two".into(),
+        },
+        fast_hb(),
+        port,
+    );
+    e.start();
+    e
+}
+
+/// 当前 app_online 读数（True = 在名单/链路表里且在线）。
+fn online(e: &ControlEngine, host: &str) -> bool {
+    e.peers()
+        .into_iter()
+        .any(|p| p.hostname == host && p.app_online)
 }
 
 fn fast_hb() -> HeartbeatConfig {
@@ -212,4 +304,166 @@ fn from_env_overrides_tick_only() {
     assert_eq!(c.write_timeout, d.write_timeout);
     assert_eq!(c.dial_timeout, d.dial_timeout);
     assert_eq!(c.backoff, d.backoff);
+}
+
+/// 卫生包 item 1b：名单外的 hostname 自报 Hello → 必须催一次 roster。
+#[tokio::test]
+async fn hello_from_unknown_hostname_wakes_roster() {
+    const P: u16 = 21045;
+    let src = ProbeSource::new(vec![]); // 名单里没有 dev-7
+    let e = accept_only(src.clone(), P);
+    let mut sock = dial_accept_port(P).await;
+    encode(&mut sock, &hello("dev-7")).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while src.count() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "unknown Hello never refreshed the roster"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    e.stop();
+}
+
+/// 对照：已知名自报不该催名单（否则 item 1b 的断言只是「所有 Hello 都 refresh」的假阳性）。
+#[tokio::test]
+async fn hello_from_known_hostname_does_not_wake_roster() {
+    const P: u16 = 21046;
+    const NOWHERE: u16 = 21047; // 无人监听：supervisor 只会拨失败，绝不产生 refresh
+    let src = ProbeSource::new(vec![(
+        "dev-7".into(),
+        SocketAddr::from(([127, 0, 0, 1], NOWHERE)),
+        "Seven".into(),
+    )]);
+    let e = accept_only(src.clone(), P);
+    let mut sock = dial_accept_port(P).await;
+    encode(&mut sock, &hello("dev-7")).await.unwrap();
+    // 先证明 Hello 真被处理（链路翻在线），再看名单没被催
+    wait_state(&e, "dev-7", true).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(src.count(), 0, "known hostname must not wake the roster");
+    e.stop();
+}
+
+/// 卫生包 item 2：accept 侧入向 Pong 不参与存活判定——非 pinger 侧只能靠 staleness 判离线，
+/// 不许被 Pong 反向续命。Ping 风暴对照排除「帧根本没被读到」的空断言。
+#[tokio::test]
+async fn incoming_pong_does_not_keep_accept_link_alive() {
+    const P: u16 = 21048;
+    let src = ProbeSource::new(vec![]);
+    let e = accept_only(src, P); // fast_hb：stale_limit = 40ms * 3 = 120ms
+    let mut sock = dial_accept_port(P).await;
+    encode(&mut sock, &hello("dev-7")).await.unwrap();
+    wait_state(&e, "dev-7", true).await;
+    // 这条连接确实在被引擎读取：Ping 必得 Pong 回帧
+    encode(&mut sock, &Msg::Known(KnownMsg::Ping { seq: 7, ts_millis: 0 }))
+        .await
+        .unwrap();
+    let echoed = tokio::time::timeout(Duration::from_secs(2), decode(&mut sock))
+        .await
+        .expect("accept link stopped reading frames");
+    assert!(
+        matches!(echoed, Ok(Some(Msg::Known(KnownMsg::Pong { seq: 7 })))),
+        "expected pong echo, got {echoed:?}"
+    );
+    // Pong 风暴 1s（每 20ms 一帧）。正确语义：名单新鲜度只到 Hello/Ping 为止 →
+    // 离线必须在 ~120-200ms 到点。若实现把 Pong 也 touch，链路会被续命到整个风暴结束。
+    let t0 = Instant::now();
+    let mut offline_at: Option<Duration> = None;
+    for i in 0..50u64 {
+        let _ = encode(&mut sock, &Msg::Known(KnownMsg::Pong { seq: 9000 + i })).await;
+        if offline_at.is_none() && !online(&e, "dev-7") {
+            offline_at = Some(t0.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let at = offline_at.expect("accept-side Pong must not keep the link alive");
+    assert!(
+        at < Duration::from_millis(400),
+        "Pong looks like it refreshed the link: offline only after {at:?}"
+    );
+    e.stop();
+}
+
+/// item 2 的对照半边：同一连接同一节奏发 Ping → 必须一路保活（证明上一条不是 harness 失灵）。
+#[tokio::test]
+async fn incoming_ping_keeps_accept_link_alive() {
+    const P: u16 = 21049;
+    let src = ProbeSource::new(vec![]);
+    let e = accept_only(src, P);
+    let mut sock = dial_accept_port(P).await;
+    encode(&mut sock, &hello("dev-7")).await.unwrap();
+    wait_state(&e, "dev-7", true).await;
+    for i in 0..15u64 {
+        encode(
+            &mut sock,
+            &Msg::Known(KnownMsg::Ping {
+                seq: 500 + i,
+                ts_millis: 0,
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(online(&e, "dev-7"), "Ping must refresh accept-side liveness");
+    }
+    e.stop();
+}
+
+/// 卫生包 item 1c：链路假→真翻转即刻把名单变化广播出去（`send_hint`）。
+/// 我们扮演被拨的对端：读走 Hello → 回一个 Ping 触发翻转 → 必须在这条链路上收到 RosterHint。
+#[tokio::test]
+async fn online_flip_broadcasts_roster_hint_on_the_link() {
+    const DIAL_TARGET: u16 = 21050;
+    const ENGINE_PORT: u16 = 21051;
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], DIAL_TARGET)))
+        .await
+        .unwrap();
+    let src = ProbeSource::new(vec![(
+        "dev-2".into(),
+        listener.local_addr().unwrap(),
+        "Two".into(),
+    )]);
+    // dev-2 < dev-3 → 引擎（dev-3）非 pinger：不会有 tick Ping 干扰，翻转只可能由我们的 Ping 引起
+    let e = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src.clone(),
+        LocalInfo {
+            hostname: "dev-3".into(),
+            display_name: "Three".into(),
+        },
+        fast_hb(),
+        ENGINE_PORT,
+    );
+    e.start();
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("engine never dialed its roster peer")
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(3), decode(&mut sock))
+        .await
+        .expect("no hello from engine");
+    assert!(
+        matches!(first, Ok(Some(Msg::Known(KnownMsg::Hello { .. })))),
+        "expected hello, got {first:?}"
+    );
+    encode(&mut sock, &Msg::Known(KnownMsg::Ping { seq: 1, ts_millis: 0 }))
+        .await
+        .unwrap();
+    let mut saw_hint = false;
+    for _ in 0..8 {
+        let Ok(Ok(Some(m))) =
+            tokio::time::timeout(Duration::from_secs(2), decode(&mut sock)).await
+        else {
+            break;
+        };
+        if matches!(m, Msg::Known(KnownMsg::RosterHint)) {
+            saw_hint = true;
+            break;
+        }
+    }
+    assert!(saw_hint, "Online flip must broadcast RosterHint (spec §8.1)");
+    // 名单里 dev-2 是已知名 → 本用例的 refresh 计数只可能来自「收到 hint」
+    assert_eq!(src.count(), 0, "hint test must not trip the unknown-name refresh path");
+    e.stop();
 }
