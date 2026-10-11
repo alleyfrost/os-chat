@@ -102,6 +102,12 @@ G4_MB=64
 DELIVERY_SEC_PER_MB=4
 G3_WINDOW=$(( G3_MB * DELIVERY_SEC_PER_MB ))   # 2048s
 G4_WINDOW=$(( G4_MB * DELIVERY_SEC_PER_MB ))   # 256s
+# I-2：长窗（G3 的 2048s）光靠窗本身判不出「卡死」——真卡死的传输要烧满整个窗才红。
+#   加一条**有界沉默**判据：`OUT` 进度行每 256KiB 一条（Task 6 PROGRESS_EVERY_CHUNKS=4 ×
+#   MAX_CHUNK=64KiB），本机实测最慢 ≈2.1MB/s ⇒ 一条 ≈0.12s；重启路径含 wait_for 30 SHARE ready
+#   且退避兜底 30s（实测 kill→重启后首条进度 1.28s）。90s 覆盖 30s+30s 还有 30× 余量，
+#   90s 内一行新进度都没有只能是卡死，不是窗不够。判据是「有没有在动」，与速率无关。
+PROGRESS_SILENT_SEC=90
 DISK_MIN_KB=3670016         # 3.5GiB：896MiB 源文件 + 同量 blob + tmp 余量
 SERVE_ENV=(OSNET_HB_TICK_MS=200 OSSHARE_WRITE_TIMEOUT_MS=2000 OSSHARE_IDLE_TIMEOUT_MS=2000)
 
@@ -118,7 +124,8 @@ trap cleanup EXIT
 
 fail() {
   echo "INTEGRATION FAIL: $*" >&2
-  for f in hub.log intro.log create.log join_b.log join_c.log \
+  # create.log / refresh.log 故意不 dump——里面是未兑换的匹配码，归档的是原始 stdout。
+  for f in hub.log intro.log join_b.log join_c.log \
            serve_a.log serve_b.log serve_b2.log serve_b3.log serve_c.log \
            g1a.log g1a.err g1b.log g1b.err g1a_inbox.log g1a_path.log \
            g2.log g2rev.log g3.log g4.log g6.log g5_inbox.log; do
@@ -146,6 +153,40 @@ wait_for() { # wait_for <max秒> <文件名> <ERE> <描述>：轮询等契约行
 wait_out() { # wait_out <serve日志> <id> <target> <state> <max秒> <描述>
   local log=$1 id=$2 tg=$3 st=$4 max=$5 desc=$6
   wait_for "$max" "$log" "^OUT $id $tg $st " "$desc"
+}
+
+# I-2：长窗版的 wait_out——多一条「进度沉默即卡死」的有界判据。
+#   判据是「这条 id target 的 OUT 行数还在不在动」，与速率无关：
+#     · 进度行每 256KiB 一条（PROGRESS_EVERY_CHUNKS=4 × MAX_CHUNK=64KiB，Task 6），
+#       本机实测最慢 ≈2.1MB/s ⇒ 一条 ≈0.12s；
+#     · 从 kill -9 到重启后首条进度行实测 1.28s，而重启路径含 wait_for 30 SHARE ready，
+#       拨号失败后的退避兜底是 30s（backoff() 首轮 = 30×2^0）；
+#   ⇒ 90s 完全没有新的 id/target 行只可能是传输卡死，不是窗不够。
+#   不许改成时间戳判据或吞吐阈值——那会把「在不在动」换成「快不快」，等于换判据。
+wait_out_live() { # wait_out_live <serve日志> <id> <target> <state> <max秒> <沉默秒> <描述>
+  local log=$1 id=$2 tg=$3 st=$4 max=$5 SILENT=$6 desc=$7
+  local pat="^OUT $id $tg $st " end=$((SECONDS + max))
+  local KB=0 prev=-1 last_change=$SECONDS
+  while [ "$SECONDS" -lt "$end" ]; do
+    # state 行出现即成功，与 wait_out 同一条 ERE、同一个语义。
+    grep -qE -- "$pat" "$D/$log" 2>/dev/null && return 0
+    KB=$(grep -cE -- "^OUT $id $tg " "$D/$log" 2>/dev/null || true)
+    KB=${KB:-0}
+    if [ "$KB" != "$prev" ]; then prev=$KB; last_change=$SECONDS; fi   # 计数变化即重置沉默计时
+    [ "$((SECONDS - last_change))" -lt "$SILENT" ] \
+      || fail "$desc —— 进度沉默 ${SILENT}s（最后读数 ${KB} 行）：传输卡死，不是窗不够"
+    sleep 0.2
+  done
+  fail "$desc —— ${max}s 内未找到 [$pat]"
+}
+
+# I-1：G5 判别窗干净性（两处检查点共用一条文案，避免漂移）。
+#   原点是 T_Q（dev-3 首次拨号失败落 queued 行的时刻＝next_retry_at 的起算点，退避 30s）。
+#   取 25 的理由：退避是 30s，留 5s 抖动余量 ⇒ 距 T_Q 25s 之内送达**只可能**是事件驱动
+#   （PeerEvent::Online → wake_host → outbox_list 绕过 next_retry_at，见 outbox.rs:299-310）。
+#   ≥25s 时窗与退避到期重叠，delivered 无法区分两者——门拒绝判定（不是判红），复跑即可。
+g5_window_clean() { # g5_window_clean <距 T_Q 的秒读数>
+  [ "$1" -lt 25 ] || fail "G5 判别窗不干净：距首次拨号失败已 $1s（≥25s，退避 30s 已逼近/到期），此时 delivered 无法区分事件驱动与退避——门拒绝判定，请复跑"
 }
 
 # 订正⑧：RECV 行是**接收端 serve** 的 stdout，而发送端的 delivered 由 Ack 触发，
@@ -185,7 +226,10 @@ do_send() { # do_send <日志名> <数据目录> <target> <等待秒> <来源参
 
 tmp_kb() { # tmp_kb <数据目录> <id> → tmp .part 的 KiB（不存在=0）
   local f="$1/tmp/$2.part" n=0
-  [ -f "$f" ] && n=$(wc -c <"$f" | tr -d ' ')
+  # I-3：[ -f ] 与 wc 之间有竞态——接收端刚 rename 走时 wc -c 读不到文件会非零退出，
+  #   set -euo pipefail 下这条赋值行会当场无声终止脚本（brief 注意 3 / 报告发现 A 同一形态）。
+  #   补 || true 让读数留空（下面按 0 算），判据仍由调用方的有界轮询来判。
+  [ -f "$f" ] && n=$(wc -c <"$f" | tr -d ' ' || true)
   echo "$((n / 1024))"
 }
 
@@ -261,9 +305,9 @@ env OSCHAT_DATA_DIR="$D/b" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
 grep -qE '^joined as dev-2 10\.77\.' "$D/join_b.log" || fail "join B 契约行不符：$(cat "$D/join_b.log")"
 # 匹配码是加入凭据：fail 文案只指文件名，不把新码 echo 进 stdout/stderr（Task 14 归档的是原始 stdout）。
 env OSCHAT_DATA_DIR="$D/a" "$BIN/osctl" code refresh >"$D/refresh.log" \
-  || fail "code refresh 非零退出（第二张码无从签出，C 就进不了名单，见 refresh.log）"
+  || fail "code refresh 非零退出（第二张码无从签出，C 进不了名单）——refresh 只有 owner dev-1 的 token 能调，且 intro-svc 必须可达；新码按卫生口径不落日志"
 CODE=$(awk '/code:/{print $2}' "$D/refresh.log")
-[ -n "$CODE" ] || fail "refresh 未给出新码（见 refresh.log）"
+[ -n "$CODE" ] || fail "refresh 未给出新码——refresh 只有 owner dev-1 的 token 能调，且 intro-svc 必须可达；新码按卫生口径不落日志"
 env OSCHAT_DATA_DIR="$D/c" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
   "$BIN/osctl" join "$CODE" --name Box >"$D/join_c.log" \
   || fail "join C 非零退出：$(cat "$D/join_c.log")"
@@ -273,7 +317,9 @@ env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/a" "$BIN/osctl" serve --share >"$D/ser
 env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" serve --share >"$D/serve_b.log" 2>&1 & B=$!
 wait_for 30 serve_a.log 'SHARE ready port=7443' "A 的分享面未就绪（Task 10 的 wait_ready 没起作用？）"
 wait_for 30 serve_b.log 'SHARE ready port=7443' "B 的分享面未就绪"
-for f in serve_a.log serve_b.log serve_c.log; do
+# M-4：这里原来还查 serve_c.log——那段循环跑在 C 还没起的时候，文件恒不存在＝死码。
+#   删掉空转的那一项，C 侧同形断言搬到 G5 里 SHARE ready 之后（判据与文案未动）。
+for f in serve_a.log serve_b.log; do
   if grep -q 'STORE recovered' "$D/$f" 2>/dev/null; then
     fail "$f 出现 STORE recovered——全新临时目录不该有恢复，先查 Task 3 的 Store::open"
   fi
@@ -317,7 +363,7 @@ G2_BYTES=$(( G2_MB * 1048576 ))
 do_send g2.log "$D/a" dev-2 0 "$D/src_g2.bin"          # 订正⑤：send 的文件路径是位置参数
 ID_G2=$ID
 t2=$SECONDS
-wait_out serve_a.log "$ID_G2" dev-2 delivered 600 "G2 A→B ${G2_MB}MB 未在 600s 内送达"
+wait_out_live serve_a.log "$ID_G2" dev-2 delivered 600 "$PROGRESS_SILENT_SEC" "G2 A→B ${G2_MB}MB 未在 600s 内送达"
 echo "G2 INFO: ${G2_MB}MB 送达耗时 $(( SECONDS - t2 ))s（窗 600s）——与 G3/G4 的 INFO 同批给 Task 14 做速率对照"
 wait_recv serve_b.log "^RECV [0-9]+ $ID_G2 file dev-1 $G2_BYTES src_g2\.bin$" "G2 B 侧 RECV 行不符"
 blob_of "$D/b" "$ID_G2" G2
@@ -339,7 +385,9 @@ pass G2 "双向文件互发 ${G2_MB}MB/${G2REV_MB}MB，两侧 sha256 一致，bl
 
 # ---- G7 RSS（spec 采样点：双向在线 + 一次 256MB 传输之后；度量 release 二进制）----
 for p in "$A" "$B"; do
-  RSS=$(ps -o rss= -p "$p" | tr -d ' ')
+  # I-3：ps 对已消失的 PID 非零退出——pipefail 下这条赋值行会当场无声杀掉脚本，
+  #   紧跟的 [ -n "$RSS" ] || fail 就永远是死码。补 || true，把「进程不在了」交给断言判。
+  RSS=$(ps -o rss= -p "$p" | tr -d ' ' || true)
   [ -n "$RSS" ] || fail "G7 进程 $p 不存在，无法测 RSS"
   echo "G7 INFO: pid=$p rss=${RSS}KB（门槛 ≤${RSS_LIMIT_KB}KB）"
   [ "$RSS" -le "$RSS_LIMIT_KB" ] || fail "G7 RSS 超门禁：pid=$p rss=${RSS}KB > ${RSS_LIMIT_KB}KB（真泄漏信号，不重试）"
@@ -363,7 +411,7 @@ kill -9 "$B"; reap "$B"
 env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" serve --share >"$D/serve_b2.log" 2>&1 & B2=$!
 wait_for 30 serve_b2.log 'SHARE ready port=7443' "G3 B 重启后分享面未就绪"
 t3=$SECONDS
-wait_out serve_a.log "$ID_G3" dev-2 delivered "$G3_WINDOW" \
+wait_out_live serve_a.log "$ID_G3" dev-2 delivered "$G3_WINDOW" "$PROGRESS_SILENT_SEC" \
   "G3 续传未在 ${G3_WINDOW}s 内送达（$(( G3_MB - PREFIX_KB / 1024 ))MB 待续，窗按 ⑩ 的每 MB 口径算）"
 G3_SECS=$(( SECONDS - t3 ))
 echo "G3 INFO: 送达耗时 ${G3_SECS}s（窗 ${G3_WINDOW}s；前缀 ${PREFIX_KB}KB 后续传 ≈$(( G3_MB - PREFIX_KB / 1024 ))MB）"
@@ -405,7 +453,7 @@ LEN=$(wc -c <"$TMP_G4" | tr -d ' ')
 env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" serve --share >"$D/serve_b3.log" 2>&1 & B3=$!
 wait_for 30 serve_b3.log 'SHARE ready port=7443' "G4 B 重启后分享面未就绪"
 t4=$SECONDS
-wait_out serve_a.log "$ID_G4" dev-2 delivered "$G4_WINDOW" \
+wait_out_live serve_a.log "$ID_G4" dev-2 delivered "$G4_WINDOW" "$PROGRESS_SILENT_SEC" \
   "G4 失配整传未在 ${G4_WINDOW}s 内送达（整传 ${G4_MB}MB，窗按 ⑩ 的每 MB 口径算）"
 G4_SECS=$(( SECONDS - t4 ))
 echo "G4 INFO: 失配整传送达耗时 ${G4_SECS}s（窗 ${G4_WINDOW}s；${G4_MB}MB 整传）"
@@ -434,6 +482,15 @@ echo ",$TARGETS," | grep -q ",dev-3," || fail "G6 all 未展开出 dev-3 行（t
 echo ",$TARGETS," | grep -q ",dev-1," && fail "G6 all 把本机也当目标（Target::All 必须排除自己）：$TARGETS"
 wait_out serve_a.log "$ID_G6" dev-2 delivered 60 "G6 dev-2 未送达"
 wait_out serve_a.log "$ID_G6" dev-3 queued 60 "G6 dev-3 未落到 queued（离线排队）"
+# I-1：T_Q = 这条 queued 行的落行时刻，它就是 next_retry_at 的起算点（+30s）。
+#   enqueue 只 wake() 不 publish（outbox.rs:202-261），所以 A 侧这条 dev-3 queued 行必然是
+#   **第一次拨号失败**之后 finish(Retry) 打的（outbox.rs:428-444：attempts→1、
+#   next_retry_at = now + backoff(1) = now + min(30×2^0, 600) = now+30s，backoff() 见 :77-81；
+#   实跑读数正是 `OUT … dev-3 queued 1 no-overlay-route -`——attempts=1 自证这是第 1 次失败）。
+#   此后送达有两条路：①事件驱动（Online → wake_host → outbox_list 绕过 next_retry_at，
+#   outbox.rs:299-310）②退避到期由 outbox_due 自派发（store.rs:365-373 的 next_retry_at<=now）。
+#   G5 要门的是①，所以判别窗必须以 T_Q 为原点做干净性检查（见 g5_window_clean）。
+T_Q=$SECONDS
 if grep -qE "^OUT $ID_G6 dev-3 delivered " "$D/serve_a.log"; then
   fail "G6 dev-3 在离线状态下被判送达——逐设备状态失真，部分送达无从谈起"
 fi
@@ -443,11 +500,23 @@ pass G6 "all 展开为 dev-2/dev-3（排除自己）：dev-2 delivered、dev-3 q
 # ---- G5 上线补达 ≤5s（事件驱动，不靠退避计时）----
 env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/c" "$BIN/osctl" serve --share >"$D/serve_c.log" 2>&1 & C=$!
 wait_for 30 serve_c.log 'SHARE ready port=7443' "G5 C 分享面未就绪"
+# M-4：C 侧的 STORE recovered 负断言。前置那段循环原本查 serve_c.log，而那时 C 还没起、
+#   文件恒不存在＝死码；判据一字不变地搬到 C 真起来之后（同一句文案、同一个方向）。
+grep -q 'STORE recovered' "$D/serve_c.log" && fail "serve_c.log 出现 STORE recovered——全新临时目录不该有恢复，先查 Task 3 的 Store::open"
 wait_for 60 serve_a.log '^EVENT [0-9]+ dev-3 online$' "G5 60s 内 A 未见 dev-3 online"
+# I-1 检查点 1（online 到手时）：窗必须还在退避（30s）之前，否则「上线补达」与「退避到期自派发」
+#   不可区分，这条门就不成立——拒绝判定而不是判红，复跑即可（见 g5_window_clean）。
+FROM_Q=$(( SECONDS - T_Q ))
+g5_window_clean "$FROM_Q"
 t5=$SECONDS   # 读数含 0.2s 轮询粒度且只会低估不会虚高，所以 ≤5s 是保守口径
 end5=$((SECONDS + 5)); ok5=0
 while [ "$SECONDS" -lt "$end5" ]; do
-  if grep -qE "^OUT $ID_G6 dev-3 delivered " "$D/serve_a.log"; then ok5=1; break; fi
+  if grep -qE "^OUT $ID_G6 dev-3 delivered " "$D/serve_a.log"; then
+    # I-1 检查点 2（delivered 到手时）：online 与 delivered 之间也可能跨过退避到期点，同一条判据顺带再判一次。
+    FROM_Q=$(( SECONDS - T_Q ))
+    g5_window_clean "$FROM_Q"
+    ok5=1; break
+  fi
   sleep 0.2
 done
 [ "$ok5" -eq 1 ] || fail "G5 上线后 5s 内 dev-3 未补达（OUT 行无 delivered）——退避计时在替代事件驱动"
@@ -457,7 +526,7 @@ OSCHAT_DATA_DIR="$D/c" "$BIN/osctl" inbox --peer dev-1 >"$D/g5_inbox.log" 2>&1 \
   || fail "G5 C 侧 inbox 非零退出：$(cat "$D/g5_inbox.log")"
 grep -qE "^INBOX $ID_G6 text dev-1 $G6_LEN [0-9]+ false -\$" "$D/g5_inbox.log" || fail "G5 C 收件箱没有该条"
 # 订正④：指针指向代码而不是 plan 小节（brief 原文的「见 Task 10 注意 4」指向一个不存在的段落）。
-pass G5 "dev-3 上线 → 补达实测 ${G5_SECS}s（门槛 ≤5s；上线冲刷见 crates/osctl/src/run.rs 的 PeerEvent::Online 分支：首冲 + 2s 二次冲刷）"
+pass G5 "dev-3 上线 → 补达实测 ${G5_SECS}s（门槛 ≤5s；判别窗 ${FROM_Q}s<25s（退避 30s）；上线冲刷见 crates/osctl/src/run.rs 的 PeerEvent::Online 分支：首冲 + 2s 二次冲刷）"
 
 # ---- 收尾清扫核验 ----
 for p in "$C" "$B3" "$B2" "$B" "$A" "$SVC" "$HUB"; do reap "$p"; done
