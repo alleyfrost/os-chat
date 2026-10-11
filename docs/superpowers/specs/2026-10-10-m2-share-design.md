@@ -277,7 +277,7 @@ Rust 侧为唯一事实源；Vue 不轮询。
 `ShareError`（osshare，`thiserror`，payload 一律 kebab-case token，绝不存原始上游串）。
 下面的 `ShareToken` **enum 本体在 osshare-proto**（§4.2 依赖方向纪律），osshare 侧只加
 `ShareError` 包装与 `as_str()`（`ProtoMismatch` → `"proto-mismatch"`，线上进 `Ack.error`、
-落库进 `outbox.error_token`、出 IPC 给 UI 查表）：
+落库进 `outbox.error_token`、出 IPC 时与 `errorCopy` 一并下发 ⇒ UI 不查表，见下条 bullet）：
 
 ```rust
 #[serde(rename_all = "kebab-case")]   // 线上/落库/IPC 一律 proto-mismatch 这种形态

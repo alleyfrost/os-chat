@@ -20,6 +20,8 @@
 
 后端门（G1–G9）不动，app 侧不重复测（Task 9 裁决 9-A）。
 占用一行**口径与 Plan A G7 不同是刻意的**（G7 是门、这里是观测），理由见 §4，别让下一个人以为漏了一道门。
+`app-m2-local-rerun.txt` 与 `app-m1-regress.txt` 里的 `rss=` 行是 **osctl 侧的 G7/M1 门读数**，不是本行的三数——
+本行只收 app 主进程 / `com.apple.WebKit.WebContent` / 合计。
 
 §15 真机 run 完成后，RSS 三数与 U 计数三态按 Task 9 §0/§2 的现场与裁决 10-B 的固定采样时机补进本表；
 采样时机换过的读数与 G7 无从对照，不要采。
@@ -39,9 +41,15 @@ release build 耗时                → 热缓存（增量，本次实跑归档�
                                     不含热缓存：**非本档归档运行**——引用控制方派发前预检实测 1m24s（exit 0，同命令）。
 ```
 
-原样贴，不转述、不删减（同 Plan A Task 14 的采集纪律）。归档文件：
-`app-gzip.txt`、`app-release-build.txt`（含 time 行与 ls -l）、`app-embedded-assets.txt`、
-`app-m2-local-rerun.txt`、`app-m1-regress.txt`（均在 `docs/superpowers/capture/m2-2026-10-12/`）。
+原样贴，不转述、不删减（同 Plan A Task 14 的采集纪律）。归档文件（均在
+`docs/superpowers/capture/m2-2026-10-12/`）：构建与体积 `app-gzip.txt`、`app-release-build.txt`（含 time 行与 ls -l）、
+`app-embedded-assets.txt`；单元与检查 `app-npm-test.txt`、`app-cargo-lib.txt`、`app-cargo-workspace.txt`、
+`app-cargo-check.txt`；集成 `app-m2-local-rerun.txt`、`app-m1-regress.txt`。
+
+上面四条单元/检查读数是**收尾后补跑补齐的**：计划的 Step 3 只给两条集成脚本写了 `tee` 目标，
+前四条只有 §2 的转述行没有原始归档——里程碑记录里的数字必须能指回一份原始输出，
+所以复跑一次并把全量日志落进 `$CAP`（读数与补跑前逐项一致：41/41/0、24、31 套件 176/0、warning 0）。
+计划正文已同步补上这四条的 `tee` 目标。
 
 `strings -a target/release/app | grep -o 'assets/index-[A-Za-z0-9-]*\.js' | sort -u` →
 `assets/index-CESCUNAt.js`，与 `crates/app/ui/dist/assets/index-CESCUNAt.js` 同名：
@@ -95,8 +103,15 @@ release build 耗时                → 热缓存（增量，本次实跑归档�
 
 回写只做这三处替换（第三处一句覆盖表内两行口径），已在
 `docs/superpowers/specs/2026-10-10-m2-share-design.md` 落字并逐字替换；
-spec 的阈值、门定义与 M2/M4 范围划分未动。§9 段首「落库进 `outbox.error_token`、出 IPC 给 UI 查表」
-是 `ShareToken` enum 用途的叙述行，不在三处替换范围内，按纪律未动——新口径以回写后的 §9 bullet 为准。
+spec 的阈值、门定义与 M2/M4 范围划分未动。
+
+**§9 那句的「同一处口径」有两段文字**（评审轮补记）：brief 引用的原句「出 IPC 给 UI 查表」并不只在
+`user_copy` bullet 里，它同时是 §9 段首列举 `ShareToken` 三个去向的那行叙述
+（「线上进 `Ack.error`、落库进 `outbox.error_token`、**出 IPC 给 UI 查表**」）。
+实现方按逐字纪律只替换了 bullet（正确——它不该自己扩大回写范围），控制方复算后把段首那半截补齐为
+「出 IPC 时与 `errorCopy` 一并下发 ⇒ UI 不查表」，仍是**同一处回写**、不是第四处：
+不补这半截，§9 会出现「bullet 说下发、段首说查表」的自我矛盾，而那正是裁决 3 要消灭的第二处口径。
+计划的 Step 6 引文把两段混成一处，属计划缺陷，已按此登记。
 
 ## 7. 交付确认
 

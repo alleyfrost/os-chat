@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running unittests src/lib.rs (target/debug/deps/app-4b2555fbc67ff720)
+
+running 24 tests
+test commands::tests::page_limit_clamps_to_the_contracted_window ... ok
+test commands::tests::onboarding_guard_only_rejects_when_live ... ok
+test dto::tests::circle_dto_without_config_is_empty_not_null ... ok
+test dto::tests::circle_dto_drops_every_credential ... ok
+test dto::tests::entry_expands_text_meta ... ok
+test dto::tests::entry_expands_file_meta_without_the_blob_path ... ok
+test dto::tests::entry_keeps_unknown_kind_as_raw_text ... ok
+test dto::tests::out_row_dto_carries_the_text_body ... ok
+test dto::tests::out_event_carries_token_and_copy_together ... ok
+test dto::tests::out_row_dto_drops_unknown_token_from_both_fields ... ok
+test commands::tests::blob_source_requires_an_existing_file ... ok
+test dto::tests::out_row_dto_survives_unparsable_meta ... ok
+test dto::tests::out_row_dto_maps_state_and_token_without_the_source_path ... ok
+test dto::tests::peers_dto_attaches_unread_by_hostname ... ok
+test dto::tests::peers_dto_is_fully_deterministic ... ok
+test dto::tests::peers_dto_maps_state_sorts_online_first_and_never_carries_last_error ... ok
+test state::tests::app_state_is_a_shared_arc_handle ... ok
+test supervisor::tests::retry_needed_table ... ok
+test supervisor::tests::booting_flag_is_single_flight ... ok
+test state::tests::poisoned_lock_yields_the_inner_value ... ok
+test supervisor::tests::shutdown_closes_the_bootstrap_gate_permanently ... ok
+test supervisor::tests::take_for_shutdown_removes_both_handles ... ok
+test commands::tests::save_target_must_stay_out_of_the_data_dir ... ok
+test supervisor::tests::load_config_separates_missing_from_broken ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
