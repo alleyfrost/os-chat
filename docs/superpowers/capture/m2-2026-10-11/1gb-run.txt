@@ -1,0 +1,161 @@
+=== 1GB 手动档 · 2026-10-11 19:08:05 CST ===
+=== 载体: docs/superpowers/m2-share-acceptance.md §4 命令块；不注入快参数（生产默认 写10s/idle30s） ===
+$ lsof -nP -iTCP:11010 -sTCP:LISTEN || lsof -nP -iTCP:17540 -sTCP:LISTEN
+PORTS_EXIT=1
+$ df -kP . | awk 'NR==2{print $4}'   # 需 ≥5GiB
+727205732
+$ dd if=/dev/urandom of=/tmp/m2-1gb/1gb.bin bs=1048576 count=1024
+1024+0 records in
+1024+0 records out
+1073741824 bytes transferred in 2.052598 secs (523113549 bytes/sec)
+DD_EXIT=0 DD_SEC=2
+$ /Users/alleyfrost/projects/apps/os-chat/probe/target/release/hub --role hub &
+HUB_PID=11270
+$ INTRO_BOOTSTRAP_PEERS=tcp://127.0.0.1:11010 INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/intro-svc --bind 127.0.0.1:17540 --db /tmp/m2-1gb/intro.sqlite &
+SVC_PID=11271
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl create --name MBA-1GB
+circle created
+code: 194039 (expires 2026-10-12T11:08:10Z)
+CREATE_EXIT=0
+CODE_PARSED=194039
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 194039 --name Studio-1GB
+joined as dev-2 10.77.0.3
+JOIN_EXIT=0
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   A=…
+A_PID=11280
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   B=…
+B_PID=11281
+PRECOND_WAITED=2s
+--- serve_a.log 至此 ---
+SHARE ready port=7443
+STATE dev-2 Studio-1GB offline rtt=-
+EVENT 1 dev-2 online
+--- serve_b.log 至此 ---
+SHARE ready port=7443
+STATE dev-1 MBA-1GB online rtt=-
+EVENT 1 dev-1 online
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl send dev-2 --path /tmp/m2-1gb/1gb.bin --wait 1200
+SEND_EXIT=2 SEND_SEC=0s
+--- send.log 原文 ---
+error: unexpected argument '--path' found
+
+  tip: to pass '--path' as a value, use '-- --path'
+
+Usage: osctl send <TARGET> [PATH]
+
+For more information, try '--help'.
+QUEUED_ID=
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl inbox --peer dev-1
+INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME
+INBOX_EXIT=0
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl inbox --path 
+收件箱里没有条目 
+INBOX_PATH_EXIT=0
+BLOB=
+$ shasum -a 256 /tmp/m2-1gb/1gb.bin; shasum -a 256 
+8afbc034790b763a3f1a6610648e63fc8ee056cdaf36e2dd6584862f68d23c9d  /tmp/m2-1gb/1gb.bin
+shasum: : No such file or directory
+$ ps -o rss= -p 11280; ps -o rss= -p 11281    # 门槛 ≤46080KB
+RSS_A_KB=29232
+RSS_B_KB=29440
+--- A 侧 serve_a.log 尾部（RESULT/EVENT 时间窗） ---
+STATE dev-2 Studio-1GB offline rtt=-
+EVENT 1 dev-2 online
+$ pgrep -lf "/Users/alleyfrost/projects/apps/os-chat/target/release/osctl|/Users/alleyfrost/projects/apps/os-chat/target/release/intro-svc|/Users/alleyfrost/projects/apps/os-chat/probe/target/release/hub" || echo 无残留
+无残留
+PGREP_EXIT=0
+=== END 2026-10-11 19:08:14 CST ===
+RUNNER_EXIT=0
+=== 1GB 手动档（修正段） · 2026-10-11 19:10:11 CST ===
+=== 订正：osctl send 的文件路径是位置参数（integration_local.sh 头部订正⑤；brief §4 的 --path 写法实测 Usage error exit 2，见上一段原始输出）。本段仅把 send 命令改为位置参数形态，其余与 brief §4 逐字一致；仍不注入任何快参数 ===
+=== 载体: docs/superpowers/m2-share-acceptance.md §4 命令块；不注入快参数（生产默认 写10s/idle30s） ===
+$ lsof -nP -iTCP:11010 -sTCP:LISTEN || lsof -nP -iTCP:17540 -sTCP:LISTEN
+PORTS_EXIT=1
+$ df -kP . | awk 'NR==2{print $4}'   # 需 ≥5GiB
+727200256
+$ dd if=/dev/urandom of=/tmp/m2-1gb/1gb.bin bs=1048576 count=1024
+1024+0 records in
+1024+0 records out
+1073741824 bytes transferred in 2.049040 secs (524021895 bytes/sec)
+DD_EXIT=0 DD_SEC=2
+$ /Users/alleyfrost/projects/apps/os-chat/probe/target/release/hub --role hub &
+HUB_PID=11543
+$ INTRO_BOOTSTRAP_PEERS=tcp://127.0.0.1:11010 INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/intro-svc --bind 127.0.0.1:17540 --db /tmp/m2-1gb/intro.sqlite &
+SVC_PID=11544
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl create --name MBA-1GB
+circle created
+code: 558774 (expires 2026-10-12T11:10:15Z)
+CREATE_EXIT=0
+CODE_PARSED=558774
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 558774 --name Studio-1GB
+joined as dev-2 10.77.0.3
+JOIN_EXIT=0
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   A=…
+A_PID=11552
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   B=…
+B_PID=11553
+PRECOND_WAITED=2s
+--- serve_a.log 至此 ---
+SHARE ready port=7443
+EVENT 1 dev-2 online
+STATE dev-2 Studio-1GB online rtt=-
+--- serve_b.log 至此 ---
+SHARE ready port=7443
+EVENT 1 dev-1 online
+STATE dev-1 MBA-1GB online rtt=-
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl send dev-2 /tmp/m2-1gb/1gb.bin --wait 1200
+SEND_EXIT=0 SEND_SEC=87s
+--- send.log 原文 ---
+QUEUED 01a12aa8-0dd7-76b8-9602-f553bf2d7322 file dev-2
+RESULT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 delivered 0 - 1073741824
+QUEUED_ID=01a12aa8-0dd7-76b8-9602-f553bf2d7322
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl inbox --peer dev-1
+INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME
+INBOX 01a12aa8-0dd7-76b8-9602-f553bf2d7322 file dev-1 1073741824 1791717104172 false 1gb.bin
+INBOX_EXIT=0
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl inbox --path 01a12aa8-0dd7-76b8-9602-f553bf2d7322
+BLOB 01a12aa8-0dd7-76b8-9602-f553bf2d7322 /tmp/m2-1gb/b/blobs/01a12aa8-0dd7-76b8-9602-f553bf2d7322/1gb.bin
+INBOX_PATH_EXIT=0
+BLOB=/tmp/m2-1gb/b/blobs/01a12aa8-0dd7-76b8-9602-f553bf2d7322/1gb.bin
+$ shasum -a 256 /tmp/m2-1gb/1gb.bin; shasum -a 256 /tmp/m2-1gb/b/blobs/01a12aa8-0dd7-76b8-9602-f553bf2d7322/1gb.bin
+4f76a557430fb06569b6ce4939ba8d83f66afd68acc9111c5c917fc53fba2529  /tmp/m2-1gb/1gb.bin
+4f76a557430fb06569b6ce4939ba8d83f66afd68acc9111c5c917fc53fba2529  /tmp/m2-1gb/b/blobs/01a12aa8-0dd7-76b8-9602-f553bf2d7322/1gb.bin
+$ ps -o rss= -p 11552; ps -o rss= -p 11553    # 门槛 ≤46080KB
+RSS_A_KB=34416
+RSS_B_KB=34704
+--- A 侧 serve_a.log 尾部（RESULT/EVENT 时间窗） ---
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1066926080
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1067188224
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1067450368
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1067712512
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1067974656
+STATE dev-2 Studio-1GB online rtt=13ms
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1068236800
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1068498944
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1068761088
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1069023232
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1069285376
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1069547520
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1069809664
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1070071808
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1070333952
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1070596096
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1070858240
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1071120384
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1071382528
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1071644672
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1071906816
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1072168960
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1072431104
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1072693248
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1072955392
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1073217536
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1073479680
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 sending 0 - 1073741824
+OUT 01a12aa8-0dd7-76b8-9602-f553bf2d7322 dev-2 delivered 0 - 1073741824
+STATE dev-2 Studio-1GB online rtt=36ms
+$ pgrep -lf "/Users/alleyfrost/projects/apps/os-chat/target/release/osctl|/Users/alleyfrost/projects/apps/os-chat/target/release/intro-svc|/Users/alleyfrost/projects/apps/os-chat/probe/target/release/hub" || echo 无残留
+无残留
+PGREP_EXIT=0
+=== END 2026-10-11 19:11:48 CST ===
+RUNNER_EXIT=0

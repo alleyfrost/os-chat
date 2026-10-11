@@ -1,0 +1,35 @@
+=== VPS G2 公网 256MiB · 2026-10-11 19:12:11 CST ===
+（订正：send 文件路径是位置参数，同 1GB 档；窗口一律 --wait 1200 含首拨余量）
+$ dd if=/dev/urandom of=/tmp/m2vps/src.bin bs=1048576 count=256
+DD_EXIT=0
+$ env OSCHAT_DATA_DIR=/tmp/m2vps/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl send dev-2 /tmp/m2vps/src.bin --wait 1200
+G2_SEND_EXIT=0 G2_SEC=163s
+--- send2.log 原文 ---
+QUEUED 01a12aa9-ca11-73f1-8811-d2129462813e file dev-2
+RESULT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 delivered 0 - 268435456
+QUEUED_ID=01a12aa9-ca11-73f1-8811-d2129462813e
+$ env OSCHAT_DATA_DIR=/tmp/m2vps/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl inbox --peer dev-1
+INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME
+INBOX 01a12aa9-ca11-73f1-8811-d2129462813e file dev-1 268435456 1791717295505 false src.bin
+INBOX 01a12aa9-be10-72c9-99ec-0e3feb3ffebd text dev-1 11 1791717131275 false -
+INBOX_PEER_EXIT=0
+$ env OSCHAT_DATA_DIR=/tmp/m2vps/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl inbox --path 01a12aa9-ca11-73f1-8811-d2129462813e
+BLOB 01a12aa9-ca11-73f1-8811-d2129462813e /tmp/m2vps/b/blobs/01a12aa9-ca11-73f1-8811-d2129462813e/src.bin
+INBOX_PATH_EXIT=0
+$ shasum -a 256 /tmp/m2vps/src.bin; shasum -a 256 /tmp/m2vps/b/blobs/01a12aa9-ca11-73f1-8811-d2129462813e/src.bin
+05d9801fa73b7aa443c612615ae52469042efa5d2709eaa995a63dc76c3b5a61  /tmp/m2vps/src.bin
+05d9801fa73b7aa443c612615ae52469042efa5d2709eaa995a63dc76c3b5a61  /tmp/m2vps/b/blobs/01a12aa9-ca11-73f1-8811-d2129462813e/src.bin
+G2_THROUGHPUT_MBPS=1.6
+--- A serve 侧 OUT 行（本条 id） ---
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 262144
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 524288
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 786432
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 1048576
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 1310720
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 267649024
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 267911168
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 268173312
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 268435456
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 delivered 0 - 268435456
+--- B 侧 RECV 行 ---
+RECV 1 01a12aa9-be10-72c9-99ec-0e3feb3ffebd text dev-1 11 -

@@ -94,6 +94,14 @@ install -m 0755 target/release/osctl /usr/local/bin/osctl
 curl -i -s https://oschat.alleyfrost.cn/intro/v1/circles/anyname/roster   # 期望 401 unauthorized（探针，不耗配额）
 ```
 
+> **实跑订正（2026-10-11）**：① `install … /usr/local/bin/osctl` 未执行——该路径此前根本无 M1 遗留二进制
+> （`ls` No such file、`which osctl` 亦空），目录 root:wheel 755 不可写且无免密 sudo（`sudo -n` 需密码）；
+> 本轮 VPS 复跑全部以绝对路径 `target/release/osctl` 进行，语义不变。探针实测：`curl` 出 `HTTP/2 401
+> {"error":"unauthorized"}`，`oschat-hub`/`oschat-intro` 两 unit `active`。② §4/§5 命令块中
+> `send … --path <file>` 为 brief 笔误：`osctl send` 的文件路径是**位置参数**（`Usage: osctl send [OPTIONS]
+> <TARGET> [PATH]`；`integration_local.sh` 头部订正⑤同源），实跑 `--path` 形态报 Usage error exit 2
+> （原始输出保留在 `1gb-run.txt` 首段），改位置参数后跑通；`inbox --path <id>` 是真实选项，未动。
+
 **形态**：同一台 macOS 上以 `OSCHAT_DATA_DIR` 隔离的两个设备（A=dev-1、B=dev-2），走**公网 hub 中转**、非本机回环——
 这正是 M1 §6 已确立的「跨网语义完整成立、第二台物理机补测不构成缺口」形态。osctl 的 intro 地址是编译期默认
 `https://oschat.alleyfrost.cn/intro`，**不需要设任何 URL 环境变量**。
@@ -136,16 +144,19 @@ kill "$A" "$B2" 2>/dev/null; wait 2>/dev/null || true
 读 `docs/superpowers/capture/m2-cross/cross_check-readings.txt`，四行齐（`MSVC_EXIT=0 / MUSL_EXIT=0 / GNU_EXIT=0 / G8 PASS`）
 即登记为绿；任何一行非零 → 本文档 §1 的 G8 行标红并开修复轮（口径勘误只在 Task 12 内做，不许在这里改门）。
 
-## 7. 实跑记录表（执行时填，一格一读数）
+## 7. 实跑记录表（2026-10-11 回填，一格一读数；raw 均在 `capture/m2-2026-10-11/`）
 
 | # | 载体 | 期望 | 实跑（日期/读数/判定） | 归档 |
 |---|---|---|---|---|
-| 1 | `cargo test --workspace` | 全绿 0 failing | 【填】 | `m2-cargo-test.txt` |
-| 2 | `integration_local.sh` 第一遍 | 七门全绿 + `INTEGRATION PASS` | 【填：逐门 PASS 行 + G5 秒数 + G7 两个 RSS】 | `m2-local-run1.txt` |
-| 3 | `integration_local.sh` 第二遍 | 同上（可复现） | 【填】 | `m2-local-run2.txt` |
-| 4 | 1GB 手动档 | delivered + sha256 一致 + RSS ≤46080KB + 无残留 | 【填：传输段秒数/吞吐与 M0 184.5MB/s 对照】 | `1gb-run.txt` |
-| 5 | VPS 公网 G1 | `RESULT … delivered` | 【填】 | `vps-g1.log` |
-| 6 | VPS 公网 G2 | delivered + sha256 一致 | 【填：秒数/吞吐】 | `vps-g2.log` |
-| 7 | VPS 公网 G5 | 补达发生且事件链可判读 | 【填：online→delivered 秒数 + 判读】 | `vps-g5.log` |
-| 8 | G8 交叉门 | 四行齐 | 【填】 | `../m2-cross/` |
-| 9 | 收尾 `pgrep` | 零残留（本地与公网各一次） | 【填】 | 各 run 文件尾部 |
+| 1 | `cargo test --workspace` | 全绿 0 failing | 2026-10-11 19:05 新鲜实跑 HEAD `00e4fca`：`EXIT=0`，26 段 `test result: ok`，0 failing，0 warning。判定 ✅ | `m2-cargo-test.txt` |
+| 2 | `integration_local.sh` 第一遍 | 七门全绿 + `INTEGRATION PASS` | 2026-10-11 归档 HEAD `00e4fca` 的 Task 13 收尾实跑（controller 裁定：脚本此后零改动，13 分钟/遍的重跑买不到新证据；raw 未转述）。七门 PASS 全带读数：G1 15B/15B；G2 256MB 送达 118s；G7 RSS 35152KB/35232KB；G3 界后 `sent=8716288B ≥ 6356992B` 续传送达 247s；G4 界后 `sent=262144B < 1MiB` 整传送达 123s；G6 dev-2 delivered / dev-3 queued；**G5 2s ≤5s**。`GATES: G1 G2 G7 G3 G4 G6 G5` + `INTEGRATION PASS` + `EXIT=0`；`OUT INFO … 在等退避 ⇒ 沉默预算` 行为合法退避证据。判定 ✅ | `m2-local-run1.txt` |
+| 3 | `integration_local.sh` 第二遍 | 同上（可复现） | 同 HEAD 第二遍：七门全 PASS，G7 RSS 34976KB/35472KB；G3 234s；G4 174s；**G5 1s**；`GATES:` 顺序与第一遍一致 + `INTEGRATION PASS` + `EXIT=0`。判定 ✅ | `m2-local-run2.txt` |
+| 4 | 1GB 手动档 | delivered + sha256 一致 + RSS ≤46080KB + 无残留 | 2026-10-11 19:10–19:12，生产默认参数（无快参注入）：`SEND_EXIT=0`，`RESULT … dev-2 delivered 0 - 1073741824`，**传输段 87s ≈ 12.4MB/s——读数而非阈值**（M0 基线 dialer 184.5MB/s 同栏对照：本档 ≈1/15，本机当日 IO 压力口径 harness ≈2.1–2.2MB/s；M2 本地门不门速率）；两侧 sha256 逐字相同 `4f76a557…2529`；RSS 34416KB/34704KB ≤46080KB；收尾 `pgrep` 无残留。偏差登记：brief 的 `send --path` 实测 Usage error（路径是位置参数，同脚本头部订正⑤），修正段原始输出两段皆在档。判定 ✅ | `1gb-run.txt` |
+| 5 | VPS 公网 G1 | `RESULT … delivered` | 2026-10-11 19:12（公网 hub 中转、编译期默认 intro，零 URL env）：`RESULT 01a12aa9-be10-… dev-2 delivered 0 - 11`，**queuing→delivered 2s**；B 侧 `RECV`+`INBOX` 同一 id。冷首拨本轮实测 serve 起→`dev-2 online` 1s（对照 M1 ~90s，两读数并记，见 coldstart 补记）。判定 ✅ | `vps-g1.log` |
+| 6 | VPS 公网 G2 | delivered + sha256 一致 | 2026-10-11 19:12–19:15，`--wait 1200`：`RESULT … delivered 0 - 268435456`，**163s ≈ 1.6MB/s**（VPS 中转带宽=真实上限，读数非阈值，对照 M0 184.5MB/s）；两侧 sha256 逐字相同 `05d9801f…5a61`；`INBOX … 268435456 … src.bin`。判定 ✅ | `vps-g2.log` |
+| 7 | VPS 公网 G5 | 补达发生且事件链可判读 | 2026-10-11 19:14–19:20：id3/id4 于 B 死亡窗口 `queued 1 write-timeout`（离线期间 0 条 delivered），B 重启 3s 后回归——落在 A 的 15s 离线判定窗内，故**无第二次 online EVENT 产生**（全档仅 `EVENT 1 dev-2 online`），补达由 outbox 退避阶梯（attempts=1，30s 档）完成：两条 `delivered 1`，B2 侧 `RECV 1`/`RECV 2` 逐条对应。online→delivered 秒数：本场景事件起点不存在，界定为入队 19:15:08→19:18:2x 前已达，≤约 3 分钟含 write-timeout 探测。**判读：路径行为（检测窗未触发⇒退避兜底），非事件链缺陷**；≤5s 事件驱动证明归本地门（#2/#3 行 1s/2s）。判定 ✅（读数登记，不判红） | `vps-g5.log` + `vps-hub.log` |
+| 8 | G8 交叉门 | 四行齐 | Task 12 已实跑归档：`DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0` 四行齐 + `G8 PASS: ① msvc(宿主) ② linux-musl ③ windows-gnu`。判定 ✅ | `../m2-cross/cross_check-readings.txt` |
+| 9 | 收尾 `pgrep` | 零残留（本地与公网各一次） | 本地：`1gb-run.txt` 尾 `无残留`（含首段错误命令段亦自证清理）；门档尾 `CLEANUP OK: 无残留进程`；公网：`vps-g5.log` 尾 `pgrep … 无残留`，采集机 `ps` 复核 osctl/hub/intro-svc 全清。判定 ✅ | 各 run 文件尾部 |
+
+> 表下注：#2/#3 为 Task 13 close-out 于 HEAD `00e4fca` 的两遍 raw log 原样入仓（controller 裁定，见报告）；
+> #4–#7 中所有秒数/吞吐均为**读数**，M2 无公网吞吐阈值，判据仅 §1 所列各项。

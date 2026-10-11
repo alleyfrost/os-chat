@@ -1,0 +1,33 @@
+=== VPS 公网复跑 · setup 2026-10-11 19:12:08 CST ===
+$ env OSCHAT_DATA_DIR=/tmp/m2vps/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl create --name MBA-VPS   # intro 用编译期默认 https://oschat.alleyfrost.cn/intro，零 URL env
+circle created
+code: 275741 (expires 2026-10-12T11:12:08Z)
+CREATE_EXIT=0
+CODE_PARSED=275741
+$ grep '^bootstrap_peers' /tmp/m2vps/a/oschat.toml   # 自检双出口（仅该行入档，其余字段不读）
+bootstrap_peers = [
+$ env OSCHAT_DATA_DIR=/tmp/m2vps/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 275741 --name Studio-VPS
+joined as dev-2 10.77.0.3
+JOIN_EXIT=0
+=== 冷启动事实登记 ===
+$ serve 双侧后台起 (2026-10-11 19:12:08 CST)
+A_PID=11984
+B_PID=11986
+B 首次出现在 overlay / A 首次见 dev-2 online：1s（serve 起算，1s 轮询粒度；M1 实测 ~90s 量级）
+--- serve_a.log 至今 ---
+SHARE ready port=7443
+EVENT 1 dev-2 online
+--- serve_b.log 至今 ---
+SHARE ready port=7443
+EVENT 1 dev-1 online
+PRECOND_EXIT_HINT W=1
+VPS_RUNNER_EXIT=0
+
+=== 补记（Task 14 执行者注） 2026-10-11 19:21:11 CST ===
+oschat.toml 是多行 TOML，grep '^bootstrap_peers' 只取到首行 '['；双出口自检补录如下（awk 截取 bootstrap_peers 数组全域，该字段不含 secret，M1 §6.1 同款检查点）：
+bootstrap_peers = [
+    "tcp://47.98.111.161:11010",
+    "wss://oschat.alleyfrost.cn/easytier/",
+]
+⇒ 双出口 tcp://47.98.111.161:11010 + wss://oschat.alleyfrost.cn/easytier/ 齐备。
+冷首拨读数：本轮 serve 起→dev-2 online 仅 1s（对照 M1 同机 ~90s）——本轮 create/join 与 serve 间隔 <1s 且 hub 会话为新拨；90s 值是 NAT 类型检测超时的一次性成本，本机当日网络路径已热（wss/443 借道 nginx），两读数都如实登记，不以本轮快值改写 M1 事实。

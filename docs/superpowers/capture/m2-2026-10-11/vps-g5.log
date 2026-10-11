@@ -1,0 +1,71 @@
+=== VPS G5 公网补达 · 2026-10-11 19:14:57 CST ===
+$ env OSCHAT_DATA_DIR=/tmp/m2vps/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl send dev-2 --text g5-catchup --wait 0   # 只入队
+QUEUED 01a12aac-4b6e-709e-b131-da3180d1c790 text dev-2
+$ kill -9 B (11986); sleep 5
+$ env OSCHAT_DATA_DIR=/tmp/m2vps/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl send dev-2 --text g5-catchup-2 --wait 0
+QUEUED 01a12aac-6103-7794-b5f2-71f37db55ad7 text dev-2
+ID3=01a12aac-4b6e-709e-b131-da3180d1c790 ID4=01a12aac-6103-7794-b5f2-71f37db55ad7
+kill 前 dev-2 online EVENT 计数基线=1
+离线窗口内确认无 dev-2 delivered（id4）：0 行
+（B 已被 kill -9，serve_a 继续跑）重启 B —— 2026-10-11 19:15:03 CST
+B2_PID=12456
+FATAL: 300s 未见 online(增量) 或 id4 delivered
+T_online(轮询检出,第2次 dev-2 online)=0s 起算；T_delivered=0s；G5_ONLINE_TO_DELIVERED=0s（1s 轮询粒度；≤5s 判据只属本地门）
+--- A 侧 EVENT/OUT 原文（tail 40，含 queued/sending/delivered 全链） ---
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 260046848
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 260308992
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 260571136
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 260833280
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 261095424
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 261357568
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 261619712
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 261881856
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 262144000
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 262406144
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 262668288
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 262930432
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 263192576
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 263454720
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 263716864
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 263979008
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 264241152
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 264503296
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 264765440
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 265027584
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 265289728
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 265551872
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 265814016
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 266076160
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 266338304
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 266600448
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 266862592
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 267124736
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 267386880
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 267649024
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 267911168
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 268173312
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 268435456
+OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 delivered 0 - 268435456
+OUT 01a12aac-4b6e-709e-b131-da3180d1c790 dev-2 queued 1 write-timeout -
+OUT 01a12aac-6103-7794-b5f2-71f37db55ad7 dev-2 queued 1 write-timeout -
+OUT 01a12aac-4b6e-709e-b131-da3180d1c790 dev-2 sending 0 - 10
+OUT 01a12aac-4b6e-709e-b131-da3180d1c790 dev-2 delivered 1 - 10
+OUT 01a12aac-6103-7794-b5f2-71f37db55ad7 dev-2 sending 0 - 12
+OUT 01a12aac-6103-7794-b5f2-71f37db55ad7 dev-2 delivered 1 - 12
+--- id4 的 OUT 全行 ---
+OUT 01a12aac-6103-7794-b5f2-71f37db55ad7 dev-2 queued 1 write-timeout -
+OUT 01a12aac-6103-7794-b5f2-71f37db55ad7 dev-2 sending 0 - 12
+OUT 01a12aac-6103-7794-b5f2-71f37db55ad7 dev-2 delivered 1 - 12
+--- B2 侧 RECV / SHARE ready ---
+SHARE ready port=7443
+RECV 1 01a12aac-4b6e-709e-b131-da3180d1c790 text dev-1 10 -
+RECV 2 01a12aac-6103-7794-b5f2-71f37db55ad7 text dev-1 12 -
+$ pgrep -lf "/Users/alleyfrost/projects/apps/os-chat/target/release/osctl" || echo 无残留
+无残留
+=== END 2026-10-11 19:20:03 CST ===
+
+=== 补记判读（Task 14 执行者注，非原始输出） 2026-10-11 19:21:04 CST ===
+1) 计时起点退化：B 被 kill -9 后 3s 即重启（19:15:03），落在 A 的离线判定窗（5s tick×miss3=15s）之内——A 从未产生 dev-2 offline/第二次 online EVENT（全日志仅 'EVENT 1 dev-2 online' 一条），故 FATAL 行属实：轮询等的『online 增量』事件在本案中不存在。
+2) 补达本身发生且事件链可判读：id3/id4 均在 B 死亡窗口内以 'queued 1 write-timeout' 落 OUT 行（写超时=对端已死的真实探测），B2 回归后走 outbox 退避阶梯（attempts=1，30s 档）重试，两条均 'delivered 1'，B2 侧 RECV 1/RECV 2 逐条对应，全程无重复投递。
+3) 时间线界定：id4 于 19:15:08 入队，19:18:2x 前观测已 delivered（19:17:5x 的 serve_a.log 尾部尚为 STATE online，无新 queued）——补达落在 attempts=1 的 30s 退避档内（≤约 3 分钟，含 write-timeout 探测自身耗时），非 5s 事件驱动档。
+4) 判读结论：延迟是『离线检测窗未触发⇒由退避重试而非 Online 冲刷完成补达』，属口径内的公网路径行为，不是事件链失效缺陷；≤5s 事件驱动补达由本地门 G5 判定（两遍 1s/2s，见 m2-local-run1/2.txt）。本条不构成门红。
