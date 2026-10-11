@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+# M2 本地主验收：七条硬门 G1–G7。
+#   G8 = scripts/m2/cross_check.sh（Task 12）；G9 = cargo test --workspace（本任务 Step 3 先跑）；
+#   1GB 手动档 + VPS 公网复跑 = Task 14 的验收文档，不在本脚本里。
+#
+# 拓扑：hub(probe bin, 宿主 11010) + intro-svc(宿主 17540, 临时 SQLite) + 三台设备。
+#   A=dev-1/MBA、B=dev-2/Studio 常驻 serve --share；C=dev-3/Box 只 join，直到 G5 才 serve——
+#   它就是 spec 里那台离线陪衬，G6 的部分送达与 G5 的上线补达全靠它成立。
+#   A/B/C 均经 hub 中转（physical_listener=None，同 M1）；控制面 7442、分享面 7443 都 bind 在虚 IP 上。
+#
+# 宿主端口预检只管 11010/17540：**绝不 lsof 预检 7442/7443**——同机三实例各自绑 10.77.0.x:7442/7443，
+#   宿主从来没占用过，预检它们等于把本脚本自己拒跑。
+#
+# 次序钉死（顺序本身是验收标准，不许调换）：create(A) → join(B) → join(C) → 起 A/B serve。
+#   serve 首拉名单即含 dev-2/dev-3（roster 60s 轮询无生产唤醒路径，M1 Task 8 评审 I-③）；
+#   若 C 在 A serve 之后才 join，G6 的 `send all` 当轮展不出 dev-3 行 → G6/G5 结构性做不到。
+#
+# 判据机制（G3/G4 为什么读 OUT 行第 7 列）：
+#   `OUT <id> <target> <state> <attempts> <token|-> <sent|->` 的 sent 是**绝对文件偏移**——
+#   Task 6 stream_file 打 progress(offset + sent)，Task 7 publish_progress 原样广播，Task 10 原样落行。
+#   取 kill 前 serve_a.log 的行号为界，只看界之后的 sending 行的最小 sent：
+#     G3 续传 ⇒ 该值 ≈ tmp 前缀（远大于 1MiB）；G4 整传 ⇒ 该值 = 4×64KiB = 256KiB。
+#   G4 的确定性来自「篡改后把 tmp 补齐到恰好等于 total」：offset==total ⇒ 那次 attempt 一字节不发
+#   （也就没有任何进度回调）⇒ 直接 checksum 失配删 tmp ⇒ 整传重传的第一个回调必然在 256KiB。
+#   不靠轮询采样、不靠吞吐——这是它能当门而不是当 INFO 的前提。
+#
+# 快参数注入（只注入超时，常量单点不动）：OSNET_HB_TICK_MS=200（tick×miss3=600ms，M1 同法）
+#   + OSSHARE_WRITE_TIMEOUT_MS=2000 / OSSHARE_IDLE_TIMEOUT_MS=2000。生产默认 10s/30s/5s 由 Task 4 单测钉死；
+#   DIAL 不注入（回环 5s 足够，且它不是任何门的瓶颈）。
+#
+# 自清扫：trap 只 kill 本脚本亲自启动的 PID；开跑前 lsof 预检宿主口 + df 预检磁盘 ≥3.5GiB；
+#   收尾 pgrep 复核零残留。任一断言红：非零退出 + dump 全部子进程日志尾部 + 每个已入队 id 的 OUT 行。
+#
+# 相对 plan brief 的五处订正（都是装配/口径修正，阈值与判据一字未动）：
+#   ① 磁盘预检测 df -kP "$D" 而不是 df -kP . —— 本轮 1.8GB 源文件/blob/tmp 全落在 mktemp 目录，
+#      量仓库卷的可用量会的的确确量错文件系统（阈值与文案不变）。
+#   ② cleanup 的 rm -rf 加 [ -n "$D" ] && [ -d "$D" ] 守卫 —— mktemp 万一失败，空串绝不能当路径；
+#      M1 在这里踩过未加引号的 rm -rf $D。
+#   ③ 每处 sha256 比对（G2/G2rev/G3/G4）先断言源哈希非空 —— hash_file 按契约「只在命令替换里用、
+#      自身不 fail」，hash 工具缺失时两个哈希都是空串，[ "$SRC" = "$BLOB" ] 会空过＝门不存在。
+#   ④ G5 的 pass 行指针指向代码而不是 plan 小节：crates/osctl/src/run.rs 的 PeerEvent::Online 分支
+#      （首冲 + 2s 二次冲刷）。错指针比没指针更坏。
+#   ⑤ osctl send 的文件路径是**位置参数**（main.rs Send.path 无 #[arg(long)]，Usage: send [OPTIONS]
+#      <TARGET> [PATH]），brief 原文的 `--path` 会被 clap 以「unexpected argument」拒收；
+#      带 --path 的是 inbox。此处按实际 CLI 面传位置参数。
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+BIN=$ROOT/target/release
+PBIN=$ROOT/probe/target/release
+
+HUB_PORT=11010
+SVC_PORT=17540
+
+RSS_LIMIT_KB=46080          # G7 ≤45MB/实例（ps -o rss= 单位 KB）
+KILL_AT_KB=8192             # G3/G4：B 侧 tmp 过 8MiB 才 kill——「半截」必须是真实存在的字节
+FLUSH_SLACK=2097152         # G3 下界余量：A 的 sent 是「已写入 socket」，可能领先对端落盘的 tmp 一截缓冲
+WHOLE_RESTART_MAX=1048576   # 1MiB：整传第一个 sending 行=256KiB、续传第一个≥8MiB，两侧各留 4× 余量
+G2_MB=256
+G2REV_MB=64
+G3_MB=512
+G4_MB=64
+DISK_MIN_KB=3670016         # 3.5GiB：896MiB 源文件 + 同量 blob + tmp 余量
+SERVE_ENV=(OSNET_HB_TICK_MS=200 OSSHARE_WRITE_TIMEOUT_MS=2000 OSSHARE_IDLE_TIMEOUT_MS=2000)
+
+D=$(mktemp -d)
+HUB=""; SVC=""; A=""; B=""; B2=""; B3=""; C=""
+IDS=""; GATES=""; ID=""; BLOB_PATH=""; MIN_SENT=""
+reap() { [ -n "$1" ] || return 0; kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
+# 订正②：$D 为空或不存在时绝不 rm -rf（mktemp 失败 ⇒ 空串不是路径）。
+cleanup() {
+  for p in "$C" "$B3" "$B2" "$B" "$A" "$SVC" "$HUB"; do reap "$p"; done
+  [ -n "$D" ] && [ -d "$D" ] && rm -rf "$D"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "INTEGRATION FAIL: $*" >&2
+  for f in hub.log intro.log create.log join_b.log join_c.log \
+           serve_a.log serve_b.log serve_b2.log serve_b3.log serve_c.log \
+           g1a.log g1a.err g1b.log g1b.err g1a_inbox.log g1a_path.log \
+           g2.log g2rev.log g3.log g4.log g6.log g5_inbox.log; do
+    if [ -s "$D/$f" ]; then
+      echo "----- $f (tail 20) -----" >&2
+      tail -20 "$D/$f" >&2 || true
+    fi
+  done
+  for id in $IDS; do
+    echo "----- OUT 行全量（id=$id）-----" >&2
+    grep -h -- "^OUT $id " "$D"/serve_*.log >&2 || true
+  done
+  exit 1
+}
+
+wait_for() { # wait_for <max秒> <文件名> <ERE> <描述>：轮询等契约行，超时即 fail
+  local max=$1 f=$2 pat=$3 desc=$4 end=$((SECONDS + $1))
+  while [ "$SECONDS" -lt "$end" ]; do
+    grep -qE -- "$pat" "$D/$f" 2>/dev/null && return 0
+    sleep 0.2
+  done
+  fail "$desc —— ${max}s 内未找到 [$pat]"
+}
+
+wait_out() { # wait_out <serve日志> <id> <target> <state> <max秒> <描述>
+  local log=$1 id=$2 tg=$3 st=$4 max=$5 desc=$6
+  wait_for "$max" "$log" "^OUT $id $tg $st " "$desc"
+}
+
+pass() { # pass <门> <读数>：进收尾清单 + 立即可 grep 的 PASS 行
+  GATES="$GATES $1"
+  echo "GATE $1 PASS: $2"
+}
+
+do_send() { # do_send <日志名> <数据目录> <target> <等待秒> <来源参数…> → 全局 ID
+  local log=$1 dir=$2 target=$3 wait=$4; shift 4
+  OSCHAT_DATA_DIR="$dir" "$BIN/osctl" send "$target" "$@" --wait "$wait" \
+    >"$D/$log" 2>"$D/$log.err" \
+    || fail "send $* → $target 非零退出：$(cat "$D/$log" "$D/$log.err" 2>/dev/null)"
+  ID=$(awk '$1=="QUEUED"{print $2}' "$D/$log")
+  [ -n "$ID" ] || fail "$log 没有 QUEUED 行，id 无从取得"
+  IDS="$IDS $ID"
+}
+
+tmp_kb() { # tmp_kb <数据目录> <id> → tmp .part 的 KiB（不存在=0）
+  local f="$1/tmp/$2.part" n=0
+  [ -f "$f" ] && n=$(wc -c <"$f" | tr -d ' ')
+  echo "$((n / 1024))"
+}
+
+hash_file() { # hash_file <path> → sha256 hex（GNU/BSD 两形态；只允许在命令替换里调用，自身不 fail）
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum -- "$1" | cut -d' ' -f1
+  else shasum -a 256 -- "$1" | cut -d' ' -f1; fi
+}
+
+# 订正③：比对之前必须确认「真的取到了哈希」——空串==空串会让门静默恒真。
+require_sha() { # require_sha <门名> <hash>
+  [ -n "$2" ] || fail "$1 取不到 sha256——hash 工具缺失，比对无从成立"
+}
+
+blob_of() { # blob_of <数据目录> <id> <门名> → 全局 BLOB_PATH（`inbox --path` 的 BLOB 行；顺带证明 blob 存在）
+  local dir=$1 id=$2 gate=$3
+  BLOB_PATH=$(OSCHAT_DATA_DIR="$dir" "$BIN/osctl" inbox --path "$id" 2>/dev/null \
+    | awk '$1=="BLOB"{print $2}' || true)
+  [ -n "$BLOB_PATH" ] && [ -f "$BLOB_PATH" ] || fail "$gate 取不到 blob 绝对路径（id=$id dir=$dir）"
+}
+
+recv_lines() { # recv_lines <id> → 三个 B 世代的 RECV 行数（G3/G4 断言=1：半截没入库、整传重发没重复入库）
+  local n=0 f
+  for f in serve_b.log serve_b2.log serve_b3.log; do
+    if [ -s "$D/$f" ]; then n=$((n + $(grep -cE "^RECV [0-9]+ $1 " "$D/$f" || true))); fi
+  done
+  echo "$n"
+}
+
+min_sent_after() { # min_sent_after <serve日志> <id> <target> <界行号> → 界之后 sending 行的最小 sent（无则空串）
+  awk -v id="$2" -v tg="$3" -v n="$4" '
+    FNR <= n { next }
+    # $7 != "-" 是必需守卫：awk 把 "-" 当 0 参与数值比较，会凭空造出「从 0 重传」的读数
+    $1 == "OUT" && $2 == id && $3 == tg && $4 == "sending" && $7 != "-" {
+      if (m == "" || $7 + 0 < m) m = $7 + 0
+    }
+    END { print m }
+  ' "$D/$1" || true
+}
+
+# ---- 0) 预检 + 构建 ----
+for p in "$HUB_PORT" "$SVC_PORT"; do
+  if lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then
+    fail "宿主端口 $p 已 LISTEN，拒绝开跑（7442/7443 故意不预检，理由见文件头）"
+  fi
+done
+FREE_KB=$(df -kP "$D" | awk 'NR==2{print $4}')   # 订正①：用量错文件系统的 `df .` 换成本轮真正落盘的 $D
+[ "${FREE_KB:-0}" -ge "$DISK_MIN_KB" ] || fail "磁盘可用不足 3.5GiB（${FREE_KB}KB）——本轮源文件 896MiB 加同量 blob"
+
+cargo build -q --release -p intro-svc -p osctl
+cargo build -q --release --manifest-path probe/Cargo.toml --bins
+
+"$PBIN/hub" --role hub >"$D/hub.log" 2>&1 & HUB=$!
+wait_for 10 hub.log '\[hub\] instance running' "hub 未就绪"
+INTRO_BOOTSTRAP_PEERS=tcp://127.0.0.1:$HUB_PORT INTRO_URL=http://127.0.0.1:$SVC_PORT \
+  "$BIN/intro-svc" --bind 127.0.0.1:$SVC_PORT --db "$D/intro.sqlite" >"$D/intro.log" 2>&1 & SVC=$!
+wait_for 10 intro.log 'intro-svc listening' "intro-svc 未就绪"
+
+# ---- 入网：create(A) → join(B) → join(C)（次序见文件头）----
+env OSCHAT_DATA_DIR="$D/a" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
+  "$BIN/osctl" create --name MBA >"$D/create.log"
+CODE=$(awk '/code:/{print $2}' "$D/create.log")
+[ -n "$CODE" ] || fail "未取得匹配码（见 create.log）"
+env OSCHAT_DATA_DIR="$D/b" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
+  "$BIN/osctl" join "$CODE" --name Studio >"$D/join_b.log"
+grep -qE '^joined as dev-2 10\.77\.' "$D/join_b.log" || fail "join B 契约行不符：$(cat "$D/join_b.log")"
+env OSCHAT_DATA_DIR="$D/c" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
+  "$BIN/osctl" join "$CODE" --name Box >"$D/join_c.log"
+grep -qE '^joined as dev-3 10\.77\.' "$D/join_c.log" || fail "join C 契约行不符：$(cat "$D/join_c.log")"
+
+env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/a" "$BIN/osctl" serve --share >"$D/serve_a.log" 2>&1 & A=$!
+env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" serve --share >"$D/serve_b.log" 2>&1 & B=$!
+wait_for 30 serve_a.log 'SHARE ready port=7443' "A 的分享面未就绪（Task 10 的 wait_ready 没起作用？）"
+wait_for 30 serve_b.log 'SHARE ready port=7443' "B 的分享面未就绪"
+for f in serve_a.log serve_b.log serve_c.log; do
+  if grep -q 'STORE recovered' "$D/$f" 2>/dev/null; then
+    fail "$f 出现 STORE recovered——全新临时目录不该有恢复，先查 Task 3 的 Store::open"
+  fi
+done
+
+# ---- 前置：双向在线 ≤30s（同 M1 断言 1，是 G1 的起跑线而不是独立门）----
+t=$SECONDS; ok_a=0; ok_b=0
+while :; do
+  if [ "$ok_a" -eq 0 ] && grep -qE '^EVENT [0-9]+ dev-2 online$' "$D/serve_a.log"; then ok_a=1; fi
+  if [ "$ok_b" -eq 0 ] && grep -qE '^EVENT [0-9]+ dev-1 online$' "$D/serve_b.log"; then ok_b=1; fi
+  [ "$ok_a" -eq 1 ] && [ "$ok_b" -eq 1 ] && break
+  [ "$SECONDS" -lt $((t + 30)) ] || fail "前置：30s 内未双向在线（A 见 dev-2=$ok_a，B 见 dev-1=$ok_b）"
+  sleep 0.2
+done
+echo "前置 OK: 双向在线 $((SECONDS - t))s + 双侧 SHARE ready"
+
+# ---- G1 文本互发（双向；RESULT / RECV / inbox 三处同一 id）----
+G1_TXT="g1-hello-from-A"; G1_LEN=${#G1_TXT}
+do_send g1a.log "$D/a" dev-2 30 --text "$G1_TXT"
+ID_G1=$ID
+grep -qE "^RESULT $ID_G1 dev-2 delivered 0 - $G1_LEN\$" "$D/g1a.log" \
+  || fail "G1 A→B 无送达 RESULT 行（期望 sent=${G1_LEN}B）：$(cat "$D/g1a.log" "$D/g1a.err")"
+grep -qE "^RECV [0-9]+ $ID_G1 text dev-1 $G1_LEN -\$" "$D/serve_b.log" || fail "G1 B 侧 RECV 行不符"
+OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" inbox --peer dev-1 >"$D/g1a_inbox.log" 2>&1 \
+  || fail "G1 B 侧 inbox --peer dev-1 非零退出：$(cat "$D/g1a_inbox.log")"
+grep -qE "^INBOX $ID_G1 text dev-1 $G1_LEN [0-9]+ false -\$" "$D/g1a_inbox.log" \
+  || fail "G1 inbox 缺该文本行（NAME 列应为 -）：$(cat "$D/g1a_inbox.log")"
+if OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" inbox --path "$ID_G1" >"$D/g1a_path.log" 2>&1; then
+  fail "G1 文本条目查附件路径本该非零退出，却返回 0"
+fi
+grep -qE '文本|没有附件' "$D/g1a_path.log" || fail "G1 文本条目查附件的人话文案缺失：$(cat "$D/g1a_path.log")"
+G1B_TXT="g1-hello-from-B"; G1B_LEN=${#G1B_TXT}
+do_send g1b.log "$D/b" dev-1 30 --text "$G1B_TXT"
+grep -qE "^RESULT $ID dev-1 delivered 0 - $G1B_LEN\$" "$D/g1b.log" || fail "G1 B→A 无送达 RESULT 行"
+grep -qE "^RECV [0-9]+ $ID text dev-2 $G1B_LEN -\$" "$D/serve_a.log" || fail "G1 A 侧 RECV 行不符"
+pass G1 "双向文本互发：RESULT+RECV+inbox 同一 id，size ${G1_LEN}B/${G1B_LEN}B；文本 --path 非零退出且有人话文案"
+
+# ---- G2 文件互发（脚本档 256MB；1GB 档在 Task 14 单跑，不进脚本理由=耗时）----
+dd if=/dev/urandom of="$D/src_g2.bin" bs=1048576 count="$G2_MB" >/dev/null 2>&1 || fail "生成 G2 源文件失败"
+G2_BYTES=$(( G2_MB * 1048576 ))
+do_send g2.log "$D/a" dev-2 0 "$D/src_g2.bin"          # 订正⑤：send 的文件路径是位置参数
+ID_G2=$ID
+wait_out serve_a.log "$ID_G2" dev-2 delivered 600 "G2 A→B ${G2_MB}MB 未在 600s 内送达"
+grep -qE "^RECV [0-9]+ $ID_G2 file dev-1 $G2_BYTES src_g2\.bin$" "$D/serve_b.log" || fail "G2 B 侧 RECV 行不符"
+blob_of "$D/b" "$ID_G2" G2
+case "$BLOB_PATH" in
+  */blobs/"$ID_G2"/src_g2.bin) ;;
+  *) fail "G2 blob 路径不合存储布局 blobs/<id>/<name>：$BLOB_PATH" ;;
+esac
+SRC_SHA=$(hash_file "$D/src_g2.bin"); BLOB_SHA=$(hash_file "$BLOB_PATH")
+require_sha G2 "$SRC_SHA"; require_sha G2 "$BLOB_SHA"
+[ "$SRC_SHA" = "$BLOB_SHA" ] || fail "G2 sha256 不一致：src=$SRC_SHA blob=$BLOB_SHA"
+dd if=/dev/urandom of="$D/src_g2rev.bin" bs=1048576 count="$G2REV_MB" >/dev/null 2>&1 || fail "生成 G2 反向源文件失败"
+do_send g2rev.log "$D/b" dev-1 0 "$D/src_g2rev.bin"    # 订正⑤
+wait_out serve_b.log "$ID" dev-1 delivered 300 "G2 B→A ${G2REV_MB}MB 未在 300s 内送达"
+blob_of "$D/a" "$ID" G2rev
+SRC_SHA=$(hash_file "$D/src_g2rev.bin"); BLOB_SHA=$(hash_file "$BLOB_PATH")
+require_sha G2rev "$SRC_SHA"; require_sha G2rev "$BLOB_SHA"
+[ "$SRC_SHA" = "$BLOB_SHA" ] || fail "G2 反向 sha256 不一致：src=$SRC_SHA blob=$BLOB_SHA"
+pass G2 "双向文件互发 ${G2_MB}MB/${G2REV_MB}MB，两侧 sha256 一致，blob 落 blobs/<id>/<name>"
+
+# ---- G7 RSS（spec 采样点：双向在线 + 一次 256MB 传输之后；度量 release 二进制）----
+for p in "$A" "$B"; do
+  RSS=$(ps -o rss= -p "$p" | tr -d ' ')
+  [ -n "$RSS" ] || fail "G7 进程 $p 不存在，无法测 RSS"
+  echo "G7 INFO: pid=$p rss=${RSS}KB（门槛 ≤${RSS_LIMIT_KB}KB）"
+  [ "$RSS" -le "$RSS_LIMIT_KB" ] || fail "G7 RSS 超门禁：pid=$p rss=${RSS}KB > ${RSS_LIMIT_KB}KB（真泄漏信号，不重试）"
+done
+pass G7 "双 serve（含分享面）RSS 均 ≤45MB/实例"
+
+# ---- G3 断点续传（512MB：mid-flight 杀接收端 → 重启 → 从 tmp 前缀续起）----
+dd if=/dev/urandom of="$D/src_g3.bin" bs=1048576 count="$G3_MB" >/dev/null 2>&1 || fail "生成 G3 源文件失败"
+do_send g3.log "$D/a" dev-2 0 "$D/src_g3.bin"          # 订正⑤
+ID_G3=$ID
+end=$((SECONDS + 120)); KB=0
+while :; do
+  KB=$(tmp_kb "$D/b" "$ID_G3")
+  [ "$KB" -ge "$KILL_AT_KB" ] && break
+  [ "$SECONDS" -lt "$end" ] || fail "G3 120s 内 B 侧 tmp 未达 ${KILL_AT_KB}KB（最后 ${KB}KB）——「半截」必须真实存在"
+  sleep 0.05
+done
+PREFIX_KB=$KB
+BOUNDARY=$(wc -l <"$D/serve_a.log" | tr -d ' ')   # 界之前是断开前的 attempt，其进度不参与 min
+kill -9 "$B"; reap "$B"
+env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" serve --share >"$D/serve_b2.log" 2>&1 & B2=$!
+wait_for 30 serve_b2.log 'SHARE ready port=7443' "G3 B 重启后分享面未就绪"
+wait_out serve_a.log "$ID_G3" dev-2 delivered 180 "G3 续传未在 180s 内送达"
+MIN_SENT=$(min_sent_after serve_a.log "$ID_G3" dev-2 "$BOUNDARY")
+[ -n "$MIN_SENT" ] || fail "G3 界之后没有任何 sending 进度行——判据链断了，直接看 serve_a.log 的 OUT 行"
+MIN_OK=$(( PREFIX_KB * 1024 - FLUSH_SLACK ))
+if [ "$MIN_OK" -lt "$WHOLE_RESTART_MAX" ]; then MIN_OK=$WHOLE_RESTART_MAX; fi
+[ "$MIN_SENT" -ge "$MIN_OK" ] || fail "G3 从 0 重传了：界后最小 sent=${MIN_SENT}B < ${MIN_OK}B（tmp 前缀 ${PREFIX_KB}KB）"
+blob_of "$D/b" "$ID_G3" G3
+SRC_SHA=$(hash_file "$D/src_g3.bin"); BLOB_SHA=$(hash_file "$BLOB_PATH")
+require_sha G3 "$SRC_SHA"; require_sha G3 "$BLOB_SHA"
+[ "$SRC_SHA" = "$BLOB_SHA" ] || fail "G3 续传后 sha256 不一致：src=$SRC_SHA blob=$BLOB_SHA"
+N=$(recv_lines "$ID_G3"); [ "$N" -eq 1 ] || fail "G3 RECV 行数=$N，应为 1（半截入库或重复入库）"
+[ ! -e "$D/b/tmp/$ID_G3.part" ] || fail "G3 成功后 tmp 未清理"
+pass G3 "kill 后未从 0 重传：界后首个 sending sent=${MIN_SENT}B ≥ ${MIN_OK}B（tmp 前缀 ${PREFIX_KB}KB），全量校验一致，收件箱单行"
+
+# ---- G4 校验失配 → 整传且只入库一次（篡改 tmp 并补齐到恰好 total，理由见文件头判据机制）----
+dd if=/dev/urandom of="$D/src_g4.bin" bs=1048576 count="$G4_MB" >/dev/null 2>&1 || fail "生成 G4 源文件失败"
+do_send g4.log "$D/a" dev-2 0 "$D/src_g4.bin"          # 订正⑤
+ID_G4=$ID
+end=$((SECONDS + 120)); KB=0
+while :; do
+  KB=$(tmp_kb "$D/b" "$ID_G4")
+  [ "$KB" -ge "$KILL_AT_KB" ] && break
+  [ "$SECONDS" -lt "$end" ] || fail "G4 120s 内 B 侧 tmp 未达 ${KILL_AT_KB}KB（最后 ${KB}KB）"
+  sleep 0.05
+done
+BOUNDARY=$(wc -l <"$D/serve_a.log" | tr -d ' ')
+kill -9 "$B2"; reap "$B2"
+TMP_G4="$D/b/tmp/$ID_G4.part"
+TOTAL_G4=$(( G4_MB * 1048576 ))
+[ -f "$TMP_G4" ] || fail "G4 需要真实的半截 tmp 作为篡改对象（$TMP_G4 不存在）"
+printf 'M2TAMPER' | dd bs=1 count=8 conv=notrunc of="$TMP_G4" >/dev/null 2>&1 || fail "G4 篡改首 8 字节失败"
+printf 'Z' | dd bs=1 seek=$(( TOTAL_G4 - 1 )) count=1 conv=notrunc of="$TMP_G4" >/dev/null 2>&1 \
+  || fail "G4 把 tmp 补齐到 total 失败"
+LEN=$(wc -c <"$TMP_G4" | tr -d ' ')
+[ "$LEN" -eq "$TOTAL_G4" ] || fail "G4 篡改后 tmp 长度必须恰等于 total（期望 ${TOTAL_G4}B，实为 ${LEN}B）——否则 offset<total，整传读数不再确定性成立"
+env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" serve --share >"$D/serve_b3.log" 2>&1 & B3=$!
+wait_for 30 serve_b3.log 'SHARE ready port=7443' "G4 B 重启后分享面未就绪"
+wait_out serve_a.log "$ID_G4" dev-2 delivered 180 "G4 失配整传未在 180s 内送达"
+MIN_SENT=$(min_sent_after serve_a.log "$ID_G4" dev-2 "$BOUNDARY")
+[ -n "$MIN_SENT" ] || fail "G4 界之后没有任何 sending 进度行——整传没发生或 OUT 行断了"
+[ "$MIN_SENT" -lt "$WHOLE_RESTART_MAX" ] \
+  || fail "G4 未退化为整传：界后最小 sent=${MIN_SENT}B ≥ ${WHOLE_RESTART_MAX}B（说明失配前缀被接着用——半截入库风险）"
+blob_of "$D/b" "$ID_G4" G4
+SRC_SHA=$(hash_file "$D/src_g4.bin"); BLOB_SHA=$(hash_file "$BLOB_PATH")
+require_sha G4 "$SRC_SHA"; require_sha G4 "$BLOB_SHA"
+[ "$SRC_SHA" = "$BLOB_SHA" ] || fail "G4 整传后 sha256 不一致：src=$SRC_SHA blob=$BLOB_SHA"
+N=$(recv_lines "$ID_G4"); [ "$N" -eq 1 ] || fail "G4 RECV 行数=$N，应为 1（整传重发不得重复入库）"
+[ ! -e "$TMP_G4" ] || fail "G4 校验失配后 tmp 未删除"
+pass G4 "篡改 tmp 并补齐到 total → 界后首个 sending sent=${MIN_SENT}B < ${WHOLE_RESTART_MAX}B（确证从 0 整传）→ sha256 一致、收件箱单行、tmp 已删"
+
+# ---- G6 发给全部 → 逐设备真相（dev-2 送达 / dev-3 离线排队）----
+before3=$(grep -cE '^EVENT [0-9]+ dev-3 online$' "$D/serve_a.log" || true)
+[ "$before3" -eq 0 ] || fail "G6 前置不成立：C 还没 serve，A 已见 dev-3 online $before3 条——离线陪衬失效"
+G6_TXT="g6-to-everyone"; G6_LEN=${#G6_TXT}
+do_send g6.log "$D/a" all 0 --text "$G6_TXT"
+ID_G6=$ID
+TARGETS=$(awk '$1=="QUEUED"{print $4}' "$D/g6.log")
+echo ",$TARGETS," | grep -q ",dev-2," || fail "G6 all 未展开出 dev-2 行（targets=$TARGETS）"
+echo ",$TARGETS," | grep -q ",dev-3," || fail "G6 all 未展开出 dev-3 行（targets=$TARGETS）——C 的 join 是否在 serve 之前？"
+echo ",$TARGETS," | grep -q ",dev-1," && fail "G6 all 把本机也当目标（Target::All 必须排除自己）：$TARGETS"
+wait_out serve_a.log "$ID_G6" dev-2 delivered 60 "G6 dev-2 未送达"
+wait_out serve_a.log "$ID_G6" dev-3 queued 60 "G6 dev-3 未落到 queued（离线排队）"
+if grep -qE "^OUT $ID_G6 dev-3 delivered " "$D/serve_a.log"; then
+  fail "G6 dev-3 在离线状态下被判送达——逐设备状态失真，部分送达无从谈起"
+fi
+echo "G6 INFO: $(grep -E "^OUT $ID_G6 " "$D/serve_a.log" | tail -3)"
+pass G6 "all 展开为 dev-2/dev-3（排除自己）：dev-2 delivered、dev-3 queued —— 部分送达是逐设备真相，不是聚合结论"
+
+# ---- G5 上线补达 ≤5s（事件驱动，不靠退避计时）----
+env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/c" "$BIN/osctl" serve --share >"$D/serve_c.log" 2>&1 & C=$!
+wait_for 30 serve_c.log 'SHARE ready port=7443' "G5 C 分享面未就绪"
+wait_for 60 serve_a.log '^EVENT [0-9]+ dev-3 online$' "G5 60s 内 A 未见 dev-3 online"
+t5=$SECONDS   # 读数含 0.2s 轮询粒度且只会低估不会虚高，所以 ≤5s 是保守口径
+end5=$((SECONDS + 5)); ok5=0
+while [ "$SECONDS" -lt "$end5" ]; do
+  if grep -qE "^OUT $ID_G6 dev-3 delivered " "$D/serve_a.log"; then ok5=1; break; fi
+  sleep 0.2
+done
+[ "$ok5" -eq 1 ] || fail "G5 上线后 5s 内 dev-3 未补达（OUT 行无 delivered）——退避计时在替代事件驱动"
+G5_SECS=$((SECONDS - t5))
+grep -qE "^RECV [0-9]+ $ID_G6 text dev-1 $G6_LEN -\$" "$D/serve_c.log" || fail "G5 C 侧无 RECV 行"
+OSCHAT_DATA_DIR="$D/c" "$BIN/osctl" inbox --peer dev-1 >"$D/g5_inbox.log" 2>&1 \
+  || fail "G5 C 侧 inbox 非零退出：$(cat "$D/g5_inbox.log")"
+grep -qE "^INBOX $ID_G6 text dev-1 $G6_LEN [0-9]+ false -\$" "$D/g5_inbox.log" || fail "G5 C 收件箱没有该条"
+# 订正④：指针指向代码而不是 plan 小节（brief 原文的「见 Task 10 注意 4」指向一个不存在的段落）。
+pass G5 "dev-3 上线 → 补达实测 ${G5_SECS}s（门槛 ≤5s；上线冲刷见 crates/osctl/src/run.rs 的 PeerEvent::Online 分支：首冲 + 2s 二次冲刷）"
+
+# ---- 收尾清扫核验 ----
+for p in "$C" "$B3" "$B2" "$B" "$A" "$SVC" "$HUB"; do reap "$p"; done
+sleep 1
+if pgrep -f "$BIN/osctl|$BIN/intro-svc|$PBIN/hub" >/dev/null 2>&1; then
+  pgrep -lf "$BIN/osctl|$BIN/intro-svc|$PBIN/hub" >&2
+  fail "仍有本脚本二进制进程残留，清扫不彻底"
+fi
+echo "GATES:$GATES"
+echo "CLEANUP OK: 无残留进程"
+echo "INTEGRATION PASS"
