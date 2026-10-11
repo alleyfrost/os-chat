@@ -1,35 +1,21 @@
 <script setup>
-import { onMounted, ref } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
+import { inject } from 'vue'
 
-const joined = ref(false)
-const ready = ref(false)
-const errorCopy = ref('')
-
-onMounted(async () => {
-  try {
-    const d = await invoke('circle_status')
-    joined.value = d.joined
-    ready.value = d.ready
-    errorCopy.value = d.errorCopy ?? ''
-  } catch (e) {
-    errorCopy.value = String(e)
-  }
-})
+const store = inject('store')
 </script>
 
 <template>
-  <div class="shell">
-    {{ errorCopy || (ready ? '已连上圈子' : joined ? '正在连接…' : '还没有圈子') }}
+  <div class="shell" :data-platform="store.state.circle.platform || 'unknown'">
+    <p v-if="!store.state.booted">加载中…</p>
+    <template v-else>
+      <p>{{ store.state.circle.joined ? store.state.circle.networkName : '还没入网' }}</p>
+      <p>{{ store.state.peers.length }} 台设备 · {{ store.state.inbox.length }} 条收件 · {{ store.state.outbox.length }} 条发件</p>
+      <p v-if="store.state.notice" class="notice">{{ store.state.notice }}</p>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.shell {
-  height: 100%;
-  display: grid;
-  place-items: center;
-  font-size: 13px;
-  letter-spacing: 0.04em;
-}
+.shell { height: 100%; display: grid; place-items: center; gap: 4px; font-size: 13px; }
+.notice { color: var(--danger); }
 </style>

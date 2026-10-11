@@ -1,0 +1,154 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  ALL, initialState, applyCircle, applyPeers, setInbox, upsertInbox, removeInbox,
+  setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
+  applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline,
+} from '../src/state.js'
+import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
+
+test('initialState：未入网设备的第一帧不欠任何字段', () => {
+  const s = initialState()
+  assert.equal(s.booted, false)
+  assert.equal(s.notice, null)
+  assert.equal(s.banner, false)
+  assert.equal(s.active, ALL)
+  assert.equal(s.circle.joined, false)
+  assert.equal(s.circle.networkName, '')
+  assert.deepEqual([s.peers, s.inbox, s.outbox], [[], [], []])
+})
+
+test('applyPeers 全量替换且不重排（排序是 Rust 侧唯一职责）', () => {
+  const s = initialState()
+  const page = [PEER('dev-9', { online: true }), PEER('dev-2', { online: false })]
+  applyPeers(s, page)
+  assert.deepEqual(s.peers.map((p) => p.hostname), ['dev-9', 'dev-2'])
+  applyPeers(s, [PEER('dev-3')])
+  assert.deepEqual(s.peers.map((p) => p.hostname), ['dev-3'], '快照不留旧成员：离线设备由在线点表达，不由残留表达')
+})
+
+test('upsertInbox 按 receivedAt 升序插入，同 id 就地覆盖不重复', () => {
+  const s = initialState()
+  assert.equal(upsertInbox(s, IN('b', 'dev-2', 300)), true)
+  upsertInbox(s, IN('a', 'dev-2', 100))
+  upsertInbox(s, IN('c', 'dev-3', 200))
+  assert.deepEqual(s.inbox.map((r) => r.id), ['a', 'c', 'b'])
+  assert.equal(upsertInbox(s, IN('b', 'dev-2', 300, { read: true })), false)
+  assert.equal(s.inbox.length, 3)
+  assert.equal(s.inbox[2].read, true, 'mark_read 的回包要能就地更新，而不是再冒一条气泡')
+  removeInbox(s, 'c')
+  assert.deepEqual(s.inbox.map((r) => r.id), ['a', 'b'])
+})
+
+test('setInbox 与先到事件竞态时既不抹条目也不造重复', () => {
+  const s = initialState()
+  upsertInbox(s, IN('z', 'dev-3', 900)) // 事件先到
+  setInbox(s, [IN('a', 'dev-2', 100), IN('b', 'dev-2', 200)]) // 在途的旧页此刻才回
+  assert.deepEqual(s.inbox.map((r) => r.id), ['a', 'b', 'z'])
+  setInbox(s, [IN('a', 'dev-2', 100), IN('b', 'dev-2', 200), IN('z', 'dev-3', 900)])
+  assert.equal(s.inbox.length, 3, '页里补上同一条之后不许变两份')
+})
+
+test('applyOutEvent 只合并已有卡片，绝不凭空造行（裁决 J）', () => {
+  const s = initialState()
+  assert.equal(applyOutEvent(s, EV('x', 'dev-9')), false)
+  assert.deepEqual(s.outbox, [])
+  upsertOutbox(s, [OUT('b1', 'dev-2')])
+  assert.equal(applyOutEvent(s, EV('b1', 'dev-2', { state: 'sending', sent: 40 })), true)
+  assert.equal(s.outbox[0].state, 'sending')
+  assert.equal(s.outbox[0].sent, 40)
+  assert.equal(s.outbox[0].totalSize, 100, '进度事件不许把列表带来的分母抹掉')
+})
+
+test('queued 事件抹掉百分比：重排队或重启后不许留陈旧进度', () => {
+  const s = initialState()
+  upsertOutbox(s, [OUT('b1', 'dev-2')])
+  applyOutEvent(s, EV('b1', 'dev-2', { state: 'sending', sent: 80 }))
+  assert.equal(progressOf(s.outbox[0]), 0.8)
+  applyOutEvent(s, EV('b1', 'dev-2', { state: 'queued', sent: null, attempts: 2, errorToken: 'no-overlay-route', errorCopy: '网络还没通，稍后会自动重试' }))
+  assert.equal(s.outbox[0].sent, null)
+  assert.equal(progressOf(s.outbox[0]), null)
+  assert.equal(s.outbox[0].attempts, 2)
+  assert.equal(s.outbox[0].errorCopy, '网络还没通，稍后会自动重试', '排队中也要带上人话：三态里的「自动重试」不是沉默')
+})
+
+test('progressOf：只有分母与分子都在时才画进度，且封顶 1', () => {
+  assert.equal(progressOf({ totalSize: 0, sent: null }), null)
+  assert.equal(progressOf({ totalSize: 100, sent: null }), null)
+  assert.equal(progressOf({ totalSize: 100, sent: 0 }), 0, '0 是「刚开始」，不是「没有进度可报」')
+  assert.equal(progressOf({ totalSize: 100, sent: 25 }), 0.25)
+  assert.equal(progressOf({ totalSize: 100, sent: 120 }), 1, '对端 Resume 给的 offset 可能超过本地 total：封顶，不画 120%')
+})
+
+test('setOutbox 保留同键进度，新键从零开始', () => {
+  const s = initialState()
+  upsertOutbox(s, [OUT('b1', 'dev-2')])
+  applyOutEvent(s, EV('b1', 'dev-2', { sent: 60 }))
+  setOutbox(s, [OUT('b1', 'dev-2', { state: 'sending' }), OUT('b2', 'dev-3')])
+  assert.equal(s.outbox[0].sent, 60)
+  assert.equal(s.outbox[0].state, 'sending')
+  assert.equal(s.outbox[1].sent, null)
+})
+
+test('timeline：收件升序，未送达的发件项排在最后，peer 过滤只认 hostname', () => {
+  const s = initialState()
+  setInbox(s, [IN('i2', 'dev-2', 200), IN('i1', 'dev-2', 100), IN('i3', 'dev-3', 300)])
+  setOutbox(s, [
+    OUT('o1', 'dev-2', { state: 'delivered', sentAt: 150 }),
+    OUT('o2', 'dev-2'),
+    OUT('o3', 'dev-3', { state: 'delivered', sentAt: 400 }),
+  ])
+  assert.deepEqual(
+    timeline(s, 'dev-2').map((x) => x.key),
+    ['in:i1', 'out:o1:dev-2', 'in:i2', 'out:o2:dev-2'],
+    '没有 sentAt 的行排在最后：会话流是聊天记录，不是队列面板',
+  )
+  assert.deepEqual(timeline(s, ALL).map((x) => x.key), [
+    'in:i1', 'out:o1:dev-2', 'in:i2', 'in:i3', 'out:o3:dev-3', 'out:o2:dev-2',
+  ], '已送达的发件项按 sentAt 插进历史，只有「还在队列里」的排到最后')
+  assert.deepEqual(timeline(s, 'dev-3').map((x) => x.dir), ['in', 'out'])
+  assert.equal(timeline(s, 'no-such-host').length, 0)
+})
+
+test('角标只有一个源：peers 快照里的 unread', () => {
+  const s = initialState()
+  applyPeers(s, [PEER('dev-2', { unread: 3 }), PEER('dev-3', { unread: 1 })])
+  assert.equal(peerUnread(s, 'dev-2'), 3)
+  assert.equal(peerUnread(s, 'dev-9'), 0, '不在名单上的设备没有角标，也不许报错')
+  assert.equal(unreadTotal(s), 4)
+})
+
+test('恢复事实取或：事件与 circle_status 字段谁先到都算（裁决 C）', () => {
+  const a = initialState()
+  applyRecovered(a)
+  applyCircle(a, CIRCLE({ recovered: false }))
+  assert.equal(a.banner, true, '事件先到的那份真相不许被后到的字段抹掉')
+  assert.equal(dismissBanner(a), undefined)
+  assert.equal(a.banner, false)
+  const b = initialState()
+  applyCircle(b, CIRCLE({ recovered: true }))
+  assert.equal(b.banner, true, '事件丢了的场合还有字段兜底')
+  const c = initialState()
+  applyCircle(c, CIRCLE({ joined: false, ready: false, currentCode: null, errorCopy: '网络还没通，稍后会自动重试' }))
+  assert.equal(c.circle.joined, false)
+  assert.equal(c.circle.errorCopy, '网络还没通，稍后会自动重试')
+  assert.equal(c.banner, false)
+})
+
+test('needsUpgrade：未知 kind 的条目显示原文摘要，不隐藏不报错', () => {
+  assert.equal(needsUpgrade(IN('a', 'dev-2', 1, { kind: 'unknown', raw: '{"kind":"video"}' })), true)
+  assert.equal(needsUpgrade(IN('b', 'dev-2', 1)), false)
+  assert.equal(needsUpgrade(OUT('c', 'dev-2', { raw: 'not json' })), true)
+})
+
+test('setActive 与 setNotice 是最小的两个 setter', () => {
+  const s = initialState()
+  setActive(s, 'dev-2')
+  assert.equal(s.active, 'dev-2')
+  setActive(s, ALL)
+  assert.equal(s.active, ALL)
+  setNotice(s, '要发的内容是空的')
+  assert.equal(s.notice, '要发的内容是空的')
+  setNotice(s, null)
+  assert.equal(s.notice, null)
+})
