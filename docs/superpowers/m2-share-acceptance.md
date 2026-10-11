@@ -59,12 +59,12 @@ grep -hE '^GATE |^GATES:|^INTEGRATION ' "$CAP"/m2-local-run*.txt
   契约行是 `BLOB <id> <绝对路径>`——第 2 列是 id、**第 3 列才是路径**
   （`crates/osctl/src/share.rs:334-335` 的 `format!("BLOB {id} {}", …)`，模块头 `:17` 与单测 `:531` 钉死该形状）。
   Task 13 的 harness 初版按第 2 列取值，于是 `[ -f "$BLOB_PATH" ]` 拿 id 当路径、恒假，G2/G2rev/G3/G4 的 blob
-  断言从写下起就做不到（`scripts/m2/integration_local.sh:66-71` 订正⑨）。
+  断言从写下起就做不到（`scripts/m2/integration_local.sh:65-69` 订正⑨）。
   ⇒ 本文档 §4 与 §5 里 `shasum -a 256 "$BLOB_PATH"` 的路径必须由 `inbox --path <id>` 的 BLOB 行取第 3 列
   （`awk '{print $3}'`，命令块里已经这么写），不得手填、也不得「看到文件在盘上」就算断言通过。
   手填、或验了「产品面文件确实在盘」就以为断言成立，都会在复跑时造出「产品绿、harness 红」的假阴性。
 - **② `RECV` 行不得在 send 终态之后即时判定。**
-  接收端**先写末帧 Ack 再 `publish_new`**（`scripts/m2/integration_local.sh:55-65` 订正⑧ 记的就是这条竞态；
+  接收端**先写末帧 Ack 再 `publish_new`**（`scripts/m2/integration_local.sh:55-63` 订正⑧ 记的就是这条竞态；
   代码面：文本臂 `crates/osshare/src/server.rs:369` ack → `:371` publish_new，
   文件臂 `:665-669` 成功 ack → 调用方 `:456` 才 publish_new），
   而发送端的 `RESULT/OUT … delivered` 由 Ack 触发 ⇒ **delivered 必然可能早于接收端的 `RECV` 契约行**。
@@ -96,9 +96,8 @@ env OSCHAT_DATA_DIR="$M/b" "$BIN/osctl" serve --share >"$M/serve_b.log" 2>&1 & B
 env OSCHAT_DATA_DIR="$M/a" "$BIN/osctl" send dev-2 "$M/1gb.bin" --wait 1200 >"$M/send.log" 2>&1; echo "EXIT=$?"
 ID=$(sed -n 's/^QUEUED \([^ ]*\) .*/\1/p' "$M/send.log" | head -1)
 env OSCHAT_DATA_DIR="$M/b" "$BIN/osctl" inbox --peer dev-1
-# BLOB 路径由 BLOB 行第 3 列取（§3.1 ①），RECV 行在有界窗内轮询读（§3.1 ②）——都不是瞬时断言
-BLOB_LINE=$(env OSCHAT_DATA_DIR="$M/b" "$BIN/osctl" inbox --path "$ID")
-echo "$BLOB_LINE"
+# BLOB 路径由 BLOB 行**第 3 列**取（`BLOB <id> <绝对路径>`），RECV 行只能在有界窗内轮询读——依据见 §3.1
+BLOB_LINE=$(env OSCHAT_DATA_DIR="$M/b" "$BIN/osctl" inbox --path "$ID"); echo "$BLOB_LINE"
 BLOB_PATH=$(printf '%s\n' "$BLOB_LINE" | awk '{print $3}')
 for i in $(seq 1 20); do grep -q "RECV .* $ID " "$M/serve_b.log" && break; sleep 1; done
 grep "RECV .* $ID " "$M/serve_b.log"
