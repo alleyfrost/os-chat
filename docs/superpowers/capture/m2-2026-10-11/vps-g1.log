@@ -6,7 +6,10 @@ G1_SEND_EXIT=0 G1_SEC=2
 --- A serve 侧相关 OUT/RESULT 行 ---
 OUT 01a12aa9-be10-72c9-99ec-0e3feb3ffebd dev-2 sending 0 - 11
 OUT 01a12aa9-be10-72c9-99ec-0e3feb3ffebd dev-2 delivered 0 - 11
---- B 侧 RECV/inbox ---
+--- B 侧 RECV（serve_b.log 原文，有界轮询至出现后采集）---
+$ grep '^RECV ' /tmp/m2vps/serve_b.log
+RECV 1 01a12aa9-be10-72c9-99ec-0e3feb3ffebd text dev-1 11 -
+--- B 侧 inbox ---
 INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME
 INBOX 01a12aa9-be10-72c9-99ec-0e3feb3ffebd text dev-1 11 1791717131275 false -
 INBOX_EXIT=0

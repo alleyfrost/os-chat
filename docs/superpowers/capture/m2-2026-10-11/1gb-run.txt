@@ -21,9 +21,11 @@ CODE_PARSED=194039
 $ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 194039 --name Studio-1GB
 joined as dev-2 10.77.0.3
 JOIN_EXIT=0
-$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   A=…
+# 订正：命令回显此处补齐——原先写成 `&   A=…` 把日志重定向与 `$!` 都省略了；
+#       下面的 A_PID/B_PID 行与 serve_a.log/serve_b.log 段正是这两者的产物。
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share >/tmp/m2-1gb/serve_a.log 2>&1 & A=$!
 A_PID=11280
-$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   B=…
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share >/tmp/m2-1gb/serve_b.log 2>&1 & B=$!
 B_PID=11281
 PRECOND_WAITED=2s
 --- serve_a.log 至此 ---
@@ -90,9 +92,9 @@ CODE_PARSED=558774
 $ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 558774 --name Studio-1GB
 joined as dev-2 10.77.0.3
 JOIN_EXIT=0
-$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   A=…
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share >/tmp/m2-1gb/serve_a.log 2>&1 & A=$!
 A_PID=11552
-$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share &   B=…
+$ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl serve --share >/tmp/m2-1gb/serve_b.log 2>&1 & B=$!
 B_PID=11553
 PRECOND_WAITED=2s
 --- serve_a.log 至此 ---

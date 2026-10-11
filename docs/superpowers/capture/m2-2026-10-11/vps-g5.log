@@ -11,6 +11,18 @@ kill 前 dev-2 online EVENT 计数基线=1
 B2_PID=12456
 FATAL: 300s 未见 online(增量) 或 id4 delivered
 T_online(轮询检出,第2次 dev-2 online)=0s 起算；T_delivered=0s；G5_ONLINE_TO_DELIVERED=0s（1s 轮询粒度；≤5s 判据只属本地门）
+--- A 侧 EVENT 全量 + STATE 的 dev-2 状态面（原始 grep，非抽段） ---
+# 订正：补达判读原来只归档了 ^(EVENT|OUT) 的 tail 40，STATE 行被模式滤掉了——
+#       而 offline 的直接可读面正是 STATE 行。下面这几条把「仅一条 online EVENT／从未 offline」
+#       从断言变成可核的原始输出。osctl 的 EVENT/OUT/STATE 行均不带时间戳。
+$ grep -n '^EVENT ' /tmp/m2vps/serve_a.log
+2:EVENT 1 dev-2 online
+$ grep -c '^EVENT ' /tmp/m2vps/serve_a.log
+1
+$ grep -ci 'offline' /tmp/m2vps/serve_a.log
+0
+$ grep '^STATE dev-2 ' /tmp/m2vps/serve_a.log | awk '{print $4}' | sort | uniq -c
+  94 online
 --- A 侧 EVENT/OUT 原文（tail 40，含 queued/sending/delivered 全链） ---
 OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 260046848
 OUT 01a12aa9-ca11-73f1-8811-d2129462813e dev-2 sending 0 - 260308992
@@ -65,7 +77,9 @@ $ pgrep -lf "/Users/alleyfrost/projects/apps/os-chat/target/release/osctl" || ec
 === END 2026-10-11 19:20:03 CST ===
 
 === 补记判读（Task 14 执行者注，非原始输出） 2026-10-11 19:21:04 CST ===
-1) 计时起点退化：B 被 kill -9 后 3s 即重启（19:15:03），落在 A 的离线判定窗（5s tick×miss3=15s）之内——A 从未产生 dev-2 offline/第二次 online EVENT（全日志仅 'EVENT 1 dev-2 online' 一条），故 FATAL 行属实：轮询等的『online 增量』事件在本案中不存在。
+1) 计时起点退化：B 被 kill -9 后 3s 即重启（19:15:03），落在 A 的离线判定窗之内——A 从未产生 dev-2 offline/第二次 online EVENT，故 FATAL 行属实：轮询等的『online 增量』事件在本案中不存在。
+   可核依据（本档「A 侧 EVENT 全量 + STATE 的 dev-2 状态面」段的原始 grep）：全文 `^EVENT ` 计数=1（唯一一条即 `EVENT 1 dev-2 online`）、`offline` 计数=0、94 条 `STATE dev-2` 状态列全为 `online`。
+   判定窗出处：`crates/osnet/src/control.rs:40-41` 默认 `tick=5s`/`miss_limit=3`、`:64-65` `stale_limit=tick×miss_limit`=15s、`:8` Offline 判定纯 tick 驱动（本轮未注入 `OSNET_HB_TICK_MS`，故 15s 是真实窗）。
 2) 补达本身发生且事件链可判读：id3/id4 均在 B 死亡窗口内以 'queued 1 write-timeout' 落 OUT 行（写超时=对端已死的真实探测），B2 回归后走 outbox 退避阶梯（attempts=1，30s 档）重试，两条均 'delivered 1'，B2 侧 RECV 1/RECV 2 逐条对应，全程无重复投递。
-3) 时间线界定：id4 于 19:15:08 入队，19:18:2x 前观测已 delivered（19:17:5x 的 serve_a.log 尾部尚为 STATE online，无新 queued）——补达落在 attempts=1 的 30s 退避档内（≤约 3 分钟，含 write-timeout 探测自身耗时），非 5s 事件驱动档。
+3) 时间线界定（原始 OUT/EVENT 行均不带时间戳，故只给归档内可核的界，不给 masked 读数）：id4 的入队命令发生在本段起首序列（段首 19:14:57 → kill -9 → sleep 5 → B 重启 19:15:03）之后；id4 的 `delivered` 行已在 serve_a.log 内，该文件末次写入时间为 19:19（执行者 `ls -la` 观察，非原始输出），本档段尾 END=19:20:03 ⇒ 补达落在「19:15:03 之后 → ≤19:19」的窗内，即 attempts=1 的 30s 退避档量级（含 write-timeout 探测自身耗时），非 5s 事件驱动档。
 4) 判读结论：延迟是『离线检测窗未触发⇒由退避重试而非 Online 冲刷完成补达』，属口径内的公网路径行为，不是事件链失效缺陷；≤5s 事件驱动补达由本地门 G5 判定（两遍 1s/2s，见 m2-local-run1/2.txt）。本条不构成门红。
