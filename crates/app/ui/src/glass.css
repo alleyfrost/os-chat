@@ -173,7 +173,6 @@ button.primary {
 .status { margin: 6px 14px 0; flex: none; color: var(--muted); font-size: 12px; }
 .muted { color: var(--muted); }
 .empty { color: var(--muted); font-size: 12px; padding: 10px 8px; }
-.slot { padding: 12px 14px; color: var(--muted); font-size: 12px; }
 
 /* —— 三栏 —— */
 .cols {
@@ -350,3 +349,16 @@ button.primary {
   border: 2px solid transparent;
   background-clip: padding-box;
 }
+
+/* —— Task 8 追加 ——
+   .filecard 的六个格子全部显式定列：某格缺席（文本条目没有 chip、收件没有重试按钮）
+   时，auto-flow 不会把后面的格子往前挪一列。 */
+.who { display: block; margin-bottom: 3px; color: var(--muted); font-size: 11px; }
+.filecard .file-name { grid-column: 1; }
+.filecard .file-size { grid-column: 2; justify-self: end; }
+.filecard .chip { grid-column: 1; }
+.filecard .act { grid-column: 2; justify-self: end; }
+
+/* 左栏用真 <button class="dev">，所以在这里把全局 button 的底色与边框退回一条列表行。 */
+.devs .dev { padding: 7px 8px; background: transparent; border: none; text-align: left; }
+.devs .dev.active { background: rgba(125, 211, 192, 0.14); }

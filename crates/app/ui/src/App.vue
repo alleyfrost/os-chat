@@ -1,6 +1,9 @@
 <script setup>
 import { computed, inject, ref } from 'vue'
 import { unreadTotal } from './state.js'
+import DeviceList from './DeviceList.vue'
+import Conversation from './Conversation.vue'
+import Composer from './Composer.vue'
 
 const store = inject('store')
 const state = store.state
@@ -79,9 +82,9 @@ async function join() {
     >{{ state.circle.errorCopy }}</p>
 
     <div class="cols">
-      <aside class="panel col-left"><p class="slot">设备列表（Task 8）</p></aside>
-      <main class="panel col-main"><p class="slot">会话流（Task 8）</p></main>
-      <footer class="panel col-composer"><p class="slot">发送框（Task 8）</p></footer>
+      <aside class="panel col-left"><DeviceList /></aside>
+      <main class="panel col-main"><Conversation /></main>
+      <footer class="panel col-composer"><Composer /></footer>
     </div>
   </div>
 </template>

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '../src/store.js'
 import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED } from '../src/ipc.js'
+import { ALL } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
 function fakeIpc(over = {}) {
@@ -211,4 +212,62 @@ test('dismissBanner 只关横幅，不碰别的状态', async () => {
   assert.equal(s.state.banner, false)
   assert.equal(s.state.inbox.length, 1, '关闭横幅不是「重新拉一遍」')
   assert.equal(s.state.notice, null, '也不写 notice')
+})
+
+const tick = () => new Promise((r) => setTimeout(r, 0))
+
+test('进入会话即读完它：all 视图不翻已读，重播不重发', async () => {
+  const ids = []
+  const { ipc, handlers } = fakeIpc({
+    inboxMarkRead: (id) => { ids.push(id); return Promise.resolve(IN(id, 'dev-2', 100, { read: true })) },
+  })
+  const s = createStore(ipc)
+  await s.start()                       // inbox 里有一条未读的 i1（dev-2）
+  s.select(ALL)
+  handlers[EV_INBOX](IN('n1', 'dev-2', 500))
+  await tick()
+  assert.deepEqual(ids, [], '全部设备视图里不自动标读——角标是给用户看的')
+  s.select('dev-2')
+  await tick()
+  assert.deepEqual(ids, ['i1', 'n1'], '进会话把它的未读一次性标掉')
+  ids.length = 0
+  handlers[EV_INBOX](IN('n1', 'dev-2', 500))
+  await tick()
+  assert.deepEqual(ids, [], '同一条重播不再发第二次 markRead')
+  handlers[EV_INBOX](IN('n2', 'dev-2', 600))
+  await tick()
+  assert.deepEqual(ids, ['n2'], '正看着会话时新到的一条也会被标掉')
+})
+
+test('后台标读失败：静默吞掉并把这条退回「已试集合」，下次状态变化再试', async () => {
+  let calls = 0
+  const { ipc } = fakeIpc({
+    inboxMarkRead: () => { calls++; return Promise.reject('条目已经不在了') },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  s.select('dev-2')
+  await tick()
+  assert.equal(calls, 1)
+  assert.equal(s.state.notice, null, '用户什么都没做，不该被一条后台失败糊一脸（同裁决 K 的口径）')
+  assert.equal(s.state.inbox[0].read, false)
+  s.select(ALL)
+  s.select('dev-2')
+  await tick()
+  assert.equal(calls, 2, '失败的那条允许重试，而不是永远标不上')
+})
+
+test('标读的回包就地翻转，角标由 Rust 补发的 peers#changed 收敛（裁决 F）', async () => {
+  const { ipc, handlers } = fakeIpc({
+    peers: () => Promise.resolve([PEER('dev-2', { unread: 1 })]),
+    inboxMarkRead: (id) => Promise.resolve(IN(id, 'dev-2', 100, { read: true })),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.peers[0].unread, 1)
+  s.select('dev-2')
+  await tick()
+  assert.equal(s.state.inbox[0].read, true)
+  handlers[EV_PEERS]([PEER('dev-2', { unread: 0 })])
+  assert.equal(s.state.peers[0].unread, 0, '前端不减计数：角标只从快照来')
 })

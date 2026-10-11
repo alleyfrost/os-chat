@@ -1,0 +1,87 @@
+<script setup>
+import { computed, inject } from 'vue'
+import { ALL, timeline, progressOf, needsUpgrade } from './state.js'
+import { formatSize, formatStamp, formatProgress } from './format.js'
+
+const store = inject('store')
+const host = inject('host')
+const state = store.state
+
+const items = computed(() => timeline(state))
+const names = computed(() => new Map(state.peers.map((p) => [p.hostname, p.displayName || p.hostname])))
+
+// 状态词是**界面标签**（spec §9 的三态），不是 ShareToken 那张错误文案表；
+// 失败那半句的人话只来自 Rust 下发的 errorCopy（裁决 3），这里不翻译 token。
+const LABEL = { queued: '排队中', sending: '发送中', delivered: '已送达', failed: '失败' }
+const chipText = (row) =>
+  row.state === 'failed' && row.errorCopy ? `失败：${row.errorCopy}` : LABEL[row.state] ?? row.state
+
+const sizeOf = (it) => (it.dir === 'in' ? it.row.size : it.row.totalSize)
+// 百分比串只住 format.js：这里要的是 CSS 宽度，所以直接取它的产物（同一个单源）。
+const barWidth = (row) => formatProgress(progressOf(row) ?? 0)
+
+function who(it) {
+  const r = it.row
+  if (it.dir === 'in') return names.value.get(r.fromHostname) || r.fromDisplay
+  return names.value.get(r.target) || r.target
+}
+
+// 队列里的发件项没有 sentAt（Task 6 的 timeline 把它排到最后），所以「待发送」而不是时间。
+function stampOf(it) {
+  if (it.dir === 'in') return formatStamp(it.row.receivedAt)
+  return it.row.sentAt ? formatStamp(it.row.sentAt) : '待发送'
+}
+
+// raw 只给摘要：整段 meta_json 可能很长，会话流不是十六进制查看器（spec §7「显示原文摘要」）。
+function snippet(raw) {
+  const s = String(raw ?? '')
+  return s.length > 160 ? `${s.slice(0, 160)}…` : s
+}
+
+async function saveAs(row) {
+  const dest = await host.chooseDest(row.fileName || row.id)
+  if (dest) await store.saveTo(row.id, dest)
+}
+</script>
+
+<template>
+  <div class="stream">
+    <p v-if="items.length === 0" class="empty">还没有消息。发一条试试。</p>
+
+    <div v-for="it in items" :key="it.key" class="bubble" :class="it.dir">
+      <span v-if="state.active === ALL" class="who">{{ who(it) }}</span>
+
+      <!-- 未知 kind / meta 坏掉：原文摘要 + 升级提示，不隐藏不报错（spec §7）。
+           这一支必须在 kind 分支**之前**，否则「读不懂」会被画成「一个已送达的文件」。 -->
+      <template v-if="needsUpgrade(it.row)">
+        <p class="upgrade">不认识的条目类型，这条要更新版本才能读。</p>
+        <p class="raw">{{ snippet(it.row.raw) }}</p>
+      </template>
+
+      <template v-else-if="it.row.kind === 'text'">{{ it.row.text }}</template>
+
+      <template v-else>
+        <div class="filecard">
+          <span class="file-name">{{ it.row.fileName || '（未命名文件）' }}</span>
+          <span class="file-size">{{ formatSize(sizeOf(it)) }}</span>
+
+          <div v-if="it.dir === 'out' && progressOf(it.row) != null" class="bar">
+            <i :style="{ width: barWidth(it.row) }"></i>
+          </div>
+
+          <span v-if="it.dir === 'out'" :class="`chip ${it.row.state}`">{{ chipText(it.row) }}</span>
+          <button v-else-if="it.row.hasBlob" class="act" @click="saveAs(it.row)">另存到…</button>
+          <span v-else></span>
+
+          <button
+            v-if="it.dir === 'out' && it.row.state === 'failed'"
+            class="act"
+            @click="store.retry(it.row.id, it.row.target)"
+          >重试</button>
+        </div>
+      </template>
+
+      <span class="stamp">{{ stampOf(it) }}</span>
+    </div>
+  </div>
+</template>

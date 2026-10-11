@@ -1,0 +1,32 @@
+// crates/app/ui/src/host.js
+// 「窗口这台机器能做的事」的注入缝：选文件、另存目录、拖拽进窗。
+// 和 ipc.js 同一套纪律——本文件**不** import 任何东西，`open`/`save`/`onDragDropEvent` 由 main.js 注进来，
+// 于是它能在 node --test 里被假实现驱动（裁决 I）。组件只 inject('host')，永远碰不到 @tauri-apps/api。
+
+export function makeHost({ openDialog, saveDialog, onDragDrop }) {
+  return {
+    // 附件：单选一个文件。绝对路径直接进 `send_file(path)`——webview 不读文件内容，
+    // 读的是 Rust 侧（Plan A 的 Job::file 流式算 sha256+size），所以这里不需要任何 File 对象。
+    async pickPath() {
+      const p = await openDialog({ multiple: false, directory: false })
+      return typeof p === 'string' && p.length > 0 ? p : null
+    },
+
+    // 另存：把条目里的文件名当建议名递进去（defaultPath 不是目录时就是保存面板的文件名输入框）。
+    // 目标目录由系统面板决定，Rust 侧再检查「不许存回数据目录」（Task 5 的 outside_data_dir）。
+    async chooseDest(name) {
+      const p = await saveDialog({ defaultPath: name })
+      return typeof p === 'string' && p.length > 0 ? p : null
+    },
+
+    // 拖拽：四类 DragDropEvent 归一成 {phase, paths}。over/leave 在类型定义里**没有** paths 字段，
+    // 所以 paths 一律兜成数组；认不出的 type 当 leave——宁可收起遮罩，也不要在发不出去时还画着「松手就发」。
+    async onDrop(handler) {
+      return onDragDrop((ev) => {
+        const t = ev && ev.type
+        const phase = t === 'enter' || t === 'over' || t === 'drop' ? t : 'leave'
+        handler({ phase, paths: Array.isArray(ev && ev.paths) ? ev.paths : [] })
+      })
+    },
+  }
+}

@@ -2,7 +2,7 @@
 // 本文件是前端唯一持有 vue 依赖的地方（reactive 只是「让状态可变并被组件追踪」）。
 // ipc 从外面注入：测试给假实现，main.js 给真实现（裁决 I）。
 
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED } from './ipc.js'
 import * as S from './state.js'
 
@@ -76,6 +76,34 @@ export function createStore(ipc) {
       if (r.value.joined) await pull()
     }
   }
+
+  // spec §7 的未读角标要能自己收掉：进入某个会话 = 读完它。
+  // 三条口径：
+  // 1. `all` 视图不翻已读——那里的角标是「几个会话有新鲜事」的汇总，自动清零等于抹掉左栏唯一的信息。
+  // 2. 后台动作，失败静默（用户什么都没做，红字是噪音），但把这条从 marked 里退回，下次状态变化再试。
+  // 3. marked 只防同一会话内的重复请求；行的 read 以库的回包为准（Task 5 的 inbox_mark_read 返回更新后的条目）。
+  const marked = new Set()
+  async function markOne(id) {
+    try {
+      const row = await ipc.inboxMarkRead(id)
+      if (row) S.upsertInbox(state, row)
+    } catch {
+      marked.delete(id)
+    }
+  }
+
+  // watch 建在组件作用域之外，所以不会自动停——但它只引用本 store 自己的 state，
+  // store 不可达时整张图一起回收，测试里反复 createStore 不会攒下全局监听。
+  watch(
+    () => state.inbox.filter((r) => !r.read && state.active !== S.ALL && r.fromHostname === state.active),
+    (rows) => {
+      for (const r of rows) {
+        if (marked.has(r.id)) continue
+        marked.add(r.id)
+        void markOne(r.id)
+      }
+    },
+  )
 
   // 入网两条路径的共同体：命令内部已经 bootstrap，回包就是最新 circle_status（Task 5）。
   // 返回 ready 给按钮决定要不要转圈——`ready=false` 是「正在重试」，不是失败。
