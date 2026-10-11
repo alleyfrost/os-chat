@@ -583,3 +583,130 @@ async fn wait_ready_reflects_actual_bind() {
     drop(busy);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---- Task 13 实跑发现 C：末帧 Ack 的写结果不得决定收件事件是否发布 ----
+//
+// 集成实跑的形态：接收端把文件收完、校验、rename、入库都成功，发送端也收到了末帧
+// Ack（OUT delivered），但接收端 serve 的 stdout 里**没有 RECV 行**——因为
+// `receive_file` 尾部对末帧 Ack 用 `?` 上抛：hub 中转的背压让 Ack 写 future 在
+// 2s 写超时边界被取消（字节已发出，future 仍算失败），Err 路径直接跳过 publish_new。
+// 文本臂不受此影响，因为它对 ack 是 `let _ =` best-effort——本测试把文件臂钉到
+// 与文本臂同源的事实语义：**入库成功 ⇒ 事件必发**，Ack 写失败只是网络尾段故障，
+// 由发送端按 spec §4.4 的幂等重传（already_had）补确认，不由事件链买单。
+
+use async_trait::async_trait;
+use osnet::error::OsnetError;
+use osnet::transport::{BoxedListener, Listener};
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+/// 包装写半：**第二帧** Ack（末帧确认）的写永远挂起不返回（不唤醒），模拟
+/// 「写 future 活到超时被取消」。第一帧 Ack（握手 ack1）照常放行，
+/// 保证测试走的是「传输已完成、只差末帧 Ack 落笔」这条真实分支。
+struct SecondAckStall {
+    inner: BoxedWrite,
+    acks_forwarded: usize,
+}
+
+impl tokio::io::AsyncWrite for SecondAckStall {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        // encode_frame 把 payload 整段交给一次 write_all：ShareMsg 是内部标签序列化，
+        // Ack 的 JSON 以 {"type":"ack" 开头。
+        if buf.starts_with(b"{\"type\":\"ack\"") {
+            if me.acks_forwarded == 1 {
+                return Poll::Pending; // 末帧 Ack：永不完成，send_msg 的 timeout 是唯一出口
+            }
+            me.acks_forwarded += 1;
+        }
+        Pin::new(&mut me.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+struct StallListener {
+    inner: BoxedListener,
+}
+
+#[async_trait]
+impl Listener for StallListener {
+    async fn accept(&mut self) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        let (r, w) = self.inner.accept().await?;
+        Ok((r, Box::new(SecondAckStall { inner: w, acks_forwarded: 0 })))
+    }
+}
+
+/// 真回环 TCP（握手与字节流都是实的），只把 accept 出来的写半包一层「末帧 Ack 挂起」。
+struct StallTransport {
+    inner: TcpTransport,
+}
+
+#[async_trait]
+impl Transport for StallTransport {
+    async fn dial(
+        &self,
+        dst: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        self.inner.dial(dst, timeout).await
+    }
+    async fn bind(
+        &self,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<BoxedListener, OsnetError> {
+        Ok(Box::new(StallListener { inner: self.inner.bind(port, timeout).await? }))
+    }
+}
+
+#[tokio::test]
+async fn file_receive_publishes_event_when_final_ack_write_stalls() {
+    let dir = common::temp_dir("srv-ackstall");
+    let store = Arc::new(Store::open(&dir).await.unwrap().store);
+    let port = reserve_port();
+    let server = ShareServer::start_with(
+        Arc::new(StallTransport { inner: TcpTransport::new() }),
+        store.clone(),
+        port,
+        fast_timeouts(),
+    );
+    common::wait_listening(port).await;
+    let mut ev = server.subscribe();
+
+    let content: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    let (mut r, mut w) = dial(port).await;
+    let offset = file_handshake(&mut r, &mut w, "ack-stall-1", &content, "s.bin").await;
+    assert_eq!(offset, 0);
+    stream_from(&mut w, &content, offset).await;
+    // 不再读末帧 Ack（它永远写不出来）。入库已经完成——事件必须照发。
+    let got = tokio::time::timeout(Duration::from_secs(3), ev.recv()).await;
+    match got {
+        Ok(Ok(n)) => {
+            assert_eq!(n.id, "ack-stall-1");
+            assert_eq!(n.kind, "file");
+            assert_eq!(n.size, content.len() as i64);
+            assert!(n.blob_path.is_some(), "文件事件必须带 blob 路径");
+        }
+        Ok(Err(e)) => panic!("事件通道异常: {e}"),
+        Err(_) => panic!(
+            "末帧 Ack 写挂起后没有发布收件事件——publish_new 被 Ack 写结果绑定了；\
+             RECV 契约行（Task 13 G2/G3/G4）会因此整类丢失"
+        ),
+    }
+    // 入库事实同样必须成立（与事件同源，不该靠重传再走一遍）。
+    let row = store.inbox_get("ack-stall-1").await.unwrap().unwrap();
+    assert_eq!(row.kind, "file");
+    drop((r, w));
+    server.stop();
+    std::fs::remove_dir_all(&dir).ok();
+}

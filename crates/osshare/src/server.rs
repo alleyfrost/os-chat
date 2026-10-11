@@ -658,10 +658,17 @@ impl ShareServer {
                 received as i64,
                 Some(path.clone()))
             .await?;
-        if inserted {
-            self.ack(w, true, false, None).await?;
+        // Task 13 实跑发现：末帧 Ack 与文本臂同构，都是**尽力而为的写**——此刻收件事实
+        // 已原子成立（校验通过 + rename 入库 + inbox_insert 成功），Ack 写超时/断连是
+        // 网络尾段故障，不得反向吞掉收件事件（RECV 契约行的唯一来源）。发送端读不到
+        // Ack 时按 spec §4.4 走幂等重传拿 already_had 补确认，这条恢复路径与发布无关。
+        let acked = if inserted {
+            self.ack(w, true, false, None).await
         } else {
-            self.ack(w, true, true, None).await?;
+            self.ack(w, true, true, None).await
+        };
+        if let Err(e) = acked {
+            tracing::warn!("share ack tail {id}: {e}: {}", e.detail);
         }
         Ok((received as i64, path))
     }
