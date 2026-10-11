@@ -177,11 +177,15 @@ impl ShareClient {
         out
     }
 
-    async fn attempt(
+    /// 订正（Task 7）：brief 原样在 `attempt`/`stream_file` 里把进度类型写成
+    /// `&mut dyn FnMut(u64)`——trait object 不是 `Send`，`send_with` 的 future 因此整体
+    /// 不 `Send`，outbox 无法把一次传输 `tokio::spawn` 进 Send 任务（future cannot be sent）。
+    /// 改回泛型 + `Send` 约束；`send_with` 对外签名本来就是泛型，call site 无一受影响。
+    async fn attempt<F: FnMut(u64) + Send>(
         &self,
         dst: SocketAddr,
         job: &Job,
-        progress: &mut dyn FnMut(u64),
+        progress: &mut F,
     ) -> Result<Report, ShareError> {
         // 两半持有到本函数末尾：A9 禁止提前 drop 写半，也绝不 shutdown。
         let (mut r, mut w) = self
@@ -251,13 +255,13 @@ impl ShareClient {
     }
 
     /// 从 offset 起把剩余字节按 ≤MAX_CHUNK 分片推出去。
-    async fn stream_file(
+    async fn stream_file<F: FnMut(u64) + Send>(
         &self,
         w: &mut BoxedWrite,
         path: &Path,
         total_size: u64,
         offset: u64,
-        progress: &mut dyn FnMut(u64),
+        progress: &mut F,
     ) -> Result<u64, ShareError> {
         let mut file = std::fs::File::open(path)
             .map_err(|e| ShareError::io(e.kind(), format!("open {path:?}: {e}")))?;

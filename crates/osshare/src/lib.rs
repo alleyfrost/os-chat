@@ -4,6 +4,7 @@
 pub mod client;
 pub mod config;
 pub mod error;
+pub mod outbox;
 pub mod server;
 pub mod store;
 pub mod wire;
@@ -11,8 +12,8 @@ pub mod wire;
 pub use client::{hash_file, new_id, Job, Report, ShareClient};
 pub use config::{data_dir, SavedConfig, CONFIG_FILE};
 pub use error::{user_copy, ShareError};
+pub use outbox::{
+    is_terminal, job_from_row, Outbox, PeerResolver, RosterResolver, StateEvent, Target,
+};
 pub use store::{now_ms, InboxRow, Opened, OutRow, OutState, Store};
 pub use wire::{chunk_buf, recv_frame, send_bin, send_msg, Timeouts, MAX_CONCURRENT_TRANSFERS};
-
-// 后续任务逐个打开：
-// pub mod outbox;  Task 7

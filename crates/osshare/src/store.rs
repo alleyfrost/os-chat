@@ -351,6 +351,9 @@ impl Store {
             .bind(r.error_token.clone()).bind(r.attempts).bind(r.next_retry_at).bind(r.sent_at);
             // 订正：brief 用 fetch_optional 检查插入——INSERT 无结果集恒为 None，成功入库也会误报；
             // 按 brief 自己的报错文案（rows_affected）改为 execute + rows_affected 判定。
+            // Task 7 裁决 2：这里的「重复即硬错」与 inbox_insert 的幂等 Ok(false) 是刻意不对称——
+            // inbox 重复是远端重发的合法协议事件，outbox 重复 (id,target) 键只能是本地调用方 bug
+            // （静默 upsert 会把在传行的状态洗掉）；Target::All 的展开侧已去重，正常路径撞不到这里。
             let ins = q.execute(&mut *tx).await.map_err(|e| ShareError::storage(e.to_string()))?;
             if ins.rows_affected() == 0 {
                 return Err(ShareError::storage("outbox insert returned no rows_affected"));
