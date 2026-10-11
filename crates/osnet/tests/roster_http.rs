@@ -2,11 +2,14 @@
 //! 起在 127.0.0.1 临时端口（listener.local_addr()），驱动真实轮询/seen 链路。
 //! 无 easytier 实例：只验证 roster 客户端 ↔ 服务端契约（shapes / Bearer / delta）。
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use osnet::roster::{RosterConfig, RosterSync};
 use serde_json::json;
 use sqlx::Row;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 async fn serve_intro() -> (String, intro_svc::Db) {
@@ -82,11 +85,15 @@ async fn roster_sync_polls_real_intro_svc() {
     let guest_token = redeem_device(&http, &base, &code, "Guest").await;
 
     // RosterSync(dev-2 视角) spawn → 5s 内看到两台
-    let rs = RosterSync::new(RosterConfig {
-        intro_url: base.clone(),
-        network_name: network_name.clone(),
-        device_token: guest_token.clone(),
-    });
+    // 客户端视角：节流窗口取 50ms（生产默认 5s 由 with_min_interval 的单测覆盖）
+    let rs = RosterSync::with_min_interval(
+        RosterConfig {
+            intro_url: base.clone(),
+            network_name: network_name.clone(),
+            device_token: guest_token.clone(),
+        },
+        Duration::from_millis(50),
+    );
     let task = rs.clone().spawn();
     wait_devices(&rs, 2, 2).await;
     assert_eq!(rs.version(), 2, "create(1) + redeem(+1) → v2");
@@ -169,5 +176,83 @@ async fn roster_sync_polls_real_intro_svc() {
     let j: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(j["version"].as_u64().unwrap(), 3);
 
+    drop(task);
+}
+
+/// 只用来**数请求次数**的 canned HTTP 服务：`connection: close` 逼 reqwest 每请求重连，
+/// 于是「一次 accept == 一次客户端请求」。响应体对 roster/seen 都合法（serde 忽略多余字段）。
+async fn counting_roster_server() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let count = hits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let count = count.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 512];
+                // 读到请求头结束符就够（两个端点都无需要 body 才能回 200）
+                while let Ok(n) = sock.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                count.fetch_add(1, Ordering::Relaxed);
+                let body = r#"{"version":1,"devices":[]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, hits)
+}
+
+/// 卫生包 item 1：`poll_now()` 窗口内不得放大请求，但唤醒不得丢。
+#[tokio::test]
+async fn poll_now_is_throttled_but_wake_is_not_lost() {
+    let (addr, hits) = counting_roster_server().await;
+    let rs = RosterSync::with_min_interval(
+        RosterConfig {
+            intro_url: format!("http://{addr}"),
+            network_name: "oschat-throttle".into(),
+            device_token: "tok".into(),
+        },
+        Duration::from_secs(2), // 窗口 >> 用例内所有等待，节流态才好断言
+    );
+    let task = rs.clone().spawn();
+
+    // 第一轮 = GET roster + POST seen = 2 次请求
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while hits.load(Ordering::Relaxed) < 2 {
+        assert!(std::time::Instant::now() < deadline, "first round never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let base = hits.load(Ordering::Relaxed);
+
+    // 连点 10 次：300ms 内一次新请求都不该发出去（窗口 2s 未到期）
+    for _ in 0..10 {
+        rs.poll_now();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        base,
+        "poll_now x10 amplified requests inside the throttle window"
+    );
+
+    // 但唤醒不丢：窗口结束必须自己补拉一次（不是等 60s 周期）
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while hits.load(Ordering::Relaxed) <= base {
+        assert!(std::time::Instant::now() < deadline, "throttled wake was lost");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     drop(task);
 }

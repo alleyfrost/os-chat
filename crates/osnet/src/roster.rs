@@ -5,8 +5,8 @@
 //! seen 上报（`POST /v1/devices/me/seen`，Bearer）与轮询同周期，维持 last_seen_at。
 
 use std::net::Ipv4Addr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tokio::sync::{watch, Notify};
@@ -17,6 +17,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 /// 单次 HTTP 请求超时（brief：5s request timeout）。
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// `poll_now()` 的最小实拉间隔（spec §8.1）。窗口内的重复唤醒折算成「窗口结束再拉」：
+/// 既不高频放大请求，也不丢唤醒——最坏延后一个窗口，远好于退回 60s 周期。
+pub const MIN_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct DeviceRow {
@@ -48,15 +51,24 @@ type RosterState = (u64, Vec<DeviceRow>);
 
 pub struct RosterSync {
     cfg: RosterConfig,
-    state_tx: watch::Sender<RosterState>,
+    /// `pub(crate)`：同 crate 的名单注入点（roster.rs 单元 + lib.rs 卫生包用例）。
+    pub(crate) state_tx: watch::Sender<RosterState>,
     /// 同一 channel 的接收侧：同步 borrow 读最新值，也供 OverlayPeerSource 订阅变更。
     state: watch::Receiver<RosterState>,
     poll: Notify,
+    /// 最近一次「放行实拉」的时刻 = 节流窗口原点（`None` = 还没拉过，首轮不受限）。
+    last_wake: Mutex<Option<Instant>>,
+    min_interval: Duration,
     http: reqwest::Client,
 }
 
 impl RosterSync {
     pub fn new(cfg: RosterConfig) -> Arc<Self> {
+        Self::with_min_interval(cfg, MIN_POLL_INTERVAL)
+    }
+
+    /// 节流窗口可注入：集成测试用 50ms 保留「连点即连拉」节奏，生产走 `new()` 的 5s。
+    pub fn with_min_interval(cfg: RosterConfig, min_interval: Duration) -> Arc<Self> {
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .build()
@@ -67,13 +79,17 @@ impl RosterSync {
             state_tx,
             state,
             poll: Notify::new(),
+            last_wake: Mutex::new(None),
+            min_interval,
             http,
         })
     }
 
-    /// 唤醒轮询循环立即拉一次（RosterHint / seen 版本超前时）。
+    /// 唤醒轮询循环立即拉一次（RosterHint / 陌生 hostname / seen 版本超前 / 入网 redeem）。
+    /// `notify_one` 而非 `notify_waiters`：循环正忙于一次 HTTP 轮时，唤醒必须记账。
+    /// 请求放大由 `spawn` 循环的节流窗口兜（`min_interval`），这里可以放心连点。
     pub fn poll_now(&self) {
-        self.poll.notify_waiters();
+        self.poll.notify_one();
     }
 
     pub fn version(&self) -> u64 {
@@ -102,6 +118,20 @@ impl RosterSync {
         tokio::spawn(async move {
             let mut failed_rounds = 0u32;
             loop {
+                // 节流：距上次放行不足 min_interval → 先睡到窗口结束再回顶部复查。
+                // 这一觉只等不发，所以「放大上界 = 每窗口一次」和「唤醒不丢」同时成立；
+                // 连点 poll_now 时多余的 permit 也只会反复缩短这一觉，不会多拉一次。
+                let last = *self.last_wake.lock().unwrap();
+                if let Some(gap) = last.map(|t| self.min_interval.saturating_sub(t.elapsed())) {
+                    if !gap.is_zero() {
+                        tokio::select! {
+                            () = tokio::time::sleep(gap) => {}
+                            () = self.poll.notified() => {}
+                        }
+                        continue;
+                    }
+                }
+                *self.last_wake.lock().unwrap() = Some(Instant::now());
                 match self.poll_once().await {
                     Ok(changed) => {
                         failed_rounds = 0;
