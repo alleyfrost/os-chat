@@ -2,3 +2,9 @@
 resolver = "2"
 members = ["crates/osshare-proto", "crates/osshare", "crates/osnet", "crates/intro-svc", "crates/osctl", "crates/app"]
 exclude = ["probe"]
+
+# Cargo.lock 在这里是源文件，不是产物，别删也别重新生成：
+# tauri 的 Linux 子树把 glib-macros 拉进来（只接受 proc-macro-crate 2.x），而 2.0.1/2.0.2
+# 硬 pin toml_datetime =0.6.3，会把 easytier 依赖的 rust-i18n / toml 一起换版本。
+# 实测：删掉 Cargo.lock 重解析，或对本 workspace 跑裸 `cargo update`，都会选出一组编不过的
+# 宏依赖（E0432，报错指向 easytier 而不是 tauri）。要升级只准 `cargo update -p <单个>` + 全测试。

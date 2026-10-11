@@ -3,9 +3,23 @@ name = "app"
 version = "0.1.0"
 edition = "2021"
 
+# icons/icon.png（171B 的 64x64 占位）是编译期必需品，不是发布资产：
+# tauri-codegen 对非 Windows 目标无条件 find_icon("icons/icon.png") 再内嵌，
+# 路径相对 tauri.conf.json 所在目录（crates/app），缺文件 = generate_context! 编译失败。
+# 真图标与 .app/.dmg 归 M4（spec §1 出界），所以 bundle.active 仍是 false。
+
 [lib]
 name = "app"
 crate-type = ["lib"]
+
+[features]
+# 生产构建必须显式开这条：tauri-macros 里 `dev = cfg!(not(feature = "custom-protocol"))`，
+# 不开时 debug 与 release 都走 dev 分支——generate_context! 嵌入空资产、窗口永远加载 devUrl，
+# 裸 release 二进制起来就是白屏（没人在 1420 上服务）。
+# 发布门（Task 10）：先 npm --prefix crates/app/ui run build，再
+# cargo build --release -p app --features custom-protocol
+# —— 开了这条 frontendDist 才会被编译期读取，dist 缺失或路径错都是编译 panic 而非运行时白屏。
+custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
