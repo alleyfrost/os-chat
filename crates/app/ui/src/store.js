@@ -133,10 +133,14 @@ export function createStore(ipc) {
     async sendText(target, body) {
       const r = await attempt(() => ipc.sendText(target, body))
       if (r.ok && r.value) S.upsertOutbox(state, r.value)
+      // 返回值可判定：Composer 拿它决定清不清草稿——失败清草稿就是丢用户的输入。
+      // notice 已由 attempt 写好（裁决 3：组件不拼第二处文案），这里只出成败。
+      return r.ok
     },
     async sendFile(target, path) {
       const r = await attempt(() => ipc.sendFile(target, path))
       if (r.ok && r.value) S.upsertOutbox(state, r.value)
+      return r.ok
     },
     async markRead(id) {
       const r = await attempt(() => ipc.inboxMarkRead(id))

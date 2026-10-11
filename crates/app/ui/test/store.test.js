@@ -110,6 +110,28 @@ test('用户动作失败：人话进 notice，状态不动；下一次成功动�
   assert.equal(s.state.peers[0].unread, 4, 'refreshPeers 用的是 roster_refresh 的回包')
 })
 
+// Task 8 修复轮 1：Composer 只在 sendText 返回 true 时清草稿，前提是返回值可判定。
+// 上面那条钉的是「状态不动」，这两条钉的是「返回值可判定」——正反各一，别合并。
+test('发送失败：sendText 返回 false，人话进 notice，outbox 不产生卡片', async () => {
+  const { ipc } = fakeIpc({ sendText: () => Promise.reject('没有可达的组员设备') })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.sendText('all', 'hi')
+  assert.equal(ok, false, '失败必须能从返回值判定，否则 Composer 会无条件清掉草稿')
+  assert.equal(s.state.notice, '没有可达的组员设备', 'notice 仍由 attempt 写人话（裁决 3：不许第二处文案）')
+  assert.equal(s.state.outbox.length, 1, '失败不产生卡片——清单里只剩 start 拉的 o9')
+})
+
+test('发送成功：sendText 返回 true 且回包卡片进 outbox', async () => {
+  const { ipc } = fakeIpc({ outboxList: () => Promise.resolve([]) })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.sendText('all', 'hi')
+  assert.equal(ok, true)
+  assert.equal(s.state.outbox.length, 1, 'fakeIpc 默认的 o1 回包卡片进了列表')
+  assert.equal(s.state.outbox[0].id, 'o1')
+})
+
 test('createCircle 成功后补拉三张表，事件监听只注册一次', async () => {
   let onCalls = 0
   const handlers = {}

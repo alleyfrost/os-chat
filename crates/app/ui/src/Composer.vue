@@ -23,8 +23,10 @@ const canSend = computed(() => state.circle.ready && body.value.trim().length > 
 async function send() {
   if (!canSend.value) return
   const text = body.value
-  await store.sendText(state.active, text)
-  body.value = ''
+  const ok = await store.sendText(state.active, text)
+  // 只在发成功时清草稿：sendText 走 attempt 咽掉 reject（人话已进 notice，组件不拼第二处文案，裁决 3），
+  // 失败若照清就是丢用户输入——修复轮 1 的 Important。失败时光标/文本留在原地。
+  if (ok) body.value = ''
 }
 
 async function attach() {
