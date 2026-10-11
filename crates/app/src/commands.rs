@@ -87,7 +87,14 @@ fn resolve_anchored(p: &Path) -> PathBuf {
 /// 而这条检查要堵的恰恰是被注入的 webview 覆盖自己凭证文件，所以它**读文件系统**（这正是目的，
 /// 不是疏漏；brief 里「两道检查都是纯函数」对本函数不再成立）。
 /// 比较仍走 `Path::starts_with`（按分量不比字符串），`/tmp/oschat` 与 `/tmp/oschat-2` 不混为一谈。
+/// 另有一条 fail-closed 前置：含 `..` 的 dest 一律判「不许写」（见函数内注释）。
 fn outside_data_dir(dir: &Path, dest: &Path) -> bool {
+    // `..` 一律拒：resolve_anchored 的剥尾循环在「`..` 挂在还不存在的目录后面」时会退化成词法比较，
+    // 而 save_to 自己的 create_dir_all 随后就把那个目录建出来——词法放行等于把凭证交给内核去解析。
+    // 保存面板给出的路径永远不含 `..`，所以这条 fail-closed 不会误伤真实用户操作。
+    if dest.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
     let dir = resolve_anchored(dir);
     let dest = resolve_anchored(dest);
     !dest.starts_with(&dir)
@@ -428,6 +435,25 @@ mod tests {
             assert!(
                 !outside_data_dir(&data, &escape.join("oschat.toml")),
                 "符号链接不许绕过裁决 H"
+            );
+            std::fs::remove_dir_all(&base).ok();
+        }
+        // `..` 挂在**还不存在**的目录后面（Fix round 2 的 PoC）：剥尾循环走到 `<base>/missing/..` 时
+        // `file_name()` 给 None 而 break，那截前缀的 `canonicalize()` 又因 `missing` 不存在而 ENOENT 失败，
+        // 于是 resolve_anchored 退化成词法结果；词法上 `missing` 这一列与数据目录对不上 → 判「外」→ 放行，
+        // 而 save_to 自己的 `create_dir_all` 紧接着把 `missing` 建出来，内核在 open 时解析 `..`，
+        // 写入就落在数据目录里的凭证文件上。这一步不需要竞态，也不需要本机写权限。
+        {
+            let base = std::env::temp_dir().join(format!("oschat-h-dotdot-{}", std::process::id()));
+            std::fs::remove_dir_all(&base).ok();
+            std::fs::create_dir_all(&base).unwrap();
+            let data = base.join("data");
+            std::fs::create_dir_all(&data).unwrap();
+            // `missing` 故意不建——它正是由 save_to 的 create_dir_all 建出来的那一级。
+            let dest = base.join("missing").join("..").join("data").join("oschat.toml");
+            assert!(
+                !outside_data_dir(&data, &dest),
+                "`..` 拼在尚不存在的目录后面不许绕过裁决 H"
             );
             std::fs::remove_dir_all(&base).ok();
         }
