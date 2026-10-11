@@ -73,6 +73,9 @@ impl HeartbeatConfig {
     }
 }
 
+/// 本地身份（hostname/display_name 两项）。derive 面：`Clone`（装配层 `ShareClient` 与 `Outbox`
+/// 都要它，见 osshare::plane）、`Debug + PartialEq`（`share_local_info ≡ net_parts().local` 的钉测用）。
+#[derive(Clone, Debug, PartialEq)]
 pub struct LocalInfo {
     pub hostname: String,
     pub display_name: String,

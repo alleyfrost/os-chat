@@ -8,8 +8,7 @@
 //! 未挂分享面时两个接收器是 `None`，`recv_or_pending` 让对应分支永不 ready——
 //! `tokio::select!` 分支不支持 `#[cfg]`/条件，与 shutdown 信号同一套处理方式。
 //!
-//! 虚IP归一化（计划文本 bug，controller 裁决）：intro-svc 返回裸 `10.77.0.n`，
-//! easytier TOML 的 `ipv4` 需要 CIDR 全文 `10.77.0.n/24` —— 在 with_osnet 补掩码。
+//! 虚IP归一化与 Osnet 组装/收尾已上移 `osshare::plane`（Plan B Task 3，本文件只是调用方）。
 //!
 //! 一次性观测的主动探测（adaptation）：设计 §4.4 pinger 单向心跳（字典序小者发），
 //! 加 roster 轮询 60s 周期——新入网者的对端（如 dev-2 观测 dev-1）在 dev-1 的名单
@@ -23,17 +22,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use osnet::{
-    HeartbeatConfig, LocalInfo, Osnet, OsnetConfig, OsnetError, PeerEvent, PeerState, RosterConfig,
-};
+use osnet::{HeartbeatConfig, Osnet, PeerEvent, PeerState};
+use osshare::plane::{friendly_osnet, start_osnet as with_osnet, stop_osnet, SharePlane};
 use osshare_proto::SHARE_PORT;
 use tokio::sync::broadcast::error::RecvError;
 
 use osshare::config::SavedConfig;
 
-use crate::share::{
-    out_line, recv_line, share_ready_line, store_recovered_line, SharePlane,
-};
+use crate::share::{out_line, recv_line, share_ready_line, store_recovered_line};
 
 /// serve STATE 快照周期（brief 钉死 5s，与 OSNET_HB_TICK_MS 无关）。
 const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
@@ -41,59 +37,6 @@ const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
 const OBSERVE_POLL: Duration = Duration::from_millis(250);
 /// peers 探测单次 ping 的短超时：够覆盖同机 RTT，不至于拖死等待循环。
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
-
-/// intro-svc 存裸 IP（`10.77.0.3`）；easytier 要 CIDR（`10.77.0.3/24`）。
-/// 已带掩码的原样通过。
-pub fn normalize_ipv4(raw: &str) -> String {
-    if raw.contains('/') {
-        raw.to_string()
-    } else {
-        format!("{raw}/24")
-    }
-}
-
-/// OsnetError → 用户文案（P4：表驱动、绝不透传上游原文；与 Task 7 friendly_error 同风格）。
-pub fn friendly_osnet(e: &OsnetError, hostname: &str) -> String {
-    match e {
-        OsnetError::Unreachable(_) => {
-            format!("设备 {hostname} 当前不可达（离线或组网未就绪），请稍后重试")
-        }
-        OsnetError::Timeout(_) => format!("设备 {hostname} 控制链路无响应（超时）"),
-        OsnetError::Handshake(_) => {
-            format!("设备 {hostname} 控制握手失败，请确认双方 osctl serve 都在运行")
-        }
-        OsnetError::Config(_) => "网络实例启动失败，请检查本机配置与网络后重试".to_string(),
-    }
-}
-
-/// 组装并拉起 Osnet（hub 拓扑）：store → OsnetConfig + RosterConfig + LocalInfo。
-/// instance_name = `{hostname}-{pid}`（同机多实例并存，M0 已证允许，虚IP 各自不同）。
-pub async fn with_osnet(store: &SavedConfig, hb: HeartbeatConfig) -> Result<Arc<Osnet>, OsnetError> {
-    let intro_url = store.intro_url.trim_end_matches('/').to_string();
-    let cfg = OsnetConfig {
-        network_name: store.network_name.clone(),
-        network_secret: store.secret.clone(),
-        hostname: store.hostname.clone(),
-        display_name: store.display_name.clone(),
-        instance_name: format!("{}-{}", store.hostname, std::process::id()),
-        virtual_ipv4: normalize_ipv4(&store.virtual_ipv4),
-        peer_uris: store.bootstrap_peers.clone(),
-        // hub 拓扑（hub-preflight R2 决策）：本机不监听物理口，一律经 hub 中转。
-        physical_listener: None,
-        intro_url: intro_url.clone(),
-        device_token: store.device_token.clone(),
-    };
-    let roster_cfg = RosterConfig {
-        intro_url,
-        network_name: store.network_name.clone(),
-        device_token: store.device_token.clone(),
-    };
-    let local = LocalInfo {
-        hostname: store.hostname.clone(),
-        display_name: store.display_name.clone(),
-    };
-    Osnet::start(cfg, roster_cfg, local, hb).await
-}
 
 // ---- 契约行格式化（单测钉格式）----
 
@@ -140,19 +83,6 @@ fn render_table(rows: &[PeerState]) -> String {
 
 fn missing_line(missing: &[String]) -> String {
     format!("未全员在线: {}", missing.join(","))
-}
-
-/// 裁决 5：每条退出路径显式 stop（否则 ControlEngine 常驻任务持 Arc<ControlEngine>，
-/// 进程带着活任务体面不了）。`Osnet::stop(self)` 按值收，需先取回 Arc 内体。
-async fn stop_osnet(osnet: Arc<Osnet>) -> Result<(), OsnetError> {
-    match Arc::try_unwrap(osnet) {
-        Ok(o) => o.stop().await,
-        Err(arc) => {
-            // 理论不可达（命令路径只持一份 Arc）；兜底至少停引擎任务。
-            arc.engine.stop();
-            Ok(())
-        }
-    }
 }
 
 // ---- serve ----
@@ -431,13 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn ipv4_normalization_appends_only_when_missing_mask() {
-        assert_eq!(normalize_ipv4("10.77.0.3"), "10.77.0.3/24");
-        assert_eq!(normalize_ipv4("10.77.0.3/24"), "10.77.0.3/24");
-        assert_eq!(normalize_ipv4("10.77.0.3/16"), "10.77.0.3/16");
-    }
-
-    #[test]
     fn event_and_state_lines_match_contract() {
         assert_eq!(event_line(3, "dev-1", true), "EVENT 3 dev-1 online");
         assert_eq!(event_line(4, "dev-2", false), "EVENT 4 dev-2 offline");
@@ -470,29 +393,6 @@ mod tests {
         assert_eq!(
             missing_line(&["dev-1".to_string(), "dev-3".to_string()]),
             "未全员在线: dev-1,dev-3"
-        );
-    }
-
-    /// P4：四类 OsnetError 全映射中文，且绝不回显上游原文。
-    #[test]
-    fn friendly_osnet_never_leaks_upstream() {
-        let upstream = "DataPlaneError { kind: NoOverlayRoute, message: \"destination ...\" }";
-        let cases = [
-            OsnetError::Unreachable(upstream.into()),
-            OsnetError::Timeout(upstream.into()),
-            OsnetError::Handshake(upstream.into()),
-            OsnetError::Config(upstream.into()),
-        ];
-        for e in cases {
-            let m = friendly_osnet(&e, "dev-1");
-            assert!(m.starts_with("设备 dev-1") || m.starts_with("网络实例启动失败"), "{m}");
-            assert!(!m.contains("DataPlaneError"), "{m}");
-            assert!(!m.contains("NoOverlayRoute"), "{m}");
-        }
-        // Config 与设备无关（start/stop 失败），不带 hostname。
-        assert_eq!(
-            friendly_osnet(&OsnetError::Config("x".into()), "dev-9"),
-            "网络实例启动失败，请检查本机配置与网络后重试"
         );
     }
 

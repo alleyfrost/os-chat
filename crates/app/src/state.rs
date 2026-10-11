@@ -25,6 +25,8 @@ pub struct Inner {
     /// `OSCHAT_DATA_DIR` 或系统配置目录下的 oschat（osshare::config::data_dir）。
     pub dir: PathBuf,
     pub hub: Mutex<Option<Arc<Hub>>>,
+    /// 分享面活体：收尾必须走 `SharePlane::stop` 的 outbox→server→prune 固定次序（Task 4 接线）。
+    pub plane: Mutex<Option<osshare::plane::SharePlane>>,
     /// bootstrap 进行中：连点「加入圈子」不得起重复的 Osnet::start。
     pub booting: AtomicBool,
     /// 恢复事实（SQLite 损坏重建）：`store#recovered` 事件的一次性兜底读法。
@@ -44,6 +46,7 @@ impl AppState {
             inner: Arc::new(Inner {
                 dir,
                 hub: Mutex::new(None),
+                plane: Mutex::new(None),
                 booting: AtomicBool::new(false),
                 recovered: AtomicBool::new(false),
                 last_error: Mutex::new(None),

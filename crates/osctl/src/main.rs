@@ -5,7 +5,8 @@
 //! - join：`joined as dev-N <ipv4>`
 //! - code refresh：`code: <6位> (expires <RFC3339 UTC>)`；revoke：`code revoked`
 //! - serve：事件行 `EVENT <seq> <hostname> online|offline` + 5s 快照 `STATE <host> <display> <online|offline> rtt=<n>ms`
-//! - serve --share：`SHARE ready port=7443`（bind 确认后才打）；损坏重建时先 `STORE recovered`
+//! - serve --share：`SHARE ready port=7443`（bind 确认后才打）；损坏重建时先 `STORE recovered`。
+//!   活体装配（bind 确认/收尾次序）的事实源在 `osshare::plane`（Plan B Task 3），本 bin 只是宿主。
 //! - serve --share 事件行：`RECV <seq> <id> <kind> <from> <size> <name|->`（收件）、
 //!   `OUT <id> <target> <state> <attempts> <token|-> <sent|->`（outbox 逐设备状态，G6）
 //! - peers：表 `HOSTNAME DISPLAY ONLINE RTT_MS LAST_ERROR`（None 打 `-`）

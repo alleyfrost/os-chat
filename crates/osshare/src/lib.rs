@@ -6,6 +6,7 @@ pub mod config;
 pub mod error;
 pub mod onboard;
 pub mod outbox;
+pub mod plane;
 pub mod server;
 pub mod store;
 pub mod wire;
@@ -17,5 +18,6 @@ pub use onboard::{create, join, refresh_code, revoke_code, Created};
 pub use outbox::{
     is_terminal, job_from_row, Outbox, PeerResolver, RosterResolver, StateEvent, Target,
 };
+pub use plane::{friendly_osnet, net_parts, normalize_ipv4, share_local_info, NetParts, SharePlane};
 pub use store::{now_ms, InboxRow, Opened, OutRow, OutState, Store};
 pub use wire::{chunk_buf, recv_frame, send_bin, send_msg, Timeouts, MAX_CONCURRENT_TRANSFERS};

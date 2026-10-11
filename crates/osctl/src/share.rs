@@ -1,4 +1,5 @@
-//! osctl 分享面装配：`serve --share` 的 ShareServer/Outbox 生命周期 + `send`/`inbox` 的契约行。
+//! osctl 分享面契约行：八类契约行的格式化 + `send`/`inbox` 两个只读写库的命令。
+//! 活体装配（`ShareServer`/`Outbox` 生命周期、bind 确认、收尾次序）在 `osshare::plane`（Plan B Task 3）。
 //!
 //! **常驻 serve 是唯一拨号者**：`osctl send` / `osctl inbox`（Task 11）只是同一份
 //! `data.sqlite` 的 SQLite 客户端——入队后由本进程 outbox 的 1s 冲刷环派发。
@@ -24,93 +25,16 @@ use std::time::Duration;
 use osnet::control::LocalInfo;
 use osnet::roster::{RosterConfig, RosterSync};
 use osnet::transport::TcpTransport;
-use osnet::Osnet;
 use osshare::client::Job;
 use osshare::client::ShareClient;
 use osshare::config::SavedConfig;
 use osshare::error::user_copy;
 use osshare::outbox::Target;
 use osshare::outbox::{Outbox, PeerResolver, RosterResolver, StateEvent};
-use osshare::server::{InboxNew, ShareServer};
+use osshare::server::InboxNew;
 use osshare::store::{InboxRow, OutRow, OutState, Opened, Store};
 use osshare::wire::Timeouts;
-use osshare_proto::{ShareToken, SHARE_PORT};
-use tokio::task::JoinHandle;
-
-/// bind 确认上限：数据面就绪后 create_listener 是本地动作，10s 拿不到就是真失败。
-const WAIT_BIND: Duration = Duration::from_secs(10);
-/// 孤儿 tmp / 过期 delivered 行的巡检周期（spec §5.3；语义单测在 Task 3，这里只是长跑期间也要收）。
-const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
-
-/// 分享面活体。`outbox`/两个接收器公开给 `run::cmd_serve` 的 select 环用。
-pub struct SharePlane {
-    server: Arc<ShareServer>,
-    pub outbox: Arc<Outbox>,
-    /// Task 3 `Store::open` 的恢复事实：true → 打一条 `STORE recovered`。
-    pub recovered: bool,
-    pub inbox_rx: tokio::sync::broadcast::Receiver<InboxNew>,
-    pub out_rx: tokio::sync::broadcast::Receiver<StateEvent>,
-    prune: JoinHandle<()>,
-}
-
-impl SharePlane {
-    /// 挂在**已起好的** Osnet 上：不新建数据面，只借 `osnet.transport`（Task 8 出口）。
-    /// 顺序即语义：Store::open → ShareServer bind 确认 → Outbox 冲刷环 → 调用方才可打 `SHARE ready`。
-    pub async fn attach(
-        osnet: &Arc<Osnet>,
-        cfg: &SavedConfig,
-        dir: &Path,
-    ) -> Result<Self, String> {
-        let Opened { store, recovered } =
-            Store::open(dir).await.map_err(|e| user_copy(e.token).to_string())?;
-        // 订正：`Store::open` 返回的是 `Opened { store: Store }`（Store 不实现 Clone），
-        // 而 ShareServer/Outbox 都收 `Arc<Store>`——brief 的 `store.clone()` 无从推导，
-        // 这里补上唯一的装箱点。
-        let store = Arc::new(store);
-        let to = Timeouts::from_env();
-        let server =
-            ShareServer::start_with(osnet.transport.clone(), store.clone(), SHARE_PORT, to);
-        if !server.wait_ready(WAIT_BIND).await {
-            server.stop();
-            return Err(format!("分享端口 {SHARE_PORT} 未能就绪（数据面未起或端口被占），请稍后重试"));
-        }
-        let client = Arc::new(ShareClient::new(
-            osnet.transport.clone(),
-            LocalInfo {
-                hostname: cfg.hostname.clone(),
-                display_name: cfg.display_name.clone(),
-            },
-            to,
-        ));
-        let resolver: Arc<dyn PeerResolver> =
-            Arc::new(RosterResolver::new(osnet.roster.clone()));
-        let outbox = Outbox::new(store, client, resolver, cfg.hostname.clone());
-        outbox.start();
-        let inbox_rx = server.subscribe();
-        let out_rx = outbox.subscribe();
-        let prune = spawn_prune(outbox.clone());
-        Ok(Self { server, outbox, recovered, inbox_rx, out_rx, prune })
-    }
-
-    /// 收尾次序：**outbox → server → prune**，之后调用方才允许停 osnet。
-    /// 前两者持 `Arc<dyn Transport>` 指向 osnet 实例——先拆数据面会让在飞任务
-    /// 对着已销毁的实例刷错误；prune 只读库，abort 无副作用。
-    pub fn stop(self) {
-        self.outbox.stop();
-        self.server.stop();
-        self.prune.abort();
-    }
-}
-
-fn spawn_prune(outbox: Arc<Outbox>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            // osctl 无 tracing subscriber（spec §9），失败只能吞：它不影响任何契约行。
-            let _ = outbox.prune().await;
-            tokio::time::sleep(PRUNE_INTERVAL).await;
-        }
-    })
-}
+use osshare_proto::ShareToken;
 
 /// `send` 等名单加载的上限。Task 8 卫生包 item 1 给 `RosterSync` 加了 `min_interval`
 /// 节流（默认 5s），所以这条等待不会放大 intro-svc 请求。
@@ -184,7 +108,7 @@ pub async fn cmd_send(
     }
 
     let Opened { store, .. } = Store::open(dir).await.map_err(|e| user_copy(e.token).to_string())?;
-    // 订正（同 SharePlane::attach）：Store 不实现 Clone，Outbox 收 Arc<Store>——唯一装箱点。
+    // 订正（同 `osshare::plane::SharePlane::attach_with`）：Store 不实现 Clone，Outbox 收 Arc<Store>——唯一装箱点。
     let store = Arc::new(store);
     let local = LocalInfo { hostname: cfg.hostname.clone(), display_name: cfg.display_name.clone() };
     let client = Arc::new(ShareClient::new(Arc::new(TcpTransport::new()), local, Timeouts::from_env()));
@@ -390,7 +314,8 @@ mod tests {
     use osshare::outbox::StateEvent;
     use osshare::server::InboxNew;
     use osshare::store::OutState;
-    use osshare_proto::ShareToken;
+    // SHARE_PORT 现在只钉契约行格式（装配侧已上移 osshare::plane）——在测试模块内导入。
+    use osshare_proto::{ShareToken, SHARE_PORT};
 
     const ID: &str = "019833dc-7f0f-7ce2-9d3a-1f2b3c4d5e6f";
 
