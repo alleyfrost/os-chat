@@ -1,0 +1,21 @@
+[package]
+name = "osshare"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+osshare-proto = { path = "../osshare-proto" }
+osnet = { path = "../osnet" }
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+anyhow = "1"
+dirs = "6"
+tracing = "0.1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v7"] }
+rand = "0.9"

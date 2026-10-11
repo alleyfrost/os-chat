@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
-use osctl::store::SavedConfig;
+use osshare::config::{data_dir, SavedConfig};
 use osnet::HeartbeatConfig;
 use rand::{distr::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
@@ -221,18 +221,6 @@ fn intro_base() -> String {
         return DEFAULT_INTRO_URL.to_string();
     }
     raw.trim_end_matches('/').to_string()
-}
-
-/// `OSCHAT_DATA_DIR`（测试注入点）或 `dirs::config_dir()/oschat`。
-fn data_dir() -> Result<PathBuf> {
-    if let Some(d) = std::env::var_os("OSCHAT_DATA_DIR") {
-        let d = PathBuf::from(d);
-        if d != PathBuf::from("") {
-            return Ok(d);
-        }
-    }
-    let base = dirs::config_dir().context("无法定位系统配置目录，请设置 OSCHAT_DATA_DIR")?;
-    Ok(base.join("oschat"))
 }
 
 // ---- 子命令 ----

@@ -1,0 +1,15 @@
+//! osshare：分享闭环纯库——帧协议落地、inbox/outbox 存储、服务端/客户端、退避冲刷。
+//! 依赖方向：osshare → osnet → easytier；本 crate 不得出现 axum / Tauri（spec §2）。
+
+pub mod config;
+pub mod error;
+
+pub use config::{data_dir, SavedConfig, CONFIG_FILE};
+pub use error::{user_copy, ShareError};
+
+// 后续任务逐个打开：
+// pub mod store;   Task 3
+// pub mod wire;    Task 4
+// pub mod server;  Task 5
+// pub mod client;  Task 6
+// pub mod outbox;  Task 7

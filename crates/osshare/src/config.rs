@@ -1,4 +1,4 @@
-//! osctl：本地存储层。`oschat.toml`（0600，原子写；数据目录 0700）保存圈子配置与设备凭证。
+//! osshare：本地存储层。`oschat.toml`（0600，原子写；数据目录 0700）保存圈子配置与设备凭证。
 
 use std::path::Path;
 
@@ -83,4 +83,17 @@ impl SavedConfig {
             .with_context(|| format!("配置文件损坏：{}", path.display()))?;
         Ok(cfg)
     }
+}
+
+/// `OSCHAT_DATA_DIR`（测试注入点）或 `dirs::config_dir()/oschat`。
+/// app 与 osctl 共用同一份圈子凭证：已入网机器必须能被任一端认出（spec §2）。
+pub fn data_dir() -> anyhow::Result<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("OSCHAT_DATA_DIR") {
+        let d = std::path::PathBuf::from(d);
+        if d != std::path::PathBuf::from("") {
+            return Ok(d);
+        }
+    }
+    let base = dirs::config_dir().context("无法定位系统配置目录，请设置 OSCHAT_DATA_DIR")?;
+    Ok(base.join("oschat"))
 }

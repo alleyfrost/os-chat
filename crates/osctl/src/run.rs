@@ -23,7 +23,7 @@ use osnet::{
 };
 use tokio::sync::broadcast::error::RecvError;
 
-use osctl::store::SavedConfig;
+use osshare::config::SavedConfig;
 
 /// serve STATE 快照周期（brief 钉死 5s，与 OSNET_HB_TICK_MS 无关）。
 const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);

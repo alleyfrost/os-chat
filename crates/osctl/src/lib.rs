@@ -1,4 +1,5 @@
-//! osctl 库入口：仅暴露 `store`（tests/store.rs 集成测试消费）；
-//! create/join/code 子命令在 main.rs（Task 8 的 serve/peers/ping 亦归此 crate）。
-
-pub mod store;
+//! osctl 库入口。
+//!
+//! M2 Task 2：本地存储层（SavedConfig/oschat.toml 0600、数据目录 0700）已上移到
+//! `osshare::config`，app 与 osctl 共用同一份圈子凭证（spec §2）；
+//! 本 crate 不再有 `store` 模块，tests/store.rs 亦随代码搬到 `crates/osshare/tests/config.rs`。
