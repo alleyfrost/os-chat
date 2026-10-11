@@ -1,4 +1,4 @@
-//! osctl 分享面装配：`serve --share` 的 ShareServer/Outbox 生命周期 + 四类契约行。
+//! osctl 分享面装配：`serve --share` 的 ShareServer/Outbox 生命周期 + `send`/`inbox` 的契约行。
 //!
 //! **常驻 serve 是唯一拨号者**：`osctl send` / `osctl inbox`（Task 11）只是同一份
 //! `data.sqlite` 的 SQLite 客户端——入队后由本进程 outbox 的 1s 冲刷环派发。
@@ -150,7 +150,8 @@ pub fn all_terminal(rows: &[OutRow]) -> bool {
 
 /// 队列生产者：展开/序列化/落行全在 `Outbox::enqueue`（Task 7），本进程不派发。
 /// 因此 `Outbox::start()` **永不调用**，`ShareClient` 里的 `TcpTransport` 永不拨号——
-/// 它是字段完备的占位（osnet 的宿主回环实现，不触 easytier），不是第二条发送路径。
+/// 它是字段完备的占位（osnet 的裸 TCP 实现，可拨任意地址，但本进程不触发；不触 easytier），
+/// 不是第二条发送路径。
 pub async fn cmd_send(
     cfg: &SavedConfig,
     dir: &Path,

@@ -1,4 +1,4 @@
-//! osctl CLI：create / join / code / serve / peers / ping。
+//! osctl CLI：create / join / code / serve / send / inbox / peers / ping。
 //!
 //! stdout 只出面向用户的契约行：
 //! - create：`circle created` + `code: <6位> (expires <RFC3339 UTC>)`
