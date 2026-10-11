@@ -31,7 +31,7 @@
 # 自清扫：trap 只 kill 本脚本亲自启动的 PID；开跑前 lsof 预检宿主口 + df 预检磁盘 ≥3.5GiB；
 #   收尾 pgrep 复核零残留。任一断言红：非零退出 + dump 全部子进程日志尾部 + 每个已入队 id 的 OUT 行。
 #
-# 相对 plan brief 的八处订正（都是装配/时序/口径修正，阈值、门序与判据一字未动）：
+# 相对 plan brief 的九处订正（都是装配/时序/口径修正，阈值、门序与判据一字未动）：
 #   ① 磁盘预检测 df -kP "$D" 而不是 df -kP . —— 本轮 1.8GB 源文件/blob/tmp 全落在 mktemp 目录，
 #      量仓库卷的可用量会的的确确量错文件系统（阈值与文案不变）。
 #   ② cleanup 的 rm -rf 加 [ -n "$D" ] && [ -d "$D" ] 守卫 —— mktemp 万一失败，空串绝不能当路径；
@@ -60,6 +60,12 @@
 #   判据、列格式、正则、门序一字不改，只把「瞬时读」换成「≤20s 内读到」。
 #   反面同治：G3/G4 的 recv_lines 跨三世代求和之前先等 ≥1 行落地，再留 2s 落定期复核 ==1
 #   ——落定期只可能让「重复入库」更容易被抓到，不会放过它。
+#
+# 列位订正（⑨，发现 C 产品修复后的复跑在 blob_of 红的真因）：brief 的 blob_of 取 awk 第 2 列，
+#   但产品契约行是 `BLOB <id> <绝对路径>`——share.rs:334 blob_line 的 format!("BLOB {id} {}")，
+#   模块头 :17 与单测 :531 都钉死这一形状，第 2 列是 id、第 3 列才是路径。取 $2 后
+#   `[ -f "$BLOB_PATH" ]` 拿 id 当路径，必然恒假 ⇒ G2/G2rev/G3/G4 的 blob 断言全体做不到。
+#   改为取 $3；判据（在盘、blobs/<id>/<name> 布局、sha256）一字未动。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -177,7 +183,7 @@ require_sha() { # require_sha <门名> <hash>
 blob_of() { # blob_of <数据目录> <id> <门名> → 全局 BLOB_PATH（`inbox --path` 的 BLOB 行；顺带证明 blob 存在）
   local dir=$1 id=$2 gate=$3
   BLOB_PATH=$(OSCHAT_DATA_DIR="$dir" "$BIN/osctl" inbox --path "$id" 2>/dev/null \
-    | awk '$1=="BLOB"{print $2}' || true)
+    | awk '$1=="BLOB"{print $3}' || true)
   [ -n "$BLOB_PATH" ] && [ -f "$BLOB_PATH" ] || fail "$gate 取不到 blob 绝对路径（id=$id dir=$dir）"
 }
 
