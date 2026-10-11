@@ -11,7 +11,7 @@
 # 宿主端口预检只管 11010/17540：**绝不 lsof 预检 7442/7443**——同机三实例各自绑 10.77.0.x:7442/7443，
 #   宿主从来没占用过，预检它们等于把本脚本自己拒跑。
 #
-# 次序钉死（顺序本身是验收标准，不许调换）：create(A) → join(B) → join(C) → 起 A/B serve。
+# 次序钉死（顺序本身是验收标准，不许调换）：create(A) → join(B) → refresh → join(C) → 起 A/B serve。
 #   serve 首拉名单即含 dev-2/dev-3（roster 60s 轮询无生产唤醒路径，M1 Task 8 评审 I-③）；
 #   若 C 在 A serve 之后才 join，G6 的 `send all` 当轮展不出 dev-3 行 → G6/G5 结构性做不到。
 #
@@ -31,7 +31,7 @@
 # 自清扫：trap 只 kill 本脚本亲自启动的 PID；开跑前 lsof 预检宿主口 + df 预检磁盘 ≥3.5GiB；
 #   收尾 pgrep 复核零残留。任一断言红：非零退出 + dump 全部子进程日志尾部 + 每个已入队 id 的 OUT 行。
 #
-# 相对 plan brief 的五处订正（都是装配/口径修正，阈值与判据一字未动）：
+# 相对 plan brief 的八处订正（都是装配/时序/口径修正，阈值、门序与判据一字未动）：
 #   ① 磁盘预检测 df -kP "$D" 而不是 df -kP . —— 本轮 1.8GB 源文件/blob/tmp 全落在 mktemp 目录，
 #      量仓库卷的可用量会的的确确量错文件系统（阈值与文案不变）。
 #   ② cleanup 的 rm -rf 加 [ -n "$D" ] && [ -d "$D" ] 守卫 —— mktemp 万一失败，空串绝不能当路径；
@@ -43,6 +43,23 @@
 #   ⑤ osctl send 的文件路径是**位置参数**（main.rs Send.path 无 #[arg(long)]，Usage: send [OPTIONS]
 #      <TARGET> [PATH]），brief 原文的 `--path` 会被 clap 以「unexpected argument」拒收；
 #      带 --path 的是 inbox。此处按实际 CLI 面传位置参数。
+#   ⑥ 入网加一步 owner `osctl code refresh`：匹配码是一次性的（首次 redeem 置 code_state='used'，
+#      crates/intro-svc/src/api.rs:246，由 tests/circles.rs:150 钉死），brief 原文「B、C 共用一张码」
+#      实跑必然 410 code_used。refresh 是 owner 重签发（api.rs:319 明确无状态门禁，M1 VPS 文档 §6.2
+#      第 2 行同法），次序不变量「C 在任何 serve 之前进名单」原样保留。
+#   ⑦ create/join/refresh 三行补 `|| fail`：第一遍实跑里 join 非零退出被 set -e 直接吞掉，
+#      现象是「脚本自己没了」而不是「哪条门红」——正是 brief 注意 3 要避免的形态。纯诊断加固，
+#      不改变任何判据；三条命令的 stdout 重定向与契约行断言逐字保留。
+#
+# 竞态订正（⑧，第一遍实跑 G1 红的真因，不是缺陷）：接收端**先写 Ack 再 publish_new**——
+#   文本路径 server.rs:369 ack → :371 publish_new；文件路径 receive_file 在 :662 成功 ack、
+#   调用方 :456 才 publish_new。于是发送端的 `RESULT/OUT delivered`（由 Ack 触发）**必然可能早于**
+#   接收端 serve 的 `RECV` 契约行。brief 把 RECV 写成即刻 grep 的断言 = 拿一次瞬时读去断一个
+#   跨进程的异步行，实跑必红（第二遍复跑同样红）。修法是把 brief 自己已有的有界等待
+#   （wait_for/wait_out，本来就用在同一份脚本的 OUT 行上）用到 RECV 行上：
+#   判据、列格式、正则、门序一字不改，只把「瞬时读」换成「≤20s 内读到」。
+#   反面同治：G3/G4 的 recv_lines 跨三世代求和之前先等 ≥1 行落地，再留 2s 落定期复核 ==1
+#   ——落定期只可能让「重复入库」更容易被抓到，不会放过它。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -104,6 +121,26 @@ wait_for() { # wait_for <max秒> <文件名> <ERE> <描述>：轮询等契约行
 wait_out() { # wait_out <serve日志> <id> <target> <state> <max秒> <描述>
   local log=$1 id=$2 tg=$3 st=$4 max=$5 desc=$6
   wait_for "$max" "$log" "^OUT $id $tg $st " "$desc"
+}
+
+# 订正⑧：RECV 行是**接收端 serve** 的 stdout，而发送端的 delivered 由 Ack 触发，
+# Ack 先于 publish_new 写出（server.rs:369→371 / :662→:456），所以 RECV 只可能晚于 delivered。
+# 用与本脚本 OUT 行同一套有界等待读它；20s 相对真实的亚毫秒级竞态是 4 个数量级的余量。
+RECV_WAIT=20
+wait_recv() { # wait_recv <serve日志> <ERE> <描述>
+  wait_for "$RECV_WAIT" "$1" "$2" "$3"
+}
+
+wait_recv_landed() { # wait_recv_landed <id> <门名>：跨三个 B 世代等到 ≥1 条 RECV，再留 2s 落定期
+  local id=$1 gate=$2 n=0 end=$((SECONDS + RECV_WAIT))
+  while :; do
+    n=$(recv_lines "$id")
+    [ "$n" -ge 1 ] && break
+    [ "$SECONDS" -lt "$end" ] \
+      || fail "$gate ${RECV_WAIT}s 内 B 侧没有任何 RECV 行——Ack 已回而事件未落地，Task 10 的订阅链断了"
+    sleep 0.2
+  done
+  sleep 2   # 落定期：第二条（重复入库的）RECV 只会在这之后到，等它只会让 ==1 更严不会更松
 }
 
 pass() { # pass <门> <读数>：进收尾清单 + 立即可 grep 的 PASS 行
@@ -181,16 +218,30 @@ INTRO_BOOTSTRAP_PEERS=tcp://127.0.0.1:$HUB_PORT INTRO_URL=http://127.0.0.1:$SVC_
   "$BIN/intro-svc" --bind 127.0.0.1:$SVC_PORT --db "$D/intro.sqlite" >"$D/intro.log" 2>&1 & SVC=$!
 wait_for 10 intro.log 'intro-svc listening' "intro-svc 未就绪"
 
-# ---- 入网：create(A) → join(B) → join(C)（次序见文件头）----
+# ---- 入网：create(A) → join(B) → code refresh(A) → join(C)（次序见文件头）----
+# 订正⑥（装配真相）：匹配码是**一次性**的——首次 redeem 就把 code_state 置 'used'
+# （crates/intro-svc/src/api.rs:246，语义由 tests/circles.rs:150 钉死），所以 brief 原文的
+# 「B、C 共用同一张码」在实装上必然是 410 code_used（第一遍实跑就是这么死的，见报告）。
+# 加设备的正解是 owner 重签发：`osctl code refresh` 明确允许从 used/expired 再武装
+# （api.rs:319-321 owner_for_code 不带状态门禁），docs/superpowers/m1-deploy-vps.md §6.2 第 2 行
+# 早在 M1 就用过同一条路径。次序不变量（C 在任何 serve 之前入名单）一个字没动。
 env OSCHAT_DATA_DIR="$D/a" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
-  "$BIN/osctl" create --name MBA >"$D/create.log"
+  "$BIN/osctl" create --name MBA >"$D/create.log" \
+  || fail "create 非零退出（stderr 见上方）：$(cat "$D/create.log")"
 CODE=$(awk '/code:/{print $2}' "$D/create.log")
 [ -n "$CODE" ] || fail "未取得匹配码（见 create.log）"
 env OSCHAT_DATA_DIR="$D/b" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
-  "$BIN/osctl" join "$CODE" --name Studio >"$D/join_b.log"
+  "$BIN/osctl" join "$CODE" --name Studio >"$D/join_b.log" \
+  || fail "join B 非零退出：$(cat "$D/join_b.log")"
 grep -qE '^joined as dev-2 10\.77\.' "$D/join_b.log" || fail "join B 契约行不符：$(cat "$D/join_b.log")"
+# 匹配码是加入凭据：fail 文案只指文件名，不把新码 echo 进 stdout/stderr（Task 14 归档的是原始 stdout）。
+env OSCHAT_DATA_DIR="$D/a" "$BIN/osctl" code refresh >"$D/refresh.log" \
+  || fail "code refresh 非零退出（第二张码无从签出，C 就进不了名单，见 refresh.log）"
+CODE=$(awk '/code:/{print $2}' "$D/refresh.log")
+[ -n "$CODE" ] || fail "refresh 未给出新码（见 refresh.log）"
 env OSCHAT_DATA_DIR="$D/c" OSCHAT_INTRO_URL="http://127.0.0.1:$SVC_PORT" \
-  "$BIN/osctl" join "$CODE" --name Box >"$D/join_c.log"
+  "$BIN/osctl" join "$CODE" --name Box >"$D/join_c.log" \
+  || fail "join C 非零退出：$(cat "$D/join_c.log")"
 grep -qE '^joined as dev-3 10\.77\.' "$D/join_c.log" || fail "join C 契约行不符：$(cat "$D/join_c.log")"
 
 env "${SERVE_ENV[@]}" OSCHAT_DATA_DIR="$D/a" "$BIN/osctl" serve --share >"$D/serve_a.log" 2>&1 & A=$!
@@ -220,7 +271,7 @@ do_send g1a.log "$D/a" dev-2 30 --text "$G1_TXT"
 ID_G1=$ID
 grep -qE "^RESULT $ID_G1 dev-2 delivered 0 - $G1_LEN\$" "$D/g1a.log" \
   || fail "G1 A→B 无送达 RESULT 行（期望 sent=${G1_LEN}B）：$(cat "$D/g1a.log" "$D/g1a.err")"
-grep -qE "^RECV [0-9]+ $ID_G1 text dev-1 $G1_LEN -\$" "$D/serve_b.log" || fail "G1 B 侧 RECV 行不符"
+wait_recv serve_b.log "^RECV [0-9]+ $ID_G1 text dev-1 $G1_LEN -\$" "G1 B 侧 RECV 行不符"
 OSCHAT_DATA_DIR="$D/b" "$BIN/osctl" inbox --peer dev-1 >"$D/g1a_inbox.log" 2>&1 \
   || fail "G1 B 侧 inbox --peer dev-1 非零退出：$(cat "$D/g1a_inbox.log")"
 grep -qE "^INBOX $ID_G1 text dev-1 $G1_LEN [0-9]+ false -\$" "$D/g1a_inbox.log" \
@@ -232,7 +283,7 @@ grep -qE '文本|没有附件' "$D/g1a_path.log" || fail "G1 文本条目查附�
 G1B_TXT="g1-hello-from-B"; G1B_LEN=${#G1B_TXT}
 do_send g1b.log "$D/b" dev-1 30 --text "$G1B_TXT"
 grep -qE "^RESULT $ID dev-1 delivered 0 - $G1B_LEN\$" "$D/g1b.log" || fail "G1 B→A 无送达 RESULT 行"
-grep -qE "^RECV [0-9]+ $ID text dev-2 $G1B_LEN -\$" "$D/serve_a.log" || fail "G1 A 侧 RECV 行不符"
+wait_recv serve_a.log "^RECV [0-9]+ $ID text dev-2 $G1B_LEN -\$" "G1 A 侧 RECV 行不符"
 pass G1 "双向文本互发：RESULT+RECV+inbox 同一 id，size ${G1_LEN}B/${G1B_LEN}B；文本 --path 非零退出且有人话文案"
 
 # ---- G2 文件互发（脚本档 256MB；1GB 档在 Task 14 单跑，不进脚本理由=耗时）----
@@ -241,7 +292,7 @@ G2_BYTES=$(( G2_MB * 1048576 ))
 do_send g2.log "$D/a" dev-2 0 "$D/src_g2.bin"          # 订正⑤：send 的文件路径是位置参数
 ID_G2=$ID
 wait_out serve_a.log "$ID_G2" dev-2 delivered 600 "G2 A→B ${G2_MB}MB 未在 600s 内送达"
-grep -qE "^RECV [0-9]+ $ID_G2 file dev-1 $G2_BYTES src_g2\.bin$" "$D/serve_b.log" || fail "G2 B 侧 RECV 行不符"
+wait_recv serve_b.log "^RECV [0-9]+ $ID_G2 file dev-1 $G2_BYTES src_g2\.bin$" "G2 B 侧 RECV 行不符"
 blob_of "$D/b" "$ID_G2" G2
 case "$BLOB_PATH" in
   */blobs/"$ID_G2"/src_g2.bin) ;;
@@ -294,6 +345,7 @@ blob_of "$D/b" "$ID_G3" G3
 SRC_SHA=$(hash_file "$D/src_g3.bin"); BLOB_SHA=$(hash_file "$BLOB_PATH")
 require_sha G3 "$SRC_SHA"; require_sha G3 "$BLOB_SHA"
 [ "$SRC_SHA" = "$BLOB_SHA" ] || fail "G3 续传后 sha256 不一致：src=$SRC_SHA blob=$BLOB_SHA"
+wait_recv_landed "$ID_G3" G3
 N=$(recv_lines "$ID_G3"); [ "$N" -eq 1 ] || fail "G3 RECV 行数=$N，应为 1（半截入库或重复入库）"
 [ ! -e "$D/b/tmp/$ID_G3.part" ] || fail "G3 成功后 tmp 未清理"
 pass G3 "kill 后未从 0 重传：界后首个 sending sent=${MIN_SENT}B ≥ ${MIN_OK}B（tmp 前缀 ${PREFIX_KB}KB），全量校验一致，收件箱单行"
@@ -330,6 +382,7 @@ blob_of "$D/b" "$ID_G4" G4
 SRC_SHA=$(hash_file "$D/src_g4.bin"); BLOB_SHA=$(hash_file "$BLOB_PATH")
 require_sha G4 "$SRC_SHA"; require_sha G4 "$BLOB_SHA"
 [ "$SRC_SHA" = "$BLOB_SHA" ] || fail "G4 整传后 sha256 不一致：src=$SRC_SHA blob=$BLOB_SHA"
+wait_recv_landed "$ID_G4" G4
 N=$(recv_lines "$ID_G4"); [ "$N" -eq 1 ] || fail "G4 RECV 行数=$N，应为 1（整传重发不得重复入库）"
 [ ! -e "$TMP_G4" ] || fail "G4 校验失配后 tmp 未删除"
 pass G4 "篡改 tmp 并补齐到 total → 界后首个 sending sent=${MIN_SENT}B < ${WHOLE_RESTART_MAX}B（确证从 0 整传）→ sha256 一致、收件箱单行、tmp 已删"
@@ -364,7 +417,7 @@ while [ "$SECONDS" -lt "$end5" ]; do
 done
 [ "$ok5" -eq 1 ] || fail "G5 上线后 5s 内 dev-3 未补达（OUT 行无 delivered）——退避计时在替代事件驱动"
 G5_SECS=$((SECONDS - t5))
-grep -qE "^RECV [0-9]+ $ID_G6 text dev-1 $G6_LEN -\$" "$D/serve_c.log" || fail "G5 C 侧无 RECV 行"
+wait_recv serve_c.log "^RECV [0-9]+ $ID_G6 text dev-1 $G6_LEN -\$" "G5 C 侧无 RECV 行"
 OSCHAT_DATA_DIR="$D/c" "$BIN/osctl" inbox --peer dev-1 >"$D/g5_inbox.log" 2>&1 \
   || fail "G5 C 侧 inbox 非零退出：$(cat "$D/g5_inbox.log")"
 grep -qE "^INBOX $ID_G6 text dev-1 $G6_LEN [0-9]+ false -\$" "$D/g5_inbox.log" || fail "G5 C 收件箱没有该条"
