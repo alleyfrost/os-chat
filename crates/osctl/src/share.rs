@@ -42,12 +42,9 @@ const ROSTER_WAIT: Duration = Duration::from_secs(5);
 /// 终态回读轮询间隔：够快（G2 断言秒级），够懒（不刷 SQLite 读锁）。
 const SEND_POLL: Duration = Duration::from_millis(500);
 
+/// 「发给谁」的解析已收成单源（Plan B Task 5 的裁决 G）：这里只剩一层薄包装。
 pub fn send_target(arg: &str) -> Target {
-    if arg.eq_ignore_ascii_case("all") {
-        Target::All
-    } else {
-        Target::One(arg.to_string())
-    }
+    Target::parse(arg)
 }
 
 /// `--text` 与 `<path>` 二选一（互斥与皆空都是用户面错误，不进 osshare）。

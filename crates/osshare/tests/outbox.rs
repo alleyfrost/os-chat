@@ -352,3 +352,16 @@ async fn progress_events_are_monotonic_and_delivered_carries_total() {
 fn progress_throttle_constant_is_100ms() {
     assert_eq!(osshare::outbox::PROGRESS_MIN_INTERVAL, Duration::from_millis(100));
 }
+
+/// 裁决 G：`all` 的语义收成单源。osctl 的 `send_target` 与 app 的 `send_text("all")` 共用它。
+/// 「大小写不敏感」是 Plan A Task 11 就钉过的行为（手滑不该变成错误），这里只搬，不改。
+#[test]
+fn target_parse_maps_all_case_insensitively() {
+    assert_eq!(Target::parse("all"), Target::All);
+    assert_eq!(Target::parse("ALL"), Target::All);
+    assert_eq!(Target::parse("All"), Target::All);
+    assert_eq!(Target::parse("dev-2"), Target::One("dev-2".into()));
+    // 只有 trim 后的全等才算 all：带空格的 "all " 是设备名的一种可能写法，不许悄悄当 all 展开
+    // （误展开会把东西群发给不想收的人——这是不可逆的，所以宁可判成具名目标再由名单拒绝）。
+    assert_eq!(Target::parse(" all "), Target::One(" all ".into()));
+}

@@ -61,7 +61,21 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![app::commands::circle_status])
+        .invoke_handler(tauri::generate_handler![
+            app::commands::circle_status,
+            app::commands::create_circle,
+            app::commands::join_circle,
+            app::commands::roster_refresh,
+            app::commands::peers,
+            app::commands::send_text,
+            app::commands::send_file,
+            app::commands::inbox_list,
+            app::commands::inbox_mark_read,
+            app::commands::inbox_delete,
+            app::commands::outbox_list,
+            app::commands::outbox_retry,
+            app::commands::save_to
+        ])
         .build(tauri::generate_context!())
         .expect("oschat 构建失败");
 

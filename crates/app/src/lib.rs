@@ -11,4 +11,4 @@ pub mod state;
 pub mod supervisor;
 
 // 后续任务逐个打开：
-// （Task 4 打开 commands 的第一条 circle_status；Task 5 补满 13 条）
+// （Task 4 打开 commands 的第一条 circle_status；Task 5 补满 13 条——commands 已打开。）

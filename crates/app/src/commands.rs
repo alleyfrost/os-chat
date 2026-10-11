@@ -1,28 +1,399 @@
-//! 13 条 #[tauri::command]（spec §6）。命令一律：读状态 → 干活 → 出错返回固定中文。
-//! 本任务只落地 `circle_status`；其余 12 条在 Task 5。
+//! 13 条 #[tauri::command]（spec §6）。三条统一纪律：
+//! 1. **出错只返回固定中文**：`user_copy(token)` / `onboard` 的 `friendly_error` 产物 / 本模块常量。
+//!    `ShareError.detail`、reqwest 错误、文件路径统统只进 tracing（spec §9）。
+//! 2. **未就绪 = `state.hub()?`**，即 `NET_NOT_READY` 一句；不是 panic，也不是空列表。
+//! 3. **载荷只走 dto**：返回类型一律 `Result<XxxDto | Vec<XxxDto> | (), String>`。
+//!
+//! 参数命名：Rust 侧 `snake_case`，JS 侧键 `camelCase`（tauri-macros 用 heck::ToLowerCamelCase）。
 
-use tauri::State;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::dto::{circle_dto, CircleDto};
-use crate::state::AppState;
-use crate::supervisor::{load_config, LoadOutcome};
+use osshare::client::Job;
+use osshare::error::{user_copy, ShareError};
+use osshare::outbox::Target;
+use osshare::store::InboxRow;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::dto::{circle_dto, entry, out_row_dto, CircleDto, InboxDto, OutDto, PeerDto};
+use crate::state::{AppState, Hub};
+use crate::supervisor::{self, peers_snapshot, LoadOutcome};
+
+/// spec §7 的分页口径：收件箱一次 200 条，**不引入虚拟列表**就靠这个上限兜住。
+pub const PAGE: u32 = 200;
+
+const ALREADY_LIVE: &str = "本机已经连上圈子了。要换一个圈子请先退出本程序，再用 osctl 重新加入";
+const NEED_DISPLAY_NAME: &str = "请先填一个显示名";
+const NEED_BODY: &str = "要发的内容是空的";
+const NO_FILE_TO_SAVE: &str = "这条记录没有可保存的文件（可能已被清理）";
+const ENTRY_GONE: &str = "这条记录已经不在了";
+const SAVE_INTO_DATA_DIR: &str = "不能保存到 oschat 自己的数据目录里";
+
+/// `ShareError` → 人话：只用 token，`detail`（上游原文）进日志（spec §9）。
+fn share_msg(ctx: &str, e: &ShareError) -> String {
+    tracing::warn!("{ctx} 失败 token={} detail={}", e.token.as_str(), e.detail);
+    user_copy(e.token).to_string()
+}
+
+/// `anyhow`（来自 `osshare::onboard`）→ 人话：那条路径上 `to_string()` 已经是表驱动中文，
+/// 原样透出即可；这里只做一件事——把它同时写进日志，便于归档取证。
+fn onboard_msg(ctx: &str, e: anyhow::Error) -> String {
+    let m = e.to_string();
+    tracing::warn!("{ctx} 失败: {m}");
+    m
+}
+
+/// 裁决 E 的判据（纯函数，Step 1 有表）。
+fn onboarding_guard(has_hub: bool) -> Option<&'static str> {
+    has_hub.then_some(ALREADY_LIVE)
+}
+
+/// 分页折回合法区间（Step 1 有表）。
+fn page(limit: Option<u32>) -> u32 {
+    match limit {
+        Some(n) if (1..=PAGE).contains(&n) => n,
+        _ => PAGE,
+    }
+}
+
+/// 裁决 H：目标在数据目录**之外**才允许写。
+/// `starts_with` 走 `Path` 而不是字符串前缀，`/tmp/oschat` 与 `/tmp/oschat-2` 才不会被混为一谈。
+fn outside_data_dir(dir: &Path, dest: &Path) -> bool {
+    !dest.starts_with(dir)
+}
+
+/// 「另存」的源：只认库里的 `blob_path`，且此刻必须还是个文件（spec §5.3 的 7 天清理可能已经抹掉它）。
+fn blob_source(row: &InboxRow) -> Result<PathBuf, String> {
+    let Some(p) = row.blob_path.as_ref() else {
+        return Err(NO_FILE_TO_SAVE.to_string());
+    };
+    let path = PathBuf::from(p);
+    if !path.is_file() {
+        return Err(NO_FILE_TO_SAVE.to_string());
+    }
+    Ok(path)
+}
+
+/// 命令侧的快照读法。`Hub` 的字段是私有的组合，这里只把 `osnet.engine` 与 `store` 两个内层 Arc
+/// 交给 `supervisor::peers_snapshot`——那才是「名单 + 未读计数」的唯一实现。
+async fn snap(hub: &Arc<Hub>) -> Vec<PeerDto> {
+    peers_snapshot(&hub.osnet.engine, &hub.store).await
+}
+
+/// `circle_status` 的内核：Task 4 的命令与 create/join 的返回都走它（同一份读法，两个入口）。
+async fn circle_status_of(state: &AppState) -> CircleDto {
+    let dir = state.dir();
+    let loaded = supervisor::load_config(&dir).await;
+    let cfg = match &loaded {
+        LoadOutcome::Ok(c) => Some(c),
+        _ => None,
+    };
+    circle_dto(
+        cfg,
+        matches!(loaded, LoadOutcome::Ok(_)),
+        state.has_hub(),
+        state.recovered(),
+        state.error(),
+    )
+}
 
 /// 顶栏与恢复横幅的唯一读法：一次调用拿到 joined/ready/recovered/errorCopy。
 /// 它**不**是错误源——未入网也返回 Ok（`joined=false`），因为那是初始态而不是故障。
 #[tauri::command]
 pub async fn circle_status(state: State<'_, AppState>) -> Result<CircleDto, String> {
+    Ok(circle_status_of(&state).await)
+}
+
+/// 创建圈子：`osshare::onboard::create`（落盘凭证 + 首张匹配码）→ 立即装配 → 回 `circle_status` 同形结果。
+/// 装配失败不回错误：`circle_status_of` 的 `ready=false` + `errorCopy` 已经把失败说清楚了，
+/// 「入网成功但组网还在重试」是真实且常见的中间态，把它报成错误会让用户以为入网本身失败了。
+#[tauri::command]
+pub async fn create_circle(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+    display_name: String,
+) -> Result<CircleDto, String> {
+    if let Some(msg) = onboarding_guard(state.has_hub()) {
+        return Err(msg.to_string());
+    }
+    let name = display_name.trim().to_string();
+    if name.is_empty() {
+        return Err(NEED_DISPLAY_NAME.to_string());
+    }
     let dir = state.dir();
-    let loaded = load_config(&dir).await;
-    let cfg = match &loaded {
-        LoadOutcome::Ok(c) => Some(c),
-        _ => None,
-    };
-    let joined = matches!(loaded, LoadOutcome::Ok(_));
-    Ok(circle_dto(
-        cfg,
-        joined,
-        state.has_hub(),
-        state.recovered(),
-        state.error(),
-    ))
+    osshare::onboard::create(&dir, &name)
+        .await
+        .map_err(|e| onboard_msg("create_circle", e))?;
+    supervisor::bootstrap((*state).clone(), handle).await;
+    Ok(circle_status_of(&state).await)
+}
+
+/// 用匹配码入网：redeem（落盘）→ 立即装配。
+/// 匹配码的「不存在/已过期/已被使用」分别由 `onboard::friendly_error` 给固定中文（spec §9），
+/// app 侧**不**再判一次长度——服务端已经是唯一权威，客户端多一条规则就多一处会漂移的地方。
+#[tauri::command]
+pub async fn join_circle(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+    code: String,
+    display_name: String,
+) -> Result<CircleDto, String> {
+    if let Some(msg) = onboarding_guard(state.has_hub()) {
+        return Err(msg.to_string());
+    }
+    let name = display_name.trim().to_string();
+    if name.is_empty() {
+        return Err(NEED_DISPLAY_NAME.to_string());
+    }
+    let dir = state.dir();
+    osshare::onboard::join(&dir, code.trim(), &name)
+        .await
+        .map_err(|e| onboard_msg("join_circle", e))?;
+    supervisor::bootstrap((*state).clone(), handle).await;
+    Ok(circle_status_of(&state).await)
+}
+
+/// 手动刷新名单（spec §8.1 的用户面出口）：踢一次 roster 轮询 + 给已建链路发 hint，然后**立即回当下快照**。
+/// 不 await 那次 HTTP：`poll_now()` 是节流唤醒（窗口内不放大请求），拉取在后台循环里完成，
+/// 拉到之后泵会自己发 `peers#changed`。所以这条命令返回的是「已踢 + 当前」，不是「拉完之后」。
+#[tauri::command]
+pub async fn roster_refresh(state: State<'_, AppState>) -> Result<Vec<PeerDto>, String> {
+    let hub = state.hub()?;
+    hub.osnet.roster.poll_now();
+    hub.osnet.engine.send_hint();
+    Ok(snap(&hub).await)
+}
+
+#[tauri::command]
+pub async fn peers(state: State<'_, AppState>) -> Result<Vec<PeerDto>, String> {
+    let hub = state.hub()?;
+    Ok(snap(&hub).await)
+}
+
+/// 发文本：`Job::text` → `enqueue` 展开 per-target 行 → 回那些行（裁决 F：返回值即这一次操作的真相）。
+/// 名单里没人 / 目标不在名单 → `enqueue` 返回 `UnknownPeer`，`user_copy` 那句「该设备不在当前圈子里，
+/// 或已被移出」原样成为 IPC 错误。这里**不**替它换文案：那张表是 osctl 与 app 共用的单源。
+#[tauri::command]
+pub async fn send_text(
+    state: State<'_, AppState>,
+    target: String,
+    body: String,
+) -> Result<Vec<OutDto>, String> {
+    let hub = state.hub()?;
+    if body.trim().is_empty() {
+        return Err(NEED_BODY.to_string());
+    }
+    let job = Job::text(body);
+    send_job(&hub, &job, &target).await
+}
+
+/// 发文件。`path` 来自系统保存/选择面板（`tauri-plugin-dialog`），`Job::file` 会流式算 sha256+size
+/// （Plan A Task 6，绝不为大文件建 `Vec<u8>`）。**源路径只进 `OutRow.blob_path` 列，不过 IPC**
+/// （Step 3 的 `out_row_dto` 就是这条的钉）。
+#[tauri::command]
+pub async fn send_file(
+    state: State<'_, AppState>,
+    target: String,
+    path: String,
+) -> Result<Vec<OutDto>, String> {
+    let hub = state.hub()?;
+    let job = Job::file(Path::new(&path))
+        .await
+        .map_err(|e| share_msg("send_file", &e))?;
+    send_job(&hub, &job, &target).await
+}
+
+/// 两条发送命令的共同后半段。
+async fn send_job(hub: &Arc<Hub>, job: &Job, target: &str) -> Result<Vec<OutDto>, String> {
+    let targets = hub
+        .outbox
+        .enqueue(job, &Target::parse(target))
+        .await
+        .map_err(|e| share_msg("enqueue", &e))?;
+    let mut rows = Vec::with_capacity(targets.len());
+    for t in &targets {
+        let row = hub
+            .store
+            .outbox_get(job.id(), t)
+            .await
+            .map_err(|e| share_msg("outbox_get", &e))?;
+        if let Some(r) = row {
+            rows.push(out_row_dto(&r));
+        }
+    }
+    Ok(rows)
+}
+
+#[tauri::command]
+pub async fn inbox_list(
+    state: State<'_, AppState>,
+    peer: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Vec<InboxDto>, String> {
+    let hub = state.hub()?;
+    let rows = hub
+        .store
+        .inbox_list(peer.as_deref(), page(limit), offset.unwrap_or(0))
+        .await
+        .map_err(|e| share_msg("inbox_list", &e))?;
+    Ok(rows.iter().map(entry).collect())
+}
+
+/// 标记已读：回更新后的那条（前端就地翻转气泡），并**补发** `peers#changed`（裁决 F：左栏角标是另一个视图）。
+#[tauri::command]
+pub async fn inbox_mark_read(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+    id: String,
+) -> Result<InboxDto, String> {
+    let hub = state.hub()?;
+    hub.store
+        .inbox_mark_read(&id)
+        .await
+        .map_err(|e| share_msg("inbox_mark_read", &e))?;
+    let row = hub
+        .store
+        .inbox_get(&id)
+        .await
+        .map_err(|e| share_msg("inbox_get", &e))?
+        .ok_or_else(|| ENTRY_GONE.to_string())?;
+    let dto = entry(&row);
+    let _ = handle.emit(crate::supervisor::EV_PEERS, snap(&hub).await);
+    Ok(dto)
+}
+
+/// 软删（`deleted=1`，blob 文件保留——「另存后删」不丢原文件，spec §5.3）。同样补发角标快照。
+#[tauri::command]
+pub async fn inbox_delete(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+    id: String,
+) -> Result<(), String> {
+    let hub = state.hub()?;
+    hub.store
+        .inbox_soft_delete(&id)
+        .await
+        .map_err(|e| share_msg("inbox_delete", &e))?;
+    let _ = handle.emit(crate::supervisor::EV_PEERS, snap(&hub).await);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn outbox_list(state: State<'_, AppState>) -> Result<Vec<OutDto>, String> {
+    let hub = state.hub()?;
+    let rows = hub
+        .store
+        .outbox_list()
+        .await
+        .map_err(|e| share_msg("outbox_list", &e))?;
+    Ok(rows.iter().map(out_row_dto).collect())
+}
+
+/// 手动重发一行：清零退避与 attempts（Plan A `outbox_retry_now`），并立刻冲这台。
+/// 只动被点的那一行——「发给全部」的其它设备各行其是（spec §5.2）。
+#[tauri::command]
+pub async fn outbox_retry(
+    state: State<'_, AppState>,
+    id: String,
+    target: String,
+) -> Result<(), String> {
+    let hub = state.hub()?;
+    hub.outbox
+        .retry(&id, &target)
+        .await
+        .map_err(|e| share_msg("outbox_retry", &e))?;
+    Ok(())
+}
+
+/// 另存收件里的文件。源 = 库里的 `blob_path`（前端从不持有路径），目标 = 前端给的保存面板路径。
+/// 两道检查（`outside_data_dir` + `blob_source`）都是纯函数，Step 1 各有表。
+#[tauri::command]
+pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Result<(), String> {
+    let hub = state.hub()?;
+    let row = hub
+        .store
+        .inbox_get(&id)
+        .await
+        .map_err(|e| share_msg("inbox_get", &e))?
+        .ok_or_else(|| ENTRY_GONE.to_string())?;
+    let src = blob_source(&row)?;
+    let to = PathBuf::from(&dest);
+    let dir = state.dir();
+    if !outside_data_dir(&dir, &to) {
+        return Err(SAVE_INTO_DATA_DIR.to_string());
+    }
+    if let Some(parent) = to.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| {
+                tracing::warn!("save_to 建父目录失败: {e}");
+                NO_FILE_TO_SAVE.to_string()
+            })?;
+    }
+    tokio::fs::copy(&src, &to).await.map_err(|e| {
+        // 原始 IO 证据只进日志；给用户的是「存不下来」这一句可操作的话。
+        tracing::warn!("save_to copy 失败: {e}");
+        NO_FILE_TO_SAVE.to_string()
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 裁决 E：已就绪时入网命令一律拒绝，且 copy 里必须给出「退进程 + osctl」这条路。
+    /// 只说「不行」而不说怎么办，是 P4 三态收敛要避免的那类死胡同。
+    #[test]
+    fn onboarding_guard_only_rejects_when_live() {
+        assert_eq!(onboarding_guard(true), Some(ALREADY_LIVE));
+        assert_eq!(onboarding_guard(false), None);
+        assert!(ALREADY_LIVE.contains("退出"), "拒绝必须带上出路：{ALREADY_LIVE}");
+        assert!(ALREADY_LIVE.contains("osctl"), "出路要指明工具：{ALREADY_LIVE}");
+        // 这句 copy 里不许出现任何内部术语或上游原文
+        for bad in ["DataPlaneError", "oschat.toml", "reqwest", "no-overlay-route"] {
+            assert!(!ALREADY_LIVE.contains(bad), "{ALREADY_LIVE}");
+        }
+    }
+
+    /// 分页口径：默认 200、上限 200（spec §7 的「不引入虚拟列表」靠它兜住），
+    /// 0 与超界都折回合法区间而不是原样传给 SQL——`LIMIT 0` 会让右栏变成空白且没有任何错误。
+    #[test]
+    fn page_limit_clamps_to_the_contracted_window() {
+        assert_eq!(page(None), PAGE);
+        assert_eq!(page(Some(50)), 50);
+        assert_eq!(page(Some(0)), PAGE, "0 不是「一条不要」，是「没说」");
+        assert_eq!(page(Some(100_000)), PAGE, "超界折回 200：一次拉十万条会直接把窗口卡死");
+    }
+
+    /// 裁决 H：另存目标不许落在自己的数据目录里（那里住着 oschat.toml 与 data.sqlite）。
+    /// 用 `starts_with` 而不是字符串前缀匹配：`/tmp/os` 与 `/tmp/oschat` 是两回事。
+    #[test]
+    fn save_target_must_stay_out_of_the_data_dir() {
+        let dir = Path::new("/tmp/oschat-data");
+        assert!(!outside_data_dir(dir, Path::new("/tmp/oschat-data/oschat.toml")));
+        assert!(!outside_data_dir(dir, Path::new("/tmp/oschat-data/nested/x.pdf")));
+        assert!(outside_data_dir(dir, Path::new("/tmp/oschat-data-2/x.pdf")), "同前缀不同目录不能被误杀");
+        assert!(outside_data_dir(dir, Path::new("/Users/me/Desktop/report.pdf")));
+    }
+
+    /// 「另存」的源只认库里的 `blob_path`，而且此刻必须真的存在。
+    /// 文本行、以及 blob 已被 7 天清理抹掉的行，给同一句 copy——用户能做的动作一模一样。
+    #[test]
+    fn blob_source_requires_an_existing_file() {
+        let mut r = InboxRow {
+            id: "b0".into(), kind: "file".into(), from_hostname: "dev-2".into(),
+            from_display: "Studio".into(), meta_json: "{}".into(), blob_path: None,
+            size: 1, received_at: 0, read: false, deleted: false,
+        };
+        assert_eq!(blob_source(&r).unwrap_err(), NO_FILE_TO_SAVE);
+        r.blob_path = Some("/definitely/not/here.pdf".into());
+        assert_eq!(blob_source(&r).unwrap_err(), NO_FILE_TO_SAVE);
+        let here = std::env::temp_dir().join(format!("oschat-save-{}", std::process::id()));
+        std::fs::write(&here, b"x").unwrap();
+        r.blob_path = Some(here.to_string_lossy().to_string());
+        assert_eq!(blob_source(&r).unwrap(), here);
+        std::fs::remove_file(&here).ok();
+    }
 }

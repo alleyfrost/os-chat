@@ -9,8 +9,8 @@ use osnet::PeerState;
 use osshare::config::SavedConfig;
 use osshare::error::user_copy;
 use osshare::outbox::StateEvent;
-use osshare::store::InboxRow;
-use osshare_proto::{KnownShareItem, ShareItem};
+use osshare::store::{InboxRow, OutRow};
+use osshare_proto::{KnownShareItem, ShareItem, ShareToken};
 use serde::Serialize;
 
 /// `circle_status` / `create_circle` / `join_circle` 的返回体（spec §6）。
@@ -189,6 +189,68 @@ pub fn out_event(e: &StateEvent) -> OutEventDto {
         error_copy: e.error_token.map(|t| user_copy(t).to_string()),
         attempts: e.attempts,
         sent: e.sent,
+    }
+}
+
+/// 发送卡片的一行（`outbox_list` 的一项与 `send_text`/`send_file` 的返回体同一个类型）。
+/// 与 `OutEventDto` 的分工：这里是**行**（有 total、有文件名、有 sentAt），那里是**进度**（只有 sent）。
+/// 前端按 id+target 合并（Task 6），所以两边都带这两个键。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OutDto {
+    pub id: String,
+    /// 库里 `target_hostname`。`peers_dto` 的 hostname 与它是同一个字符串，合并键因此可靠。
+    pub target: String,
+    /// 库里 `kind` 列：`text` | `file`。
+    pub kind: String,
+    /// 自己发出去的那条文本正文。没有它，右栏的会话流画不出自己的气泡
+    /// （收件有 `InboxDto.text`，发件必须同形，否则「会话流」只剩对方半边）。
+    pub text: Option<String>,
+    pub file_name: Option<String>,
+    pub total_size: i64,
+    /// `queued` | `sending` | `delivered` | `failed`（库里就是这四个 kebab 串，原样过界）。
+    pub state: String,
+    pub error_token: Option<String>,
+    pub error_copy: Option<String>,
+    pub attempts: i64,
+    pub sent_at: Option<i64>,
+    /// 与 `InboxDto.raw` 同规则：未知 kind / meta 坏掉时给原文，前端显示「请升级发送端」再兜一层。
+    pub raw: Option<String>,
+}
+
+pub fn out_row_dto(r: &OutRow) -> OutDto {
+    // 文件名与正文都从 meta 里取，规则与 `entry()` 逐字对齐（同源同形，前端一套渲染）。
+    let item = serde_json::from_str::<ShareItem>(&r.meta_json).ok();
+    let (text, file_name) = match &item {
+        Some(ShareItem::Known(KnownShareItem::Text { body })) => (Some(body.clone()), None),
+        Some(ShareItem::Known(KnownShareItem::File { name, .. })) => (None, Some(name.clone())),
+        Some(ShareItem::Unknown(_)) | None => (None, None),
+    };
+    let raw = match &item {
+        Some(ShareItem::Unknown(_)) | None => Some(r.meta_json.clone()),
+        Some(ShareItem::Known(_)) => None,
+    };
+    // 库里读回的 token 必须过 `ShareToken::parse`：认不出来就当没有（裁决 3：前端没有第二张表）。
+    // 原文进 tracing——它要么是表里的串，要么是旧版本写的串，两者都值得进日志，都不值得进 UI。
+    let token = r.error_token.as_deref().and_then(ShareToken::parse);
+    if r.error_token.is_some() && token.is_none() {
+        tracing::warn!("outbox 行 {} 的 error_token 不在词表里: {:?}", r.id, r.error_token);
+    }
+    OutDto {
+        id: r.id.clone(),
+        target: r.target_hostname.clone(),
+        kind: r.kind.clone(),
+        text,
+        file_name,
+        total_size: r.total_size,
+        state: r.state.clone(),
+        error_token: token.map(|t| t.as_str().to_string()),
+        // `user_copy` 回 `&'static str`（osshare 单源），过界要 owned，故 to_string（同 `out_event`）。
+        error_copy: token.map(|t| user_copy(t).to_string()),
+        attempts: r.attempts,
+        sent_at: r.sent_at,
+        raw,
+        // 注意：blob_path（发送源的用户本机全路径）与 sha256、next_retry_at 一律不过界。
     }
 }
 
@@ -416,5 +478,83 @@ mod tests {
         assert_eq!(q.state, "sending");
         assert_eq!(q.error_copy, None);
         assert_eq!(q.sent, Some(262_144));
+    }
+
+    fn out_row(target: &str, state: &str, token: Option<&str>, sent_at: Option<i64>) -> OutRow {
+        OutRow {
+            id: "b0".into(),
+            target_hostname: target.into(),
+            kind: "file".into(),
+            meta_json: r#"{"kind":"file","name":"report.pdf","size":4096,"sha256":"aa"}"#.into(),
+            blob_path: Some("/Users/me/Downloads/report.pdf".into()),
+            total_size: 4096,
+            state: state.into(),
+            error_token: token.map(str::to_string),
+            attempts: 2,
+            next_retry_at: 0,
+            sent_at,
+        }
+    }
+
+    /// 卡片三态的人话半区：`errorToken` 认得出来才配 `errorCopy`（表驱动，spec §9）。
+    /// **发送源路径绝不出界**：`blob_path` 列里存的是用户选的本机文件全路径。
+    #[test]
+    fn out_row_dto_maps_state_and_token_without_the_source_path() {
+        let d = out_row_dto(&out_row("dev-2", "failed", Some("no-overlay-route"), None));
+        assert_eq!(d.state, "failed");
+        assert_eq!(d.error_token.as_deref(), Some("no-overlay-route"));
+        assert_eq!(d.error_copy.as_deref(), Some(user_copy(ShareToken::NoOverlayRoute)));
+        assert_eq!(d.file_name.as_deref(), Some("report.pdf"), "卡片标题要有文件名");
+        assert_eq!(d.text, None, "文件行没有正文");
+        assert_eq!(d.raw, None, "已知 kind 恒不露 raw（前端据此决定要不要画「请升级」）");
+        assert_eq!(d.total_size, 4096, "进度条的分母只有行里有");
+        let j = serde_json::to_string(&d).unwrap();
+        assert!(j.contains("\"target\":\"dev-2\""), "{j}");
+        for leak in ["Users/me", "blobPath", "Downloads", "sha256", "nextRetryAt"] {
+            assert!(!j.contains(leak), "{leak} 泄进 outbox DTO: {j}");
+        }
+    }
+
+    /// 自己发出去的文本要能在会话流里画出自己的气泡：`text` 与 `InboxDto.text` 同形同规则。
+    #[test]
+    fn out_row_dto_carries_the_text_body() {
+        let mut r = out_row("dev-2", "delivered", None, Some(1_715_758_447_950));
+        r.kind = "text".into();
+        r.meta_json = r#"{"kind":"text","body":"晚上八点"}"#.into();
+        r.total_size = 12;
+        let d = out_row_dto(&r);
+        assert_eq!(d.text.as_deref(), Some("晚上八点"));
+        assert_eq!(d.file_name, None);
+        assert_eq!(d.raw, None);
+        assert_eq!(d.kind, "text");
+    }
+
+    /// 库里写着表里没有的 token 串（旧版本行 / 手工改库）：**两半都不出界**，原文只进日志。
+    /// 宁可是「失败但没有解释」，也不给前端一个它渲染不了的字符串——前端没有第二张文案表（裁决 3）。
+    #[test]
+    fn out_row_dto_drops_unknown_token_from_both_fields() {
+        let d = out_row_dto(&out_row("dev-2", "failed", Some("totally-made-up"), None));
+        assert_eq!(d.error_token, None);
+        assert_eq!(d.error_copy, None);
+        assert_eq!(d.state, "failed", "state 照常出界：未知 token 不许把整行变成不可见");
+        // 送达行没有错误：两半都是 None，且 sentAt 带出去（「已送达 + 时刻」是卡片的终态）
+        let ok = out_row_dto(&out_row("dev-3", "delivered", None, Some(1_715_758_447_950)));
+        assert_eq!(ok.state, "delivered");
+        assert_eq!(ok.error_token, None);
+        assert_eq!(ok.sent_at, Some(1_715_758_447_950));
+    }
+
+    /// meta_json 坏掉（或 kind 是未来的东西）时：`kind` 以库里列为准，`fileName`/`text` 留 None，
+    /// `raw` 兜住原文。卡片仍要能画出来（有状态、有大小），绝不因为标题取不到就不显示。
+    #[test]
+    fn out_row_dto_survives_unparsable_meta() {
+        let mut r = out_row("dev-2", "queued", None, None);
+        r.meta_json = "{ not json".into();
+        let d = out_row_dto(&r);
+        assert_eq!(d.kind, "file");
+        assert_eq!(d.file_name, None);
+        assert_eq!(d.text, None);
+        assert_eq!(d.raw.as_deref(), Some("{ not json"));
+        assert_eq!(d.total_size, 4096);
     }
 }
