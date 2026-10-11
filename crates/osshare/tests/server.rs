@@ -366,3 +366,194 @@ async fn from_display_defaults_to_hello_self_report() {
     let row = n.store.inbox_get("d1").await.unwrap().unwrap();
     assert_eq!((row.from_hostname.as_str(), row.from_display.as_str()), ("dev-9", "Sender"));
 }
+
+// ============ 评审修复轮 2（Task 5）============
+
+/// 手写裸 JSON 帧（不经 encode_frame）：构造「ShareMeta 读得到但解不成 ShareMsg」的畸形帧。
+async fn write_raw_json(w: &mut BoxedWrite, payload: &[u8]) {
+    use tokio::io::AsyncWriteExt;
+    let mut head = [0u8; 5];
+    head[..4].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+    head[4] = TAG_JSON;
+    w.write_all(&head).await.unwrap();
+    w.write_all(payload).await.unwrap();
+    w.flush().await.unwrap();
+}
+
+/// 有界轮询等 server 把已投递的 chunk 落盘——不是靠「比 idle 短的固定 sleep」抢时序，
+/// 而是等到可观测状态成立（超时即失败）。
+async fn wait_tmp_len(store: &Store, id: &str, want: u64) {
+    let p = store.tmp_path(id).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let len = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        if len == want {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("tmp {id} 停在 {len}，未到 {want}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// finding 1（首帧非 Hello）：流仍可写时必须给终态回答——Ack{ok:false} + Bye，
+/// 绝不静默关流让误连方（如拨到 SHARE_PORT 的控制面）挂到自己的 idle 超时。
+#[tokio::test]
+async fn non_hello_first_frame_gets_ack_and_bye() {
+    let n = node().await;
+    let (mut r, mut w) = dial(n.port).await;
+    // 合法帧、错的位置：分享面第一帧必须是 Hello
+    write(&mut w, &ShareMsg::End).await;
+    let (ok, had, err) = ack(&mut r).await;
+    assert!(!ok && !had);
+    assert_eq!(err, Some(ShareToken::ProtoMismatch), "帧序错误是协议层拒绝");
+    match read(&mut r).await {
+        ShareMsg::Bye { .. } => {}
+        m => panic!("握手拒绝必须收 Bye，实为 {m:?}"),
+    }
+    drop((r, w));
+    assert!(n.store.inbox_list(None, 10, 0).await.unwrap().is_empty());
+}
+
+/// finding 1（ShareMeta 读失败/解不出）：两种畸形形态（JSON 本身解不了、解得出但不是
+/// ShareMsg）都要 Ack{ok:false,error:"proto-mismatch"} + Bye。
+#[tokio::test]
+async fn undecodable_share_meta_gets_ack_and_bye() {
+    let n = node().await;
+
+    // (a) 帧体不是合法 JSON：decode → InvalidData → recv_frame 归 proto-mismatch
+    let (mut r, mut w) = dial(n.port).await;
+    write(&mut w, &hello(PROTO_VERSION)).await;
+    write_raw_json(&mut w, b"{not json at all").await;
+    let (ok, had, err) = ack(&mut r).await;
+    assert!(!ok && !had);
+    assert_eq!(err, Some(ShareToken::ProtoMismatch));
+    match read(&mut r).await {
+        ShareMsg::Bye { .. } => {}
+        m => panic!("meta 解码失败必须收 Bye，实为 {m:?}"),
+    }
+    drop((r, w));
+
+    // (b) 合法 JSON、未知 type：解码落 ShareFrame::Unknown，同样不是 ShareMeta
+    let (mut r2, mut w2) = dial(n.port).await;
+    write(&mut w2, &hello(PROTO_VERSION)).await;
+    write_raw_json(&mut w2, br#"{"type":"totally_new_message","x":1}"#).await;
+    let (ok2, _, err2) = ack(&mut r2).await;
+    assert!(!ok2);
+    assert_eq!(err2, Some(ShareToken::ProtoMismatch));
+    match read(&mut r2).await {
+        ShareMsg::Bye { .. } => {}
+        m => panic!("meta 形状错误必须收 Bye，实为 {m:?}"),
+    }
+    drop((r2, w2));
+    assert!(n.store.inbox_list(None, 10, 0).await.unwrap().is_empty());
+}
+
+/// finding 4：proto 先判——版本不符的对端永远配不上，任何 hostname 形态都必须是终态
+/// proto-mismatch（原实现把空 hostname 短路成非终态 send-closed，outbox 会无限退避重拨）；
+/// 版本正确 + 空 hostname 沿用既有 send-closed（本例把两个选择都钉死）。
+#[tokio::test]
+async fn hello_proto_checked_before_hostname() {
+    let n = node().await;
+
+    // proto=99 且 hostname 为空：必须 proto-mismatch，不得是 send-closed
+    let (mut r, mut w) = dial(n.port).await;
+    write(&mut w, &ShareMsg::Hello { proto: 99, hostname: String::new(), display_name: "S".into() })
+        .await;
+    let (ok, _, err) = ack(&mut r).await;
+    assert!(!ok);
+    assert_eq!(err, Some(ShareToken::ProtoMismatch), "版本不符永远是终态 proto-mismatch");
+    match read(&mut r).await {
+        ShareMsg::Bye { .. } => {}
+        m => panic!("必须收 Bye，实为 {m:?}"),
+    }
+    drop((r, w));
+
+    // proto 正确、hostname 空：保持既有非终态 send-closed（+ Bye）
+    let (mut r2, mut w2) = dial(n.port).await;
+    write(&mut w2, &ShareMsg::Hello {
+        proto: PROTO_VERSION,
+        hostname: String::new(),
+        display_name: "S".into(),
+    })
+    .await;
+    let (ok2, _, err2) = ack(&mut r2).await;
+    assert!(!ok2);
+    assert_eq!(err2, Some(ShareToken::SendClosed), "版本正确时空 hostname 沿用既有 token");
+    match read(&mut r2).await {
+        ShareMsg::Bye { .. } => {}
+        m => panic!("必须收 Bye，实为 {m:?}"),
+    }
+    drop((r2, w2));
+    assert!(n.store.inbox_list(None, 10, 0).await.unwrap().is_empty());
+}
+
+/// finding 2：同一 id 的第二条并发连接必须 busy 快速失败，且**完全不碰**第一条的 tmp 槽
+/// （旧实现里 `File::create` 会把在传的 A 截断）；A 之后照常完成，blob/inbox 全对。
+/// 同步点是「A 的握手 Ack 已收」——claim 先于该 Ack 建立，故 B 必然看到 claim 在手上。
+#[tokio::test]
+async fn same_id_second_connection_is_busy_without_disturbing_first() {
+    let n = node().await;
+    let content: Vec<u8> = (0..150_000u32).map(|i| (i % 97) as u8).collect();
+    let first_chunk = MAX_CHUNK; // A 停在 mid-transfer：只交一片，不 End
+
+    let (mut ra, mut wa) = dial(n.port).await;
+    let offset = file_handshake(&mut ra, &mut wa, "dup1", &content, "d.bin").await;
+    assert_eq!(offset, 0);
+    osshare::wire::send_bin(&mut wa, FAST, &content[..first_chunk]).await.unwrap();
+    wait_tmp_len(&n.store, "dup1", first_chunk as u64).await;
+
+    // B：同 id 另开一条——busy，且不读 store、不碰文件
+    let (mut rb, mut wb) = dial(n.port).await;
+    write(&mut wb, &hello(PROTO_VERSION)).await;
+    write(
+        &mut wb,
+        &ShareMsg::ShareMeta {
+            id: "dup1".into(),
+            item: ShareItem::Known(osshare_proto::KnownShareItem::File {
+                name: "d.bin".into(),
+                size: content.len() as u64,
+                sha256: sha_hex(&content),
+            }),
+            total_size: content.len() as u64,
+            sha256: Some(sha_hex(&content)),
+            created_at: 1,
+        },
+    )
+    .await;
+    let (ok, had, err) = ack(&mut rb).await;
+    assert!(!ok && !had);
+    assert_eq!(err, Some(ShareToken::Busy), "同 id 在传必须 busy（非终态，outbox 退避重拨）");
+    drop((rb, wb));
+    assert_eq!(
+        std::fs::metadata(n.store.tmp_path("dup1").unwrap()).unwrap().len(),
+        first_chunk as u64,
+        "busy 的连接一个字节都不许动 A 的 tmp"
+    );
+    assert!(n.store.inbox_get("dup1").await.unwrap().is_none());
+
+    // A 照常完成：续传语义不被 B 破坏
+    stream_from(&mut wa, &content, first_chunk as u64).await;
+    assert_eq!(ack(&mut ra).await, (true, false, None));
+    drop((ra, wa));
+
+    let row = n.store.inbox_get("dup1").await.unwrap().unwrap();
+    assert_eq!(row.size, content.len() as i64);
+    assert_eq!(std::fs::read(row.blob_path.unwrap()).unwrap(), content);
+    assert!(!n.store.tmp_path("dup1").unwrap().exists());
+}
+
+/// finding 2 的生命周期半：claim 必须随 stop() 一并释放（abort 只是请求取消，被 abort 的
+/// 任务在未来某次 poll 才 drop——RAII 单独保证不了「stop() 返回前已释放」）。
+#[tokio::test]
+async fn stop_releases_in_flight_id_claim() {
+    let n = node().await;
+    let content: Vec<u8> = vec![5u8; 10_000];
+    let (mut r, mut w) = dial(n.port).await;
+    file_handshake(&mut r, &mut w, "held1", &content, "h.bin").await;
+    assert_eq!(n.server.in_flight_count(), 1, "握手 Ack 之后 claim 必须在手上");
+    n.server.stop();
+    assert_eq!(n.server.in_flight_count(), 0, "stop() 返回前必须清空 claim 登记");
+    drop((r, w));
+}

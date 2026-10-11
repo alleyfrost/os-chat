@@ -11,9 +11,22 @@
 //! 超限 BIN（Task 4 评审裁决 3）：`send_bin` 对 > MAX_CHUNK 的 payload 映射成 `storage-io`，
 //! 那是误导——实为调用方编程错误。服务端只发 Ack/Resume 这类小 JSON 帧，从不构造 send_bin
 //! 调用；分片是发送侧（Task 6 client）的职责，按其自己的 MAX_CHUNK 上限切，别指望这里兜底。
+//!
+//! 两道独立的闸（评审修复轮 finding 2）：
+//! 1. `MAX_CONCURRENT_TRANSFERS` 全局 permit——超出直接 `busy` 快速失败；
+//! 2. 每 id 的在传登记 `in_flight`——同一个 `tmp/<id>.part` 只许一条连接在写。Task 7 的
+//!    outbox 在写超时后重拨时，上一条 server 任务可能还 park 在 `recv_frame` 里等满
+//!    `IDLE_TIMEOUT`，没有这道闸两条连接会互相截断对方的 tmp 槽。
+//!
+//! 握手层拒绝（finding 1）：首帧不是 Hello、或 ShareMeta 读不出/形状不对时，流仍可写，
+//! 必须给一个终结回答（`Ack{ok:false,error:<token>}` + `Bye`）——误连方（例如控制面拨到
+//! `SHARE_PORT`，`wire.rs` 点名的形态）不该挂到自己的 idle 超时上才知道走错门。
+//! 「失败本身就是读失败」的路径（传输中期断流/错序）不补写：对端已经不在了，只关流，
+//! 但终端原因一律 warn 起跳，不许按 debug 当常态。
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
@@ -27,7 +40,7 @@ use osshare_proto::{
 };
 use crate::error::ShareError;
 use crate::store::{now_ms, InboxRow, Store};
-use crate::wire::{recv_frame, send_msg, Timeouts, MAX_CONCURRENT_TRANSFERS};
+use crate::wire::{chunk_buf, recv_frame, send_msg, Timeouts, MAX_CONCURRENT_TRANSFERS};
 
 /// 新收件条目事实（app `inbox#new` 事件、osctl 契约行的同源结构）。
 #[derive(Clone, Debug)]
@@ -40,16 +53,60 @@ pub struct InboxNew {
     pub blob_path: Option<String>,
 }
 
+/// 同 id 在传登记的 RAII 守卫（评审修复轮 finding 2）。
+///
+/// `tmp/<id>.part` 是**按 id 唯一**的槽位：两条同 id 并发连接会互相截断/交错写同一个文件，
+/// 且 `File::create` 会把另一条在传的进度清零。触发路径无需恶意——Task 7 的 outbox 在写超时
+/// 后重拨时，上一条 server 任务可能还 park 在 `recv_frame` 里等 `IDLE_TIMEOUT`。
+/// claim 在**任何**该 id 的 store 读/tmp/FS 动作之前建立，Drop 在任何退出路径（含 panic、
+/// 含 `stop()` 的 abort-drop）释放，故不存在「提前 return 泄漏 claim」的形态。
+struct IdClaim {
+    id: String,
+    registry: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Drop for IdClaim {
+    fn drop(&mut self) {
+        // 临界区只有 HashSet 操作； poison 形态下取 inner 而非 panic（Drop 里 panic 会连坐
+        // 正在 unwinding 的任务）。stop() 已清空登记时这里是幂等 no-op。
+        ShareServer::lock_registry(&self.registry).remove(&self.id);
+    }
+}
+
 pub struct ShareServer {
     store: Arc<Store>,
     to: Timeouts,
     events: broadcast::Sender<InboxNew>,
     permits: Arc<tokio::sync::Semaphore>,
+    /// 正在传输的 id 集合（finding 2 的第二道闸，与全局 permit 相互独立）。
+    in_flight: Arc<Mutex<HashSet<String>>>,
     stopped: Arc<AtomicBool>,
     handles: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl ShareServer {
+    /// 诊断：当前在传登记占用的 id 数（不属于 Produces 契约，供测试与运维观察）。
+    pub fn in_flight_count(&self) -> usize {
+        Self::lock_registry(&self.in_flight).len()
+    }
+
+    fn lock_registry(m: &Mutex<HashSet<String>>) -> MutexGuard<'_, HashSet<String>> {
+        // 临界区只有 HashSet 操作、不会 panic；即便被恐慌污染也不许在 Drop 里二次 panic
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 认领 id 的在传槽：已被占用 → None（调用方回 `busy`，其余动作一个都不做）。
+    /// 登记表规模由 permit 闸天然约束在 `MAX_CONCURRENT_TRANSFERS` 以内（claim 只在
+    /// 拿到 permit 的连接里发生）。
+    fn try_claim_id(&self, id: &str) -> Option<IdClaim> {
+        let mut g = Self::lock_registry(&self.in_flight);
+        if g.contains(id) {
+            return None;
+        }
+        g.insert(id.to_string());
+        Some(IdClaim { id: id.to_string(), registry: self.in_flight.clone() })
+    }
+
     /// 生产入口：超时经 env 注入口（脚本可加快参数）。
     pub fn start(transport: Arc<dyn Transport>, store: Arc<Store>, port: u16) -> Arc<Self> {
         Self::start_with(transport, store, port, Timeouts::from_env())
@@ -67,12 +124,13 @@ impl ShareServer {
             to,
             events,
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_TRANSFERS)),
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
             stopped: Arc::new(AtomicBool::new(false)),
             handles: Mutex::new(Vec::new()),
         });
         let s = this.clone();
         let h = tokio::spawn(async move { s.accept_loop(transport, port).await });
-        this.handles.lock().unwrap().push(h);
+        this.push_handle(h);
         this
     }
 
@@ -82,10 +140,23 @@ impl ShareServer {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
-        // permit 表无需释放：任务 abort 后 permit 随 Arc<Semaphore> 存活至下一轮 start。
+        // 在传登记（finding 2 的生命周期半）：`JoinHandle::abort()` 只是**请求**取消，被 abort
+        // 的任务要到未来某次 poll 才被 drop，纯靠 RAII 无法保证「stop() 返回前已释放」。
+        // 这里显式清空：此后不可能再有新 claim（accept 环同样已 abort），仍在跑的守卫
+        // Drop 时是幂等 no-op。permit 表无需释放：任务 abort 后 permit 随 Arc<Semaphore>
+        // 存活至下一轮 start。
+        Self::lock_registry(&self.in_flight).clear();
         for h in self.handles.lock().unwrap().drain(..) {
             h.abort();
         }
+    }
+
+    /// 记录任务句柄：push 前先剪掉已完成的——评审 finding 3，`handles` 否则只增不减
+    /// （`stop()` 需要这张表，故保留 Vec 形状，只在插入点做一次 retain）。
+    fn push_handle(&self, h: JoinHandle<()>) {
+        let mut g = self.handles.lock().unwrap();
+        g.retain(|x| !x.is_finished());
+        g.push(h);
     }
 
     fn stopped(&self) -> bool {
@@ -97,7 +168,9 @@ impl ShareServer {
             if self.stopped() {
                 return;
             }
-            // bind 失败（实例未就绪/端口占用）按 idle 为节律重试——与 osnet 控制面同形。
+            // bind 失败（实例未就绪/端口占用）按 **dial** 为节律重试（评审 finding 8 订正：
+            // 原注释写「按 idle」，代码 sleep 的一直是 self.to.dial——超时预算与节拍同源，
+            // 与 osnet 控制面的重拨节律同形）。
             let listener = match transport.bind(port, self.to.dial).await {
                 Ok(l) => l,
                 Err(e) => {
@@ -115,7 +188,7 @@ impl ShareServer {
                     Ok((r, w)) => {
                         let s = self.clone();
                         let h = tokio::spawn(async move { s.handle_stream(r, w).await });
-                        self.handles.lock().unwrap().push(h);
+                        self.push_handle(h);
                     }
                     Err(e) => {
                         tracing::debug!("share accept: {e}");
@@ -127,7 +200,7 @@ impl ShareServer {
     }
 
     async fn handle_stream(self: Arc<Self>, mut r: BoxedRead, mut w: BoxedWrite) {
-        // 许可：超出 8 路直接 busy 快速失败，不排队不占内存。
+        // 闸一（全局并发上限）：超出 8 路直接 busy 快速失败，不排队不占内存。
         let Ok(permit) = self.permits.clone().try_acquire_owned() else {
             let _ = self.ack(&mut w, false, false, Some(ShareToken::Busy)).await;
             return;
@@ -137,37 +210,77 @@ impl ShareServer {
         let display;
         match recv_frame(&mut r, self.to.idle).await {
             Ok(Some(ShareFrame::Msg(ShareMsg::Hello { proto, hostname: h, display_name: d }))) => {
-                if proto != PROTO_VERSION || h.is_empty() {
-                    let token = if h.is_empty() { ShareToken::SendClosed } else { ShareToken::ProtoMismatch };
-                    // 裁决 2：send_msg 先写头后写 body，write-timeout 会留半截帧——
-                    // Ack 本身写成功才允许接着发 Bye；Ack 超时则直接结束连接（不再补发任何帧）。
-                    if self.ack(&mut w, false, false, Some(token)).await.is_ok() {
-                        let _ = send_msg(&mut w, self.to.write, &ShareMsg::Bye { reason: "proto".into() }).await;
-                    }
+                // 评审 finding 4：proto 先判。版本不符的对端**永远**配不上，必须是终态
+                // proto-mismatch；原实现把空 hostname 与版本判断塞进同一个守卫的三元式，
+                // proto=99 + 空 hostname 会回非终态 send-closed，outbox 于是无限退避重拨一个
+                // 永不匹配的版本。版本正确而 hostname 为空仍沿用既有 send-closed（不改契约）。
+                let reject_token = if proto != PROTO_VERSION {
+                    Some(ShareToken::ProtoMismatch)
+                } else if h.is_empty() {
+                    Some(ShareToken::SendClosed)
+                } else {
+                    None
+                };
+                if let Some(token) = reject_token {
+                    tracing::warn!("share hello rejected: {}", token.as_str());
+                    self.reject(&mut w, token).await;
                     drop(permit);
                     return;
                 }
                 hostname = h;
                 display = d;
             }
-            other => {
-                tracing::debug!("share handshake: {other:?}");
+            // 评审 finding 1：首帧不是 Hello（控制面误拨到 SHARE_PORT 就是这一形态，
+            // wire.rs 对帧头的分桶正是为此立的）。流仍可写 → 给一个终结回答，别让对方
+            // 挂到自己的 idle 超时上。帧序错误归终态 proto-mismatch：非终态 token 会让
+            // outbox 无限重拨一个永远会重演同一错误的对端。
+            Ok(Some(other)) => {
+                tracing::warn!(
+                    "share handshake: first frame is {}, not hello",
+                    frame_tag(&other)
+                );
+                self.reject(&mut w, ShareToken::ProtoMismatch).await;
                 drop(permit);
-                return; // 首帧不是 Hello：通道不可信，直接释放两半
+                return;
+            }
+            // 干净 EOF：对端多半已经走了，best-effort 写完自然失败（reject 内只记日志）。
+            Ok(None) => {
+                tracing::debug!("share handshake: eof before hello");
+                self.reject(&mut w, ShareToken::SendClosed).await;
+                drop(permit);
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("share handshake: {e}: {}", e.detail);
+                self.reject(&mut w, e.token).await;
+                drop(permit);
+                return;
             }
         }
-        // ShareMeta
-        let meta = match recv_frame(&mut r, self.to.idle).await {
+        // ShareMeta：同 finding 1——读失败/形状不对都是握手层拒绝，流仍可写就给 Ack + Bye。
+        let (id, item, total_size, sha256, created_at) = match recv_frame(&mut r, self.to.idle).await {
             Ok(Some(ShareFrame::Msg(ShareMsg::ShareMeta { id, item, total_size, sha256, created_at }))) => {
                 (id, item, total_size, sha256, created_at)
             }
-            other => {
-                tracing::debug!("share meta: {other:?}");
+            Ok(Some(other)) => {
+                tracing::warn!("share meta: expected share-meta, got {}", frame_tag(&other));
+                self.reject(&mut w, ShareToken::ProtoMismatch).await;
+                drop(permit);
+                return;
+            }
+            Ok(None) => {
+                tracing::debug!("share meta: eof before share-meta");
+                self.reject(&mut w, ShareToken::SendClosed).await;
+                drop(permit);
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("share meta: {e}: {}", e.detail);
+                self.reject(&mut w, e.token).await;
                 drop(permit);
                 return;
             }
         };
-        let (id, item, total_size, sha256, created_at) = meta;
         let _ = created_at; // 幂等靠 id，时钟只用于 UI 排序（spec §4.2）
 
         // 裁决 1：id 是 peer 可控的存储路径组件（`{id}.part`、`blobs/<id>/<name>`），
@@ -175,47 +288,87 @@ impl ShareServer {
         // Ack{ok:false,error:<token>}（复用既有词表，这里 Store 报 StorageIo），
         // 不入库、不碰任何文件系统路径、不崩。原始 id 只进 tracing（P4）。
         if let Err(e) = Store::check_id(&id) {
-            tracing::debug!("share meta id rejected: {e:?}");
+            tracing::warn!("share meta id rejected: {e:?}");
             let _ = self.ack(&mut w, false, false, Some(e.token)).await;
             drop(permit);
             return;
         }
 
         let kind = item.kind().unwrap_or("unknown").to_string();
-        let already = self.store.inbox_has(&id).await.unwrap_or(false);
 
         match &item {
             ShareItem::Known(KnownShareItem::Text { .. }) | ShareItem::Unknown(_) => {
-                // 文本/未知 kind：等 End（协议规定 ShareMeta 后即结束帧）
-                if !self.expect_end(&mut r).await {
-                    drop(permit);
-                    return;
-                }
-                if already {
-                    let _ = self.ack(&mut w, true, true, None).await;
-                    drop(permit);
-                    return;
-                }
                 let body_len = match &item {
                     ShareItem::Known(KnownShareItem::Text { body }) => body.len() as i64,
                     _ => total_size as i64,
                 };
-                match self.insert_json(&id, &kind, &hostname, &display, &item, body_len, None).await {
-                    Ok(true) => {
-                        let _ = self.ack(&mut w, true, false, None).await;
-                        self.publish_new(&id, &kind, &hostname, &display, body_len, None);
+                // 闸二（finding 2）：claim 覆盖「本 id 的 store 读 + 入库」，并在这个作用域
+                // 结束、也就是**最后一帧 Ack 写出之前**释放——释放点先于 Ack 字节对对方可见，
+                // 故同 id 的顺序重传（幂等 `already_had` 契约）必然拿得到闸，只有真正并发的
+                // 同 id 才会撞 busy。
+                // finding 5：inbox_has 出错绝不 `.unwrap_or(false)` 当作「从没见过」然后重跑
+                // 一整轮传输——传播出去，回真实 token。
+                let ack_params = {
+                    let Some(_claim) = self.try_claim_id(&id) else {
+                        tracing::debug!("share {}: already in flight, busy", id);
+                        let _ = self.ack(&mut w, false, false, Some(ShareToken::Busy)).await;
+                        drop(permit);
+                        return;
+                    };
+                    // 文本/未知 kind：等 End（协议规定 ShareMeta 后即结束帧）。读失败/错序
+                    // 属「失败本身就是读失败」——对端已不可达，只关流（见 expect_end 的 warn）。
+                    if !self.expect_end(&mut r).await {
+                        drop(permit);
+                        return;
                     }
-                    Ok(false) => {
-                        let _ = self.ack(&mut w, true, true, None).await;
+                    match self.store.inbox_has(&id).await {
+                        Ok(true) => (true, true, None),
+                        Ok(false) => match self
+                            .insert_json(&id, &kind, &hostname, &display, &item, body_len, None)
+                            .await
+                        {
+                            Ok(true) => (true, false, None),
+                            Ok(false) => (true, true, None),
+                            Err(e) => {
+                                tracing::warn!("share insert {id}: {e}: {}", e.detail);
+                                (false, false, Some(e.token))
+                            }
+                        },
+                        Err(e) => {
+                            tracing::warn!("share inbox_has {id}: {e}: {}", e.detail);
+                            (false, false, Some(e.token))
+                        }
                     }
-                    Err(e) => {
-                        let _ = self.ack(&mut w, false, false, Some(e.token)).await;
-                    }
+                };
+                let (ok, already_had, error) = ack_params;
+                let _ = self.ack(&mut w, ok, already_had, error).await;
+                if ok && !already_had {
+                    self.publish_new(&id, &kind, &hostname, &display, body_len, None);
                 }
                 drop(permit);
                 return;
             }
             ShareItem::Known(KnownShareItem::File { name, .. }) => {
+                // 闸二（finding 2，与 permit 相互独立的第二道闸）：同一个 id 只许一条连接
+                // 在传。claim 早于该 id 的任何 store 读/tmp/blob 动作；守卫随作用域退出释放
+                // （含 panic 与 stop() 的 abort-drop）。
+                let Some(_claim) = self.try_claim_id(&id) else {
+                    tracing::debug!("share {}: already in flight, busy", id);
+                    let _ = self.ack(&mut w, false, false, Some(ShareToken::Busy)).await;
+                    drop(permit);
+                    return;
+                };
+                // finding 5：store 读失败回真实 token（旧 `.unwrap_or(false)` 会把一次
+                // SQLite 故障当成「没见过这个 id」，随后跑完整轮传输再入库）。
+                let already = match self.store.inbox_has(&id).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::warn!("share inbox_has {id}: {e}: {}", e.detail);
+                        let _ = self.ack(&mut w, false, false, Some(e.token)).await;
+                        drop(permit);
+                        return;
+                    }
+                };
                 if already {
                     let _ = self.ack(&mut w, true, true, None).await;
                     drop(permit);
@@ -249,8 +402,24 @@ impl ShareServer {
                         }
                         off
                     }
-                    other => {
-                        tracing::debug!("share resume negotiation: {other:?}");
+                    // 协商失败本身就是读失败/错序：对端不可达，写完 Resume 之后没有可写的
+                    // 落点，只关流（finding 1 裁决：不补 Ack/Bye），但终端错误不许按 debug
+                    // 当常态记一笔。
+                    Ok(Some(other)) => {
+                        tracing::warn!(
+                            "share resume negotiation: expected resume-for, got {}",
+                            frame_tag(&other)
+                        );
+                        drop(permit);
+                        return;
+                    }
+                    Ok(None) => {
+                        tracing::warn!("share resume negotiation: eof");
+                        drop(permit);
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("share resume negotiation: {e}: {}", e.detail);
                         drop(permit);
                         return;
                     }
@@ -260,7 +429,7 @@ impl ShareServer {
                     .await;
                 match out {
                     Ok((size, path)) => self.publish_new(&id, "file", &hostname, &display, size, Some(path)),
-                    Err(e) => tracing::debug!("share transfer {id}: {e}"),
+                    Err(e) => tracing::warn!("share transfer {id}: {e}: {}", e.detail),
                 }
                 drop(permit);
                 return;
@@ -268,8 +437,40 @@ impl ShareServer {
         }
     }
 
+    /// 握手层的 best-effort 终结回答：`Ack{ok:false,error:<token>}` 然后 `Bye`。
+    /// 只在「失败不是读失败本身、流仍可写」的位置调用（即握手拒绝）。两次写都是尽力而为：
+    /// 写失败只记 tracing、直接返回——绝不外传、绝不 panic，也不在非终态 token 上补发第二帧
+    /// （裁决 2：`send_msg` 先写头再写 body，超时留下的半截帧之后不能再往里写）。
+    /// `Bye.reason` 用 token 字面量，peer 原文一律留在 tracing（P4）。
+    async fn reject(&self, w: &mut BoxedWrite, token: ShareToken) {
+        if self.ack(w, false, false, Some(token)).await.is_err() {
+            tracing::debug!("share reject ack ({}) not delivered", token.as_str());
+            return;
+        }
+        let bye = ShareMsg::Bye { reason: token.as_str().to_string() };
+        if send_msg(w, self.to.write, &bye).await.is_err() {
+            tracing::debug!("share reject bye ({}) not delivered", token.as_str());
+        }
+    }
+
+    /// End 帧确认。读失败/错序的处置不变（只关流，不发 Ack——对端已收不到），但终端原因
+    /// 不能按 debug 当常态记（评审 finding 1 的附带要求）。
     async fn expect_end(&self, r: &mut BoxedRead) -> bool {
-        matches!(recv_frame(r, self.to.idle).await, Ok(Some(ShareFrame::Msg(ShareMsg::End))))
+        match recv_frame(r, self.to.idle).await {
+            Ok(Some(ShareFrame::Msg(ShareMsg::End))) => true,
+            Ok(Some(other)) => {
+                tracing::warn!("share end expected, got {}", frame_tag(&other));
+                false
+            }
+            Ok(None) => {
+                tracing::warn!("share end expected, got eof");
+                false
+            }
+            Err(e) => {
+                tracing::warn!("share end read: {e}: {}", e.detail);
+                false
+            }
+        }
     }
 
     async fn ack(
@@ -336,21 +537,43 @@ impl ShareServer {
         offset: u64,
         fresh: bool,
     ) -> Result<(i64, String), ShareError> {
-        let tmp = self.store.tmp_path(id)?; // id 已过 check_id；Err 只会是更深层装配问题
+        // finding 6：fresh 分支落盘走 Store::new_tmp——doc 上写明的就是这个「先写 tmp →
+        // 全量 hash 通过 → rename 进 blobs」的接缝，它负责 create_dir_all(tmp/) 与 truncate
+        // 同 id 残留；原实现手搓 File::create，实际依赖 Store::open 预建过 tmp/。
+        // 续传分支保持 open-append（绝不截断既有前缀）。
+        let tmp = if fresh { self.store.new_tmp(id)? } else { self.store.tmp_path(id)? };
         let mut file = if fresh {
-            std::fs::File::create(&tmp).map_err(|e| ShareError::io(e.kind(), e.to_string()))?
+            std::fs::OpenOptions::new().write(true).open(&tmp)
         } else {
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(&tmp)
-                .map_err(|e| ShareError::io(e.kind(), e.to_string()))?
-        };
-        // 全量校验：续传路径先把 tmp 前缀喂进 hasher，再累加后续 chunk（spec §4.4「诚实原则」）
+            std::fs::OpenOptions::new().append(true).open(&tmp)
+        }
+        .map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
+        // 全量校验：续传路径先把 tmp 前缀喂进 hasher，再累加后续 chunk（spec §4.4「诚实原则」）。
+        // finding 7：前缀**分块流式**进 hasher（单块 64 KiB，缓冲形状取 wire::chunk_buf 单点），
+        // 不再 std::fs::read 整读——GB 级续传不该等于 GB 级内存分配（G7 内存门）。
         let mut hasher = Sha256::new();
         if offset > 0 {
-            let prefix = std::fs::read(&tmp).map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
-            debug_assert_eq!(prefix.len() as u64, offset);
-            hasher.update(&prefix);
+            let mut src =
+                std::fs::File::open(&tmp).map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
+            let mut buf = chunk_buf();
+            let mut left = offset;
+            let mut hashed = 0u64;
+            while left > 0 {
+                let want = std::cmp::min(left, buf.len() as u64) as usize;
+                let n = std::io::Read::read(&mut src, &mut buf[..want])
+                    .map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
+                if n == 0 {
+                    break; // tmp 在我们脚下变短了
+                }
+                hasher.update(&buf[..n]);
+                hashed += n as u64;
+                left -= n as u64;
+            }
+            // 取代原 debug_assert_eq!(prefix.len(), offset)（release 下等于不设防）：实际
+            // 读到的长度必须等于协商的 offset，短了就报 storage token，绝不拿残缺前缀继续校验。
+            if hashed != offset {
+                return Err(ShareError::storage(format!("tmp prefix short: {hashed} < {offset}")));
+            }
         }
         let mut received = offset;
         loop {
@@ -369,13 +592,16 @@ impl ShareServer {
                 }
                 Some(ShareFrame::Msg(ShareMsg::End)) => break,
                 Some(other) => {
-                    tracing::debug!("unexpected frame mid-transfer: {other:?}");
+                    // 传输中期的协议错是终端原因，不按 debug 当常态记（finding 1 附带要求）；
+                    // 处置不变：删 tmp、尽力回 Ack，写失败就让连接结束。
+                    tracing::warn!("share unexpected frame mid-transfer: {}", frame_tag(&other));
                     let _ = std::fs::remove_file(&tmp);
                     self.ack(w, false, false, Some(ShareToken::SendClosed)).await?;
                     return Err(ShareError::token(ShareToken::SendClosed, "frame out of order"));
                 }
                 None => {
                     // 干净 EOF：本传中断，tmp 保留供续传，不发 Ack（对端已收不到）
+                    tracing::warn!("share stream ended mid-transfer, tmp kept for resume");
                     return Err(ShareError::token(ShareToken::SendClosed, "stream ended mid-transfer"));
                 }
             }
@@ -413,6 +639,28 @@ impl ShareServer {
             self.ack(w, true, true, None).await?;
         }
         Ok((received as i64, path))
+    }
+}
+
+/// 日志用的简短帧标签：只出结构名，不打 peer 原文、不打 bin 字节（64 KiB 的 Debug 转储
+/// 对排障无价值，原始串一律只该以 detail 形态进 tracing，P4）。
+fn frame_tag(f: &ShareFrame) -> &'static str {
+    match f {
+        ShareFrame::Bin(_) => "bin-frame",
+        ShareFrame::Unknown(_) => "unknown-json-frame",
+        ShareFrame::Msg(m) => msg_tag(m),
+    }
+}
+
+fn msg_tag(m: &ShareMsg) -> &'static str {
+    match m {
+        ShareMsg::Hello { .. } => "hello",
+        ShareMsg::ShareMeta { .. } => "share-meta",
+        ShareMsg::End => "end",
+        ShareMsg::ResumeFor { .. } => "resume-for",
+        ShareMsg::Resume { .. } => "resume",
+        ShareMsg::Ack { .. } => "ack",
+        ShareMsg::Bye { .. } => "bye",
     }
 }
 
