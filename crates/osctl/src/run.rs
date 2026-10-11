@@ -193,6 +193,9 @@ pub async fn cmd_serve(
     // （订正：brief 的 `let mut plane` 在本函数里从不原地改写——收尾是 `if let Some(p) = plane`
     // 按值移出——`mut` 即 unused_mut，零 warning 约束下去掉。）
     let plane = match share {
+        // osctl 是 `std::process::exit(1)` 的一次性进程：`?` 提前返回不回收已启动的 Osnet/roster
+        // 也无可观察后果。此理由不可迁移——Plan B 是长驻进程，attach 失败必须显式 stop 自己起的
+        // Osnet 并 abort roster 任务。
         true => Some(SharePlane::attach(&osnet, store, dir).await?),
         false => None,
     };

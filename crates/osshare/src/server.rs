@@ -576,6 +576,8 @@ impl ShareServer {
         // 全量校验：续传路径先把 tmp 前缀喂进 hasher，再累加后续 chunk（spec §4.4「诚实原则」）。
         // finding 7：前缀**分块流式**进 hasher（单块 64 KiB，缓冲形状取 wire::chunk_buf 单点），
         // 不再 std::fs::read 整读——GB 级续传不该等于 GB 级内存分配（G7 内存门）。
+        // 改造这里的阻塞 IO（spawn_blocking 之类）时同样不许退回整读：G7 的 RSS ≤46080KB
+        // 是在不整读的形状下拿到的，改回去等于把已经付过的内存预算重新花掉。
         let mut hasher = Sha256::new();
         if offset > 0 {
             let mut src =

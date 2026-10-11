@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, Notify, OwnedSemaphorePermit, Semaphore};
@@ -116,6 +116,24 @@ enum Exec {
     Retry(ShareToken),
 }
 
+/// 在飞认领的 RAII 守卫（与 `server.rs` 的 `IdClaim` 同族同形）。
+///
+/// `(id,target)` 的唯一性靠 `inflight` 集合把守，而摘除若是普通语句就只覆盖正常返回路径：
+/// `stop()` 的 `abort()` 与 panic 两条取消路径都不执行后续语句，漏掉的 key 会让该行此后
+/// 每秒被 due 捞回、每次被闸拒（现象是「点重发毫无反应、日志里一个错误都没有」）。
+/// 认领必须**在任何退出路径（含 panic、含 abort-drop）都释放**，这只能是 `Drop`。
+struct InflightClaim {
+    ob: Arc<Outbox>,
+    key: (String, String),
+}
+
+impl Drop for InflightClaim {
+    fn drop(&mut self) {
+        // Drop 里 panic 会连坐正在 unwinding 的任务，故与 server 侧同口径取毒锁 inner。
+        self.ob.lock_inflight().remove(&self.key);
+    }
+}
+
 pub struct Outbox {
     store: Arc<Store>,
     client: Arc<ShareClient>,
@@ -181,6 +199,12 @@ impl Outbox {
         let mut g = self.handles.lock().unwrap();
         g.retain(|x| !x.is_finished());
         g.push(h);
+    }
+
+    /// 在飞认领表唯一的取锁口径（镜像 `server.rs::lock_registry`）：`dispatch` 的 insert 与
+    /// 守卫的 remove 共用它，两条路径对同一崩溃状态的行为才可能一致（一侧 panic 一侧静默放行=假对称）。
+    fn lock_inflight(&self) -> MutexGuard<'_, HashSet<(String, String)>> {
+        self.inflight.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StateEvent> {
@@ -334,16 +358,22 @@ impl Outbox {
             return false; // 4 路已满：下一轮再来，行留在 queued
         };
         let key = (row.id.clone(), row.target_hostname.clone());
-        if !self.inflight.lock().unwrap().insert(key) {
+        if !self.lock_inflight().insert(key.clone()) {
             return false; // 已在飞：不重复派发
         }
         let s = self.clone();
-        let h = tokio::spawn(async move { s.run_transfer(row, permit).await });
+        let claim = InflightClaim { ob: s.clone(), key };
+        let h = tokio::spawn(async move { s.run_transfer(row, permit, claim).await });
         self.push_handle(h);
         true
     }
 
-    async fn run_transfer(self: Arc<Self>, row: OutRow, permit: OwnedSemaphorePermit) {
+    async fn run_transfer(
+        self: Arc<Self>,
+        row: OutRow,
+        permit: OwnedSemaphorePermit,
+        claim: InflightClaim,
+    ) {
         let out = self.execute(&row).await;
         drop(permit);
         self.finish(&row, out).await;
@@ -351,7 +381,9 @@ impl Outbox {
         // sending（next_retry_at=0，被 due 查询当作崩溃恢复捞回），并发冲刷就能在同一行
         // 上派第二条传输，绕开退避把 inflight 闸劈腿。finish 写完行要么终态、要么带
         // 未来退避时刻，此后重新派发都无害。
-        self.inflight.lock().unwrap().remove(&(row.id.clone(), row.target_hostname.clone()));
+        // 摘除改由守卫承担（Drop + 这个显式 drop 点），位置不变；换来的是 `stop()` 的
+        // `abort()` 与 panic 两条取消路径同样会释放，不再只覆盖正常返回。
+        drop(claim);
         self.wake(); // 有空位了就让下一轮立刻接上
     }
 
@@ -431,6 +463,8 @@ impl Outbox {
                 // 顺序不可颠倒（裁决 6）：先 bump（写 attempts/next_retry_at/queued），
                 // 再 set_state 补 token——bump 语句不含 error_token 列，而 set_state 的
                 // next_retry_at 只在 state='sending' 时清零，queued 不会抹掉刚写好的退避时刻。
+                // 这里的早退意味着本次不发任何事件（后面的 last_progress 清理与 publish 都被跳过）：
+                // bump 没写成的行状态本就不可信，发一个「已排队」的假事件比沉默更糟。
                 if let Err(e) = self.store.outbox_bump_attempts(id, target, next).await {
                     tracing::warn!("outbox bump {id}/{target}: {e}");
                     return;
@@ -439,6 +473,8 @@ impl Outbox {
                     .store
                     .outbox_set_state(id, target, OutState::Queued, Some(token.as_str()), None)
                     .await;
+                // 条目只在 Retry 清：Delivered/Failed 是终态、行不再进进度路径，留着只是把上次
+                // 时刻冻在表里 ⇒ 基数由单轮派发上限 DUE_LIMIT 与终态回收有界地慢增长，收口留 M3。
                 self.last_progress.lock().unwrap().remove(&(id.to_string(), target.to_string()));
                 self.publish(id, target, OutState::Queued, Some(token), attempts, None);
             }
@@ -478,5 +514,153 @@ fn classify_report(rep: Report) -> Exec {
         Exec::Delivered { bytes: rep.bytes_sent }
     } else {
         classify_token(rep.token.unwrap_or(ShareToken::SendClosed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::Timeouts;
+    use osnet::control::LocalInfo;
+    use osnet::transport::TcpTransport;
+    use std::sync::atomic::AtomicU32;
+    use std::path::PathBuf;
+
+    const FAST: Duration = Duration::from_millis(400);
+    /// 静默对端下的挂起余量：远大于用例的观测窗，传输在 abort 之前不可能自己收尾。
+    const STALL: Duration = Duration::from_secs(60);
+
+    /// 只认 dev-2，且它永远指向那台静默对端。
+    struct FixedResolver {
+        addr: SocketAddr,
+    }
+
+    impl PeerResolver for FixedResolver {
+        fn resolve(&self, hostname: &str) -> Option<SocketAddr> {
+            (hostname == "dev-2").then_some(self.addr)
+        }
+        fn hosts(&self) -> Vec<String> {
+            vec!["dev-1".to_string(), "dev-2".to_string()]
+        }
+    }
+
+    struct Fix {
+        store: Arc<Store>,
+        ob: Arc<Outbox>,
+        dir: PathBuf,
+    }
+
+    impl Drop for Fix {
+        fn drop(&mut self) {
+            self.ob.stop();
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    /// 静默对端：accept 到的流一律握住、一帧不回，发送侧就停在 `read_ack` 的 idle 窗里。
+    /// 用例要的是「任务确实在飞」这个前提，不是协议行为；流一旦 drop 对端立刻拿到 EOF，
+    /// 传输会提前自己收尾，abort 路径就再也踩不到。
+    async fn fixture(to: Timeouts, tag: &str) -> Fix {
+        static SEQ: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "oschat-claim-{tag}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = Arc::new(Store::open(&dir).await.unwrap().store);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let held: Arc<Mutex<Vec<tokio::net::TcpStream>>> = Arc::new(Mutex::new(Vec::new()));
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                held.lock().unwrap().push(s);
+            }
+        });
+        let client = Arc::new(ShareClient::new(
+            Arc::new(TcpTransport::new()),
+            LocalInfo { hostname: "dev-1".into(), display_name: "本机".into() },
+            to,
+        ));
+        let ob =
+            Outbox::new(store.clone(), client, Arc::new(FixedResolver { addr }), "dev-1".into());
+        Fix { store, ob, dir }
+    }
+
+    fn inflight(ob: &Outbox) -> Vec<(String, String)> {
+        ob.inflight.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// 轮询到「表内是否含该 key」如愿为止；上界是墙上时钟，宁可红也不要挂死。
+    async fn wait_inflight(
+        f: &Fix,
+        key: &(String, String),
+        want: bool,
+        within: Duration,
+        why: &str,
+    ) {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            if inflight(&f.ob).contains(key) == want {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!(
+                    "{why}（期望含={want}，实为含={:?}，表内 {:?}）",
+                    inflight(&f.ob).contains(key),
+                    inflight(&f.ob)
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// 状态先行的那次写发生在 `send_with` 之前，所以「行成 sending」= 任务已经进传输体。
+    async fn wait_row_state(store: &Store, id: &str, target: &str, want: &str, within: Duration) {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let got = store.outbox_get(id, target).await.unwrap().map(|r| r.state);
+            if got.as_deref() == Some(want) {
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("{id}/{target} 没在 {within:?} 内变成 {want}，实为 {got:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// 取消路径（`stop()` 里那条 `h.abort()`）不许泄漏在飞认领：漏掉的 key 会让同一
+    /// `(id,target)` 永远插不进 `inflight`，行被 due 反复捞回又被闸拒——静默永久失去传输。
+    #[tokio::test]
+    async fn stop_aborts_holder_and_releases_inflight_claim() {
+        let to = Timeouts { write: STALL, idle: STALL, dial: Duration::from_secs(5) };
+        let f = fixture(to, "abort").await;
+        let job = Job::text("hold the in-flight slot");
+        let key = (job.id().to_string(), "dev-2".to_string());
+        f.ob.enqueue(&job, &Target::One("dev-2".into())).await.unwrap();
+        assert_eq!(f.ob.flush_once().await.unwrap(), 1, "首轮必须真的派发出去");
+        wait_row_state(&f.store, job.id(), "dev-2", "sending", Duration::from_secs(5)).await;
+        // 假绿防线：认领压根没闸住的话，下面的断言什么都测不到
+        wait_inflight(&f, &key, true, Duration::from_secs(2), "派发后认领必须在表里").await;
+
+        f.ob.stop();
+        wait_inflight(&f, &key, false, Duration::from_secs(10), "abort 后认领必须释放").await;
+    }
+
+    /// 对照用例：正常收尾（finish 之后摘）这条旧路径本来就该绿，钉住主用例失败的成因是
+    /// 「取消路径泄漏」而不是「没有闸」。
+    #[tokio::test]
+    async fn normal_finish_releases_inflight_claim() {
+        let f = fixture(Timeouts { write: FAST, idle: FAST, dial: FAST }, "finish").await;
+        let job = Job::text("time out then retry");
+        let key = (job.id().to_string(), "dev-2".to_string());
+        f.ob.enqueue(&job, &Target::One("dev-2".into())).await.unwrap();
+        assert_eq!(f.ob.flush_once().await.unwrap(), 1, "首轮必须真的派发出去");
+        wait_row_state(&f.store, job.id(), "dev-2", "sending", Duration::from_secs(5)).await;
+        wait_inflight(&f, &key, true, Duration::from_secs(2), "派发后认领必须在表里").await;
+
+        wait_inflight(&f, &key, false, Duration::from_secs(10), "finish 之后认领应已释放").await;
+        f.ob.retry(job.id(), "dev-2").await.unwrap();
+        assert!(f.ob.flush_once().await.unwrap() >= 1, "认领释放后同一 (id,target) 必须可再派发");
     }
 }

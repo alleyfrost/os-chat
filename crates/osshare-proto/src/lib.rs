@@ -260,6 +260,8 @@ pub async fn decode_frame<R: tokio::io::AsyncRead + Unpin>(
                 Err(_) => ShareFrame::Unknown(v),
             }))
         }
+        // 结构上不可达：`:238` 的 `matches!` 已在读 body 之前拒掉未知 tag。留这一臂是穷尽性
+        // 防御——新增 tag 常量时若忘了同步改 `:238`，新 tag 会落到这里被判 InvalidData 而不是被解析。
         other => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("unknown frame tag {other:#04x}"),

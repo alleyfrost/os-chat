@@ -29,6 +29,8 @@ fn hex(digest: &[u8]) -> String {
 }
 
 /// 一次流式读同时拿 size 与 sha256：入队时算一次，退避重发不再重算（spec §5.2）。
+/// 改造这里的阻塞 IO（spawn_blocking 之类）时保持流式、不许退回整读——G7 内存门与
+/// `server.rs` 的续传前缀哈希、本文件 `stream_file` 是同一条预算，只改一处等于没改。
 pub async fn hash_file(path: &Path) -> Result<(u64, String), ShareError> {
     let mut file = std::fs::File::open(path)
         .map_err(|e| ShareError::io(e.kind(), format!("open {}: {e}", path.display())))?;
@@ -255,6 +257,8 @@ impl ShareClient {
     }
 
     /// 从 offset 起把剩余字节按 ≤MAX_CHUNK 分片推出去。
+    /// 分片即内存预算：改造这里的阻塞 IO 时同样保持逐片读，不许一次整读源文件
+    /// （与 `hash_file`、`server.rs` 的前缀哈希三处同源）。
     async fn stream_file<F: FnMut(u64) + Send>(
         &self,
         w: &mut BoxedWrite,

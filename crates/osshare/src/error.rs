@@ -25,7 +25,9 @@ impl ShareError {
         Self { token, detail }
     }
 
-    /// osnet 三类 → token（spec §9：复用 classify_dataplane 已确立的口径，不重分桶）。
+    /// osnet 四类 → token（spec §9：复用 classify_dataplane 已确立的口径，不重分桶）。
+    /// `Config` 只在 `crates/osnet/src/instance.rs` 的配置装配期构造，分享路径运行期不可达；
+    /// 留臂不是死码，是它哪天泄漏过来时仍有确定的桶（删臂就变成 panic 面）。
     pub fn osnet(e: &OsnetError) -> Self {
         let token = match e {
             OsnetError::Unreachable(_) => ShareToken::NoOverlayRoute,

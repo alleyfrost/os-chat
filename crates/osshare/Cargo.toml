@@ -15,6 +15,8 @@ toml = "0.9"
 anyhow = "1"
 dirs = "6"
 tracing = "0.1"
+# macros ⊃ derive，是 #[derive(sqlx::FromRow)]（store.rs 两处）的载体；本仓禁的是**使用**
+# query!/query_as!（全仓零命中，且无 DATABASE_URL 时它们根本编不过），feature 收窄留 M3。
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v7"] }

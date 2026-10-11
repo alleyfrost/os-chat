@@ -227,7 +227,8 @@ pub async fn cmd_send(
                 .outbox_get(job.id(), h)
                 .await
                 .map_err(|e| user_copy(e.token).to_string())?;
-            // 行读不回来只有一种可能：serve 的 30 天 delivered 回收正好夹在中间。
+            // 行读不回来只有一种可能（限在本命令的 `--wait` 上限内，远短于 30 天）：
+            // serve 的 30 天 delivered 回收正好夹在中间。
             // 那是真异常，但绝不是「上游错误」——P4 口径给本地结论，不给 HTTP/驱动原文。
             let row = row.ok_or_else(|| "分享记录读取失败，请稍后重试".to_string())?;
             latest.push(row);

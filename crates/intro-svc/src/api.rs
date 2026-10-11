@@ -15,6 +15,8 @@ use crate::codes::{gen_code, gen_token};
 use crate::{ApiError, AppState};
 
 /// 虚IP 上控制监听端口（与物理 peering 端口两回事，spec §6）。
+/// 与 `osnet::CTRL_PORT` 同值的**重复常量**（本 crate 有意不依赖 osnet）：改一处必须改两处，
+/// 现无任何断言钉两侧相等。
 pub const CTRL_PORT: u16 = 7442;
 /// 匹配码默认有效期 24h（epoch 秒）。
 const CODE_TTL_SECS: i64 = 86400;
