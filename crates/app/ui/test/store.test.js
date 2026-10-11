@@ -56,6 +56,31 @@ test('未入网时不拉列表：NET_NOT_READY 是初始态，不是错误（裁
   assert.equal(s.state.booted, true)
 })
 
+// 钉住裁决 K 的静默**真的覆盖了 reconnect window**，而不只是覆盖了「还没配置」。
+// 后端事实：circle_status 的 joined 是配置事实、ready 才是活的 hub（commands.rs circle_status_of），
+// 所以 joined:true / ready:false 是连接与重试窗口的正常形态；而 start() 正是在 joined 为真时调 pull()。
+// 此刻 peers / inbox_list / outbox_list 三条必然 reject（NET_NOT_READY 的人话字符串）。
+// 于是这一条要求的是「沉默」：notice 保持 null，三张表保持初始空值，一次部分写入都不许有。
+// 把 pull() 里那三个 .catch(() => null) 删掉，这条就红——上面那条 joined:false 的测试删了也照样绿，
+// 因为它在 store.js 的 joined 分支处就短路了，pull() 根本没跑。
+test('joined 而 ready 未起：pull 的三条 reject 全被吞掉，不写 notice 也不部分写表（裁决 K 的 reconnect 窗口）', async () => {
+  const tried = []
+  const { ipc } = fakeIpc({
+    circleStatus: () => Promise.resolve(CIRCLE({ joined: true, ready: false })),
+    peers: () => { tried.push('peers'); return Promise.reject('还没连上圈子') },
+    inboxList: () => { tried.push('inboxList'); return Promise.reject('还没连上圈子') },
+    outboxList: () => { tried.push('outboxList'); return Promise.reject('还没连上圈子') },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.deepEqual(tried.sort(), ['inboxList', 'outboxList', 'peers'], 'joined 为真时 start 确实拉了一次——裁决 K 要吞的就是这条路径上的错误')
+  assert.equal(s.state.booted, true)
+  assert.equal(s.state.notice, null, '连接中是正常空状态，不是故障：拿错误框骂它一遍就是裁决 K 拦的事')
+  assert.deepEqual(s.state.peers, [])
+  assert.deepEqual(s.state.inbox, [])
+  assert.deepEqual(s.state.outbox, [])
+})
+
 test('事件 → 状态：四条泵各自落到该落的地方，重复条目不重播', async () => {
   const { ipc, handlers } = fakeIpc()
   const s = createStore(ipc)
@@ -103,6 +128,36 @@ test('createCircle 成功后补拉三张表，事件监听只注册一次', asyn
   assert.equal(onCalls, 4)
   handlers[EV_INBOX](IN('i5', 'dev-9', 500))
   assert.equal(s.state.inbox.length, 2)
+})
+
+// 四条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
+// 若第一条的 reject 把整个绑定块打断：后面的监听永远绑不上、booted 永远不为真
+// （App.vue 就永久停在「加载中…」）、而下一次 start() 也不会再补绑——跳过判断只认「进过这个块」，
+// 不认「那一条到底绑成了没有」。
+// 这一条钉住三件事：start() 不 reject；四条里绑成了后面三条；booted 只取决于 circle_status。
+// 第二次 start() 只补那失败的一条，已绑成的不许绑第二次（注意 5：start 可重复，且监听不重播）。
+// 绑定失败不写 notice——裁决 K 同一条口径：后台路径不出错误框，重试留给下一次 start。
+test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在下一次 start 补绑', async () => {
+  const bound = []
+  let rejectNext = true
+  const { ipc } = fakeIpc({
+    on: (name) => {
+      if (rejectNext) {
+        rejectNext = false
+        return Promise.reject('绑定失败')
+      }
+      bound.push(name)
+      return Promise.resolve(() => {})
+    },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.booted, true, 'booted 只认 circle_status 成功，不认监听绑定')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED], '第一条失败不许把后面三条一起带走')
+  assert.equal(s.state.notice, null, '绑定失败是后台路径，不糊错误框（裁决 K）')
+
+  await s.start()
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的三条不许出现第二次')
 })
 
 test('send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新', async () => {

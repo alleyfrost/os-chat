@@ -8,7 +8,34 @@ import * as S from './state.js'
 
 export function createStore(ipc) {
   const state = reactive(S.initialState())
-  let listening = false
+  // 逐事件记账而不是单个布尔：一个布尔只能说「来过」，说不清哪一条没绑上。
+  // 绑成功的事件名才进集合，于是下一次 start() 只补没绑成的那几条（注意 5：start 可重复）。
+  const boundEvents = new Set()
+
+  // 四个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
+  const listeners = [
+    [EV_PEERS, (p) => S.applyPeers(state, p)],
+    [EV_INBOX, (p) => S.upsertInbox(state, p)],
+    [EV_OUTBOX, (p) => S.applyOutEvent(state, p)],
+    [EV_RECOVERED, () => S.applyRecovered(state)],
+  ]
+
+  // 每条监听独立 try/catch：ipc.on 是跨界调用，任何一条都可能 reject。
+  // 一条 reject 若打断整个绑定块，后果是三头一起坏：后面的监听永远绑不上（事件从此不再进来）、
+  // 下一次 start() 也不会再补绑（跳过判断只认「进过这个块」，不认那一条到底绑成了没有）、
+  // 而 main.js 的 store.start() 不挂 .catch（理由见下面 start() 的注释），界面就无限期停在「加载中…」。
+  // 绑定失败同样不写 notice——裁决 K 的口径：后台路径不出错误框，重试留给下一次 start()。
+  async function bindListeners() {
+    for (const [name, handler] of listeners) {
+      if (boundEvents.has(name)) continue
+      try {
+        await ipc.on(name, handler)
+        boundEvents.add(name)
+      } catch {
+        // 没绑上就不记账：这一条留到下一次 start() 重试。
+      }
+    }
+  }
 
   // 用户点出来的动作：成功清 notice，失败把 reject 的字符串原样写进 notice。
   // 「原样」是前提——Rust 侧那四个错误源产出的已经是表驱动中文（Task 5 注意 4），
@@ -36,16 +63,14 @@ export function createStore(ipc) {
     if (outbox) S.setOutbox(state, outbox)
   }
 
+  // start() 因此不会 reject：监听绑定自己吞失败，circle_status 走 attempt（它也不抛）。
+  // 这就是 main.js 那句 store.start() 不挂 .catch 的理由——不是漏了，是不可能走到。
   async function start() {
-    if (!listening) {
-      listening = true
-      await ipc.on(EV_PEERS, (p) => S.applyPeers(state, p))
-      await ipc.on(EV_INBOX, (p) => S.upsertInbox(state, p))
-      await ipc.on(EV_OUTBOX, (p) => S.applyOutEvent(state, p))
-      await ipc.on(EV_RECOVERED, () => S.applyRecovered(state))
-    }
+    await bindListeners()
     const r = await attempt(() => ipc.circleStatus())
     if (r.ok && r.value) {
+      // booted 只取决于 circle_status 成功，与监听绑定成不成功无关：
+      // 少一条监听是「少一路推送」，界面卡住不许拿它当理由。
       S.applyCircle(state, r.value)
       state.booted = true
       if (r.value.joined) await pull()
@@ -89,8 +114,9 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.inboxDelete(id))
       if (r.ok) S.removeInbox(state, id)
     },
-    // retry 的回包是 ()。前端不猜「现在应该是 queued」，重取一次列表：
-    // 一次 IPC 换「列表是行的唯一真相」这条规则不破，值。
+    // retry 的回包是 ()。前端不猜「现在应该是 queued」，而是重取一次列表：
+    // 代价是 pull() 的三条 IPC（peers / inbox_list / outbox_list），不是一条。
+    // 换的是「列表是行的唯一真相」这条规则不破，值。
     async retry(id, target) {
       const r = await attempt(() => ipc.outboxRetry(id, target))
       if (r.ok) await pull()
