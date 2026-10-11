@@ -209,8 +209,8 @@ impl Outbox {
                 // 控制器裁决 1：必须按 hostname 去重（保留首见序）。`Store::outbox_enqueue`
                 // 的表 PRIMARY KEY 是 (id, target_hostname)，INSERT OR IGNORE 撞上重复键时
                 // rows_affected==0 会被判成整批 storage-io 硬错——而 `RosterSync::devices()`
-                // 是普通 Vec、不保证 hostname 唯一。不去重的话一次正常的「发给全部」会因为
-                // 名单里一个重复条目莫名排不进队。
+                // 是普通 Vec、不保证 hostname 唯一。不去重的话，名单里一个重复条目就会让
+                // 整批 enqueue 以 storage-io 失败（一条都排不进队，且看不出是名单问题）。
                 let mut seen: HashSet<String> = HashSet::new();
                 self.resolver
                     .hosts()
