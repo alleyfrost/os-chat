@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod error;
+pub mod server;
 pub mod store;
 pub mod wire;
 
@@ -12,6 +13,5 @@ pub use store::{now_ms, InboxRow, Opened, OutRow, OutState, Store};
 pub use wire::{chunk_buf, recv_frame, send_bin, send_msg, Timeouts, MAX_CONCURRENT_TRANSFERS};
 
 // 后续任务逐个打开：
-// pub mod server;  Task 5
 // pub mod client;  Task 6
 // pub mod outbox;  Task 7
