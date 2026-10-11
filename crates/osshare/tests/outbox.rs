@@ -52,8 +52,8 @@ fn share_addr_uses_share_plane_port_not_ctrl_port() {
     assert_eq!(share_addr(ip).to_string(), "10.77.0.9:7443");
 }
 
-/// 测试用名单已上移 common::FakeResolver（Task 9 Step 1：Mesh 也要它，只此一份）。
-/// 注意：`PeerResolver` import 保留——本文件仍有 DupResolver 实现该 trait（Task 7 裁决 1 用例）。
+// 测试用名单已上移 common::FakeResolver（Task 9 Step 1：Mesh 也要它，只此一份）。
+// 注意：`PeerResolver` import 保留——本文件仍有 DupResolver 实现该 trait（Task 7 裁决 1 用例）。
 struct Node {
     send: Arc<Store>,
     recv: Arc<Store>,
