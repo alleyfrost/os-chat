@@ -557,3 +557,113 @@ async fn repeat_touch_on_online_link_does_not_amplify_hints() {
     );
     e.stop();
 }
+
+/// D2 评审钉（Task 8 评审轮）：全新出向链路的读宽限**恰好一个 stale_limit 窗口**——
+/// 对端 TCP 可连但应用静默（永不回帧）时，钉三件事：
+///   (1) 宽限期内不得误报 Online：attach 的宽限只盖 `last_alive` 章，不碰 online/事件
+///       （F-1 口径「Online 只凭入向帧」完整保留）。若把宽限改成 touch 式实现，这里炸。
+///   (2) 宽限有界：拆除既不是「立即」也不是「永不」。
+///       · 下界（>= stale_limit/2）杀 D2 前置 bug：attach 不盖章 → wait_stale 首拍即 Ready
+///         → 读环在 Hello 冲送后几 ms 内当场判死，EOF 远早于下界 → FAILED。
+///       · 上界（循环 deadline = stale_limit + 1s slack）杀「永久新鲜」式回归：
+///         若 last_alive 被持续刷新，EOF 永不到来 → 有界轮询 panic。
+///   (3) 拆除后重拨：supervisor 靠 backoff 恢复，对端须在 stale_limit+backoff+slack 内
+///       看到第二条入向连接、且其上带新的 Hello（真实协议尝试，不是半开残留）。
+/// 观测口全部来自引擎已有行为（EOF = 读环拆除后两半 drop 的内核 FIN、events/peers 快照、
+/// listener 侧 accept），不 shutdown、不 force-close（A9）。
+#[tokio::test]
+async fn dial_link_staleness_grace_is_bounded_then_redials() {
+    const DIAL_TARGET: u16 = 21054; // 21053 之后的空闲对：全仓 grep 零引用、lsof 无监听、低于 macOS 动态段(49152)
+    const ENGINE_PORT: u16 = 21055;
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], DIAL_TARGET)))
+        .await
+        .unwrap();
+    let src = ProbeSource::new(vec![(
+        "dev-2".into(),
+        listener.local_addr().unwrap(),
+        "Two".into(),
+    )]);
+    // dev-3 > dev-2 → 引擎非 pinger：除 Hello 外不发任何帧，静默对端的读环命运只由宽限决定。
+    let e = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src,
+        LocalInfo {
+            hostname: "dev-3".into(),
+            display_name: "Three".into(),
+        },
+        fast_hb(), // stale_limit = 40ms × 3 = 120ms；backoff = 50ms（jitter ±30% → ≤65ms）
+        ENGINE_PORT,
+    );
+    // start 前订阅：宽限期内任何 Online 事件都无从逃逸。
+    let mut events = e.events();
+    e.start();
+
+    let (mut sock, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("engine never dialed its roster peer")
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(3), decode(&mut sock))
+        .await
+        .expect("no hello on first dial");
+    assert!(
+        matches!(first, Ok(Some(Msg::Known(KnownMsg::Hello { .. })))),
+        "expected hello, got {first:?}"
+    );
+
+    // (1)+(2)：从 Hello 落定起有界轮询。EOF = 引擎读环拆除（r/w 两半 drop → FIN）。
+    let stale_limit = Duration::from_millis(120); // fast_hb：tick 40ms × miss_limit 3
+    let t0 = Instant::now();
+    let torn_down_at = loop {
+        // (1) 快照口：宽限期 app_online 必须恒 false（attach 章不得翻转 online）。
+        assert!(
+            !online(&e, "dev-2"),
+            "grace window flipped an app-silent dial link to Online — attach must not touch()"
+        );
+        // (1) 事件口：宽限期不得出现 Online(dev-2)。
+        while let Ok(ev) = events.try_recv() {
+            if let PeerEvent::Online(h) = ev {
+                panic!("Online({h}) event during the grace window of an app-silent dial link");
+            }
+        }
+        match tokio::time::timeout(Duration::from_millis(20), decode(&mut sock)).await {
+            Err(_elapsed) => {} // 连接仍在、对端仍静默：宽限期内的正常态
+            Ok(Ok(Some(m))) => panic!("silently-dialed peer unexpectedly replied {m:?}"),
+            // EOF（干净关闭）或读错都意味着引擎侧两半已 drop = 读环已拆除。
+            Ok(Ok(None)) | Ok(Err(_)) => break t0.elapsed(),
+        }
+        // (2) 上界：宽限必须终结——恰为一个 stale_limit 窗口 + 调度 slack；
+        // 「永久新鲜」的回归会在这里被有界轮询炸掉，而不是空转到测试超时。
+        assert!(
+            t0.elapsed() < stale_limit + Duration::from_millis(1_000),
+            "dial link never torn down — the staleness grace must be bounded to one window"
+        );
+    };
+    // (2) 下界：拆除不得早于半个 stale_limit。前置 bug（attach 无章）里首拍即判死，
+    // EOF 距 Hello 只有几 ms；正常宽限里 EOF 距 Hello ≈ 120ms − 写 Hello 的传输零头。
+    assert!(
+        torn_down_at >= Duration::from_millis(60),
+        "link torn down after {torn_down_at:?} — that is immediate (pre-fix D2 bug: no grace \
+         stamp in attach), not after one bounded stale_limit window"
+    );
+
+    // (3) 重拨：拆除 → supervisor 睡 backoff（≤65ms）→ 再拨。预算 = stale_limit + backoff + slack。
+    let budget = stale_limit + Duration::from_millis(50) + Duration::from_millis(1_000);
+    let (mut sock2, _) = match tokio::time::timeout(budget, listener.accept()).await {
+        Err(_) => panic!("no redial within {budget:?} — supervisor must re-dial after the grace"),
+        Ok(Err(err)) => panic!("second inbound connection failed: {err}"),
+        Ok(Ok(pair)) => pair,
+    };
+    let second = tokio::time::timeout(Duration::from_secs(3), decode(&mut sock2))
+        .await
+        .expect("redial connected but never sent a hello");
+    assert!(
+        matches!(second, Ok(Some(Msg::Known(KnownMsg::Hello { .. })))),
+        "expected hello on redial, got {second:?}"
+    );
+    // 第二轮宽限同样不得误报 Online（此刻对端依旧静默）。
+    assert!(
+        !online(&e, "dev-2"),
+        "redial grace must not flip online either"
+    );
+    e.stop();
+}
