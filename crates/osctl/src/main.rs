@@ -10,6 +10,8 @@
 //!   `OUT <id> <target> <state> <attempts> <token|-> <sent|->`（outbox 逐设备状态，G6）
 //! - peers：表 `HOSTNAME DISPLAY ONLINE RTT_MS LAST_ERROR`（None 打 `-`）
 //! - ping：`pong <hostname> rtt=<n>ms`
+//! - send：`QUEUED <id> <kind> <targets>`；`--wait >0` 再打 `RESULT <id> <target> <state> <attempts> <token|-> <sent|->`
+//! - inbox：`INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME` + 逐行；`--path <id>` → `BLOB <id> <绝对路径>`
 //! 失败一律 stderr 一行中文文案（P4：表驱动映射，绝不透传上游内部错误体）+ exit 1。
 
 mod run;
@@ -61,6 +63,34 @@ enum Cmd {
     Serve {
         #[arg(long)]
         share: bool,
+    },
+    /// 入队一份分享（文本或文件）：`osctl send <target|all> [--text <内容> | <path>]`。
+    /// 无常驻 serve 时只入队不派发（serve 是唯一拨号者，见 share.rs 头）。
+    Send {
+        /// `all` 或设备 hostname（dev-N）
+        target: String,
+        /// 文本内容（与 <path> 二选一）
+        #[arg(long)]
+        text: Option<String>,
+        /// 文件路径（与 --text 二选一）
+        path: Option<String>,
+        /// 等终态秒数；0=只入队立即返回（G5「离线排队」证明用）
+        #[arg(long, default_value_t = 120)]
+        wait: u64,
+    },
+    /// 读本机收件箱（纯 SQLite，不组网）。
+    /// 无常驻 serve 时用；`--path <id>` 只打该条 blob 的绝对路径（脚本 sha256 校验用）
+    Inbox {
+        /// 按来源设备 hostname 过滤
+        #[arg(long)]
+        peer: Option<String>,
+        #[arg(long, default_value_t = 200)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        /// 只打这一条的附件路径
+        #[arg(long)]
+        path: Option<String>,
     },
     /// 一次性观测：起临时 Osnet 等全员 app_online，打表格后退出。
     /// 无常驻 serve 时用；与本机常驻 serve 不能同虚IP并存（同机勿同跑）
@@ -380,8 +410,8 @@ async fn run(args: Args) -> Result<(), String> {
     let hb = HeartbeatConfig::from_env();
     // serve/peers/ping 前缀加载落盘配置（未入网 → 引导语，exit 1）。
     let store = match &args.cmd {
-        Cmd::Create { .. } | Cmd::Join { .. } | Cmd::Code { .. } => None,
-        Cmd::Serve { .. } | Cmd::Peers { .. } | Cmd::Ping { .. } => Some(
+        Cmd::Create { .. } | Cmd::Join { .. } | Cmd::Code { .. } | Cmd::Inbox { .. } => None,
+        Cmd::Serve { .. } | Cmd::Send { .. } | Cmd::Peers { .. } | Cmd::Ping { .. } => Some(
             SavedConfig::load(&dir)
                 .await
                 .map_err(|e| e.to_string())?,
@@ -395,6 +425,16 @@ async fn run(args: Args) -> Result<(), String> {
         Cmd::Serve { share } => run::cmd_serve(store_ref.unwrap(), hb, &dir, share)
             .await
             .map_err(anyhow::Error::msg),
+        Cmd::Send { target, text, path, wait } => {
+            share::cmd_send(store_ref.unwrap(), &dir, target, text, path, wait)
+                .await
+                .map_err(anyhow::Error::msg)
+        }
+        Cmd::Inbox { peer, limit, offset, path } => {
+            share::cmd_inbox(&dir, peer, limit, offset, path)
+                .await
+                .map_err(anyhow::Error::msg)
+        }
         Cmd::Peers { wait } => {
             run::cmd_peers(store_ref.unwrap(), hb, Duration::from_secs(wait))
                 .await
