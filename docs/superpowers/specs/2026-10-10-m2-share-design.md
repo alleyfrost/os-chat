@@ -230,7 +230,8 @@ Rust 侧为唯一事实源；Vue 不轮询。
 `outbox_list`、`outbox_retry(id, target)`、`save_to(id, dest)`
 
 **events**（`emit`）：
-`peer#changed`（PeerEvent 原样转发）、`inbox#new`（新条目摘要）、
+`peers#changed`（**全量**名单快照，不是单条 delta；实现里泵每收到一个 `PeerEvent` 就重读一次
+`engine.peers()` 并连同未读计数整体下发——前端因此不需要合并语义）、`inbox#new`（新条目摘要）、
 `outbox#state`（id+target+state+error_token+attempts，进度帧节流到 ≤10Hz）、`store#recovered`
 
 进度来源：`ShareClient` 每写 N 个 chunk 上报一次已交字节；outbox 行的 `progress` 只存在于内存态（不落库，
@@ -247,6 +248,8 @@ Rust 侧为唯一事实源；Vue 不轮询。
 - 左栏：设备列表——在线点（绿/灰）、RTT、该会话未读角标；首项「全部设备」。
 - 右栏：会话流。文本气泡；文件卡片（名 + 大小 + 进度条 + 状态 chip：`排队中/发送中/已送达/失败：<人话>` + 重试按钮）；
   收件条目右侧「另存到…」。
+- 界面口径（实现后补写）：**chip 是文件卡片专属**，文本条目只有气泡 + 时间戳（排队时时间戳位显示
+  「待发送」）；**M2 界面没有删除入口**，`inbox_delete` 是命令面为 M4 预留的能力。
 - 底部：发送框（多行文本 + 附件按钮 + 拖拽进窗）。
 - 未知 kind 条目：显示原文摘要 + 「请升级接收端」，不隐藏不报错。
 - 恢复事实（SQLite 重建）：顶栏下方一次性横幅，不弹窗。
@@ -285,8 +288,9 @@ enum ShareToken {
 ```
 
 - `ShareError::osnet(e)`：osnet 三类 → token（复用 `classify_dataplane` 已确立的口径）。
-- 上抛给 UI 的只有 token；`user_copy(token) -> &'static str` 在 osshare 里维护
-  （`osctl send` 与 app 共用同一张表，避免两处文案漂移）。
+- `user_copy(token) -> &'static str` 在 osshare 里维护，**并由 Rust 随 IPC 一起下发**：载荷同时带
+  `errorToken`（kebab，机器读）与 `errorCopy`（中文，人读），前端只渲染 `errorCopy`，**不建第二张文案表**。
+  原口径「出 IPC 给 UI 查表」只实现了一半（前端仍要一份 JS 表，两处漂移正是本节要避免的东西）。
 - 三态收敛（总 spec P4）：`排队中`（自动重试，无用户动作）/ `失败：<人话>`（附重试）/ `部分送达`（逐设备）。
 - 匹配码错误（沿用 intro-svc 已有区分）不存在/已过期分别文案；不暴露 HTTP 细节。
 - 原始上游证据只进 tracing（app 侧 subscriber 在 dev profile 开 debug；`osctl` 仍无 subscriber，M4 再补）。
