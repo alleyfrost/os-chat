@@ -1,11 +1,11 @@
 mod common;
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
+use common::FakeResolver;
 use osnet::control::LocalInfo;
 // Transport trait 不进作用域：Arc<TcpTransport> → Arc<dyn Transport> 的 unsizing 强制在
 // callee 签名处解析，call site 只要 TcpTransport: Transport 成立即可（零 warning 约束，同 Task 6）。
@@ -52,35 +52,8 @@ fn share_addr_uses_share_plane_port_not_ctrl_port() {
     assert_eq!(share_addr(ip).to_string(), "10.77.0.9:7443");
 }
 
-/// 测试用名单：可运行时翻在线/离线（真 roster 需要 intro-svc，本任务不该起服务器）。
-struct FakeResolver {
-    peers: Mutex<HashMap<String, Option<SocketAddr>>>,
-}
-
-impl FakeResolver {
-    fn new(list: &[(&str, Option<SocketAddr>)]) -> Arc<Self> {
-        let peers = list
-            .iter()
-            .map(|(h, a)| (h.to_string(), *a))
-            .collect::<HashMap<_, _>>();
-        Arc::new(Self { peers: Mutex::new(peers) })
-    }
-    fn set(&self, host: &str, addr: Option<SocketAddr>) {
-        self.peers.lock().unwrap().insert(host.to_string(), addr);
-    }
-}
-
-impl PeerResolver for FakeResolver {
-    fn resolve(&self, hostname: &str) -> Option<SocketAddr> {
-        *self.peers.lock().unwrap().get(hostname)?
-    }
-    fn hosts(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.peers.lock().unwrap().keys().cloned().collect();
-        v.sort();
-        v
-    }
-}
-
+/// 测试用名单已上移 common::FakeResolver（Task 9 Step 1：Mesh 也要它，只此一份）。
+/// 注意：`PeerResolver` import 保留——本文件仍有 DupResolver 实现该 trait（Task 7 裁决 1 用例）。
 struct Node {
     send: Arc<Store>,
     recv: Arc<Store>,

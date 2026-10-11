@@ -161,3 +161,21 @@ async fn token_serde_form_is_kebab_case_and_matches_as_str() {
     assert_eq!(SHARE_PORT, 7443);
     assert_eq!(MAX_CHUNK, 64 * 1024);
 }
+
+/// RED→GREEN 证据（Task 9 误连门，修 osshare-proto 生产模块）：5 字节头一到，
+/// 未知 tag 已成定局，必须当场 InvalidData——旧形态「读完 body 才查 tag」：
+/// 老控制面帧 `[u32 len][JSON]`（无 tag）误投分享面时，tag 吃掉 JSON 首字节，
+/// 帧内实存 body 恰比 len 少 1 字节；对端回完这一帧就静默 → decode_frame 吊死
+/// 等最后 1 字节，终态 proto-mismatch 退化成非终态 idle-timeout/send-closed，
+/// outbox 会对永远错的端口无限重拨（Task 9 门的反面教材）。
+#[tokio::test]
+async fn unknown_tag_fails_before_payload_arrives() {
+    let (mut r, mut w) = tokio::io::duplex(128);
+    w.write_all(&(60u32).to_be_bytes()).await.unwrap();
+    w.write_all(&[b'{']).await.unwrap(); // 未知 tag；w 保活：流不断、body 永远不来
+    let e = tokio::time::timeout(std::time::Duration::from_millis(200), decode_frame(&mut r))
+        .await
+        .expect("未知 tag 必须 5 字节头一到就判死，不许等 body")
+        .unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+}

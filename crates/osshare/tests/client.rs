@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use common::sha;
 use osnet::control::LocalInfo;
 // Transport trait 无需进作用域：Arc<TcpTransport> → Arc<dyn Transport> 的 unsizing 强制
 // 在 callee 签名处解析，call site 只要 TcpTransport: Transport 成立即可（零 warning 约束）。
@@ -12,7 +13,6 @@ use osshare::client::{hash_file, new_id, Job, ShareClient};
 use osshare::server::ShareServer;
 use osshare::store::Store;
 use osshare_proto::{KnownShareItem, ShareItem};
-use sha2::{Digest, Sha256};
 
 struct Node {
     store: Arc<Store>,
@@ -62,9 +62,7 @@ fn write_at(dir: &std::path::Path, name: &str, bytes: &[u8]) -> PathBuf {
     p
 }
 
-fn sha(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
+// 本地 fn sha 已上移 common::sha（Task 9 Step 1：与 server.rs 同一份独立参考实现）
 
 #[tokio::test]
 async fn text_lands_in_inbox_with_sender_identity() {

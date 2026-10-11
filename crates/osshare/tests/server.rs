@@ -1,6 +1,6 @@
 mod common;
 
-use common::{fast_timeouts, reserve_port, FAST};
+use common::{fast_timeouts, reserve_port, sha, FAST};
 use osshare::server::{InboxNew, ShareServer};
 // 订正：brief 原文 import 了 store::{InboxRow, OutRow, OutState}，但本文件测试体从未引用——
 // 「cargo check -p osshare --all-targets 零 warning」是全局约束，未使用 import 必须删，只留 Store。
@@ -9,7 +9,6 @@ use osshare_proto::{
     encode_frame, PROTO_VERSION, ShareFrame, ShareItem, ShareMsg, ShareToken, TAG_JSON, MAX_CHUNK,
 };
 use osnet::transport::{BoxedRead, BoxedWrite, TcpTransport, Transport};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -152,11 +151,7 @@ async fn unknown_item_kind_is_stored_as_unknown_not_dropped() {
     assert!(row.meta_json.contains("clipboard"), "原文必须保留：{}", row.meta_json);
 }
 
-fn sha_hex(b: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(b);
-    h.finalize().iter().map(|x| format!("{x:02x}")).collect()
-}
+// 本地 sha_hex 已上移 common::sha（Task 9 Step 1：与 client.rs/ShareClient 审计口径同源）
 
 async fn file_handshake(
     r: &mut BoxedRead,
@@ -173,10 +168,10 @@ async fn file_handshake(
             item: ShareItem::Known(osshare_proto::KnownShareItem::File {
                 name: name.into(),
                 size: content.len() as u64,
-                sha256: sha_hex(content),
+                sha256: sha(content),
             }),
             total_size: content.len() as u64,
-            sha256: Some(sha_hex(content)),
+            sha256: Some(sha(content)),
             created_at: 1,
         },
     )
@@ -280,10 +275,10 @@ async fn ninth_concurrent_transfer_is_busy() {
             item: ShareItem::Known(osshare_proto::KnownShareItem::File {
                 name: "h.bin".into(),
                 size: content.len() as u64,
-                sha256: sha_hex(&content),
+                sha256: sha(&content),
             }),
             total_size: content.len() as u64,
-            sha256: Some(sha_hex(&content)),
+            sha256: Some(sha(&content)),
             created_at: 1,
         },
     )
@@ -327,10 +322,10 @@ async fn traversal_id_rejected_without_files_outside_store_dirs() {
             item: ShareItem::Known(osshare_proto::KnownShareItem::File {
                 name: "e.bin".into(),
                 size: content.len() as u64,
-                sha256: sha_hex(&content),
+                sha256: sha(&content),
             }),
             total_size: content.len() as u64,
-            sha256: Some(sha_hex(&content)),
+            sha256: Some(sha(&content)),
             created_at: 1,
         },
     )
@@ -514,10 +509,10 @@ async fn same_id_second_connection_is_busy_without_disturbing_first() {
             item: ShareItem::Known(osshare_proto::KnownShareItem::File {
                 name: "d.bin".into(),
                 size: content.len() as u64,
-                sha256: sha_hex(&content),
+                sha256: sha(&content),
             }),
             total_size: content.len() as u64,
-            sha256: Some(sha_hex(&content)),
+            sha256: Some(sha(&content)),
             created_at: 1,
         },
     )

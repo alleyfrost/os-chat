@@ -88,10 +88,11 @@ async fn legacy_control_frame_is_proto_mismatch_on_the_share_plane() {
     let json = br#"{"type":"hello","proto":1,"hostname":"dev-9","display_name":"Legacy"}"#;
     let mut raw = (json.len() as u32).to_be_bytes().to_vec();
     raw.extend_from_slice(json);
-    // brief 原文到此为止喂 {json} 就 drop——但 len=69 时 tag 吃掉 JSON 首字节后 body 只剩
-    // 68 字节，decode_frame 读完 body 才查 tag，于是先撞上 UnexpectedEof（SendClosed 桶），
-    // 0x7B 永不被检查。真实控制面流在 hello 帧后面必然还有下一帧（u32 长度头首字节 0x00），
-    // 补这 1 个字节即还原「流还在、但帧型不对」的形态，让 tag 检查真正执行 → proto-mismatch。
+    // 历史订正（Task 4）：brief 原文到此只喂 {json} 就 drop——老实现「读完 body 才查 tag」时，
+    // len 吃掉 JSON 首字节后 body 恒差 1 字节，会先撞上 UnexpectedEof（SendClosed 桶）。
+    // 补的这 1 个 0x00 模拟真实控制面 hello 后的下一帧长度头首字节（流还在、但帧型不对）。
+    // Task 9 起 decode_frame 已改为 tag 先判（osshare-proto 生产修复，unknown_tag_is_err
+    // 不再依赖后续字节）；本字节保留——形态不变，断言的是同一条「tag 非法 → proto-mismatch」。
     raw.push(0x00);
     w.write_all(&raw).await.unwrap();
     drop(w);

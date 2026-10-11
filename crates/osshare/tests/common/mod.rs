@@ -2,8 +2,13 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use osshare::outbox::PeerResolver;
 
 /// 借内核分配一个空闲端口随即释放。TOCTOU 窗口在同机单脚本纪律下可接受
 /// （M1 骨架的 lsof 预检是同族做法）。
@@ -44,5 +49,42 @@ pub async fn wait_listening(port: u16) {
             panic!("listener not ready on port {port}");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// 独立哈希参考值：测试侧自己算 sha 才能审生产侧（`client::hash_file` 不能自己证自己）。
+pub fn sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 可运行时翻在线/离线的假名单（真 roster 要 intro-svc，单元层不该起服务器）。
+/// Task 7 先写在 outbox.rs 里，Task 9 的 Mesh 也要它 → 集中到这里，只此一份。
+pub struct FakeResolver {
+    peers: Mutex<HashMap<String, Option<SocketAddr>>>,
+}
+
+impl FakeResolver {
+    pub fn new(list: &[(&str, Option<SocketAddr>)]) -> Arc<Self> {
+        let peers = list
+            .iter()
+            .map(|(h, a)| (h.to_string(), *a))
+            .collect::<HashMap<_, _>>();
+        Arc::new(Self { peers: Mutex::new(peers) })
+    }
+    /// `None` = 在名单里但不可达（离线）；`Some(addr)` = 上线。
+    pub fn set(&self, host: &str, addr: Option<SocketAddr>) {
+        self.peers.lock().unwrap().insert(host.to_string(), addr);
+    }
+}
+
+impl PeerResolver for FakeResolver {
+    fn resolve(&self, hostname: &str) -> Option<SocketAddr> {
+        *self.peers.lock().unwrap().get(hostname)?
+    }
+    fn hosts(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.peers.lock().unwrap().keys().cloned().collect();
+        v.sort();
+        v
     }
 }

@@ -229,6 +229,18 @@ pub async fn decode_frame<R: tokio::io::AsyncRead + Unpin>(
             "frame over 64KiB",
         ));
     }
+    // Task 9 修复（端到端补链门的 RED 证据）：tag 判定必须在读 body 之前。
+    // 5 字节头一到，未知 tag 即成定局；旧顺序「读完 len 字节才查 tag」遇到
+    // 只回一帧就静默的老控制面（`[u32 len][JSON]`，tag 位吃掉 JSON 首字节，
+    // 帧内 body 恒比 len 少 1）会吊死等最后 1 字节，让终态 proto-mismatch
+    // 退化成非终态超时——outbox 于是无限重拨一个永远错的端口。
+    // 快速拒绝留下的残帧无所谓：调用方（recv_frame 归类后）本就丢弃整条连接。
+    if !matches!(head[4], TAG_JSON | TAG_BIN) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("unknown frame tag {:#04x}", head[4]),
+        ));
+    }
     let mut buf = vec![0u8; len];
     let mut off = 0;
     while off < buf.len() {
