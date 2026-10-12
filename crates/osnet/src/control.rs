@@ -569,6 +569,7 @@ impl ControlEngine {
         };
         drop(l);
         if let Some(ev) = ev {
+            tracing::debug!("链路建立 {hostname}");
             let _ = self.events.send(ev);
             // 链路刚建立 → 把手上的名单变化立刻告诉对端（spec §8.1 的后半条腿）。
             // 只在假→真这一次翻转发；同一链路的后续帧只刷新 last_alive，不重复广播。
@@ -586,6 +587,8 @@ impl ControlEngine {
                 let now_online = st.last_alive.is_some_and(|t| t.elapsed() < lim);
                 if st.online && !now_online {
                     st.online = false;
+                    // F-8 取证：失联翻转必须留痕，否则「发送后 10s 才到」中间的等待无从解释。
+                    tracing::debug!("链路失联 {h}：{}s 无入向帧", lim.as_secs());
                     fired.push(PeerEvent::Offline(h.clone()));
                 }
             }
@@ -684,6 +687,8 @@ impl ControlEngine {
                 .is_some_and(|a| Arc::ptr_eq(a, attempt))
             {
                 st.attempt = None;
+                // F-8 取证：摘环与「失联翻转」是两种死法——前者 socket 已断，后者只是无帧。
+                tracing::debug!("链路摘环 {hostname}");
             }
         }
     }
