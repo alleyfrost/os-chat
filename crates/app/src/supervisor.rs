@@ -160,8 +160,9 @@ pub async fn peers_snapshot(
 
 /// 三条泵。每条都在自己的 tokio 任务里，通道 Closed 即退出——`stop_osnet`/`plane.stop()`
 /// 是它们的停止信号，本文件不设 abort 句柄（那会把裁决 A 的 Arc 归属又搞复杂）。
-/// `Lagged` 是 continue 不是 break：两条泵都没人 join 也没人重启，一次 break 就是那条路永久停，
-/// 而丢的只是中间态。
+/// `Lagged` 是 continue 不是 break：泵没人 join 也没人重启，一次 break 就是那条路永久停。
+/// 代价是丢帧后**要靠重取纠正**——前端只在 boot/入网成功/重试成功时 `pull()`，界面没有按需刷新出口
+/// （未读角标不受影响，它随 peers 的全量快照走）。这条残余登记在 `m2-app-acceptance.md` §5。
 fn spawn_pumps(
     handle: AppHandle,
     engine: Arc<osnet::ControlEngine>,
@@ -208,11 +209,7 @@ fn spawn_pumps(
                         };
                         let _ = h.emit(EV_INBOX, entry(r));
                     }
-                    Err(RecvError::Lagged(_)) => {
-                        // 列表在每次用户动作后由前端 store 的 `pull()` 重取、未读角标由 peers
-                        // 全量快照带着走，继续听下一个即自愈。
-                        continue;
-                    }
+                    Err(RecvError::Lagged(_)) => continue, // 处置与代价见本函数文档注释
                     Err(RecvError::Closed) => break,
                 }
             }
@@ -227,10 +224,7 @@ fn spawn_pumps(
                     Ok(e) => {
                         let _ = h.emit(EV_OUTBOX, out_event(&e));
                     }
-                    Err(RecvError::Lagged(_)) => {
-                        // 每个设备后续还会再发自己的状态，继续听下一个即自愈。
-                        continue;
-                    }
+                    Err(RecvError::Lagged(_)) => continue, // 处置与代价见本函数文档注释
                     Err(RecvError::Closed) => break,
                 }
             }
