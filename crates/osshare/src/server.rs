@@ -537,6 +537,9 @@ impl ShareServer {
     }
 
     fn publish_new(&self, id: &str, kind: &str, from: &str, display: &str, size: i64, blob: Option<String>) {
+        // F-8 诊断：收讫落库时刻留痕（id/kind 不是凭证，spec §9 允许）。
+        // 与 app `事件出界 inbox:new` 的 debug 时间差 = 泵+读回+emit 的 Rust 段延迟。
+        tracing::debug!("share inbox commit {id} kind={kind} from={from} size={size}");
         let _ = self.events.send(InboxNew {
             id: id.to_string(),
             kind: kind.to_string(),

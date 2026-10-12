@@ -163,8 +163,11 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
 /// 「泵活着、快照对、界面不动」和「emit 从来没成功过」在日志里就分不开了。
 /// 错误文案只有事件名与 emit 错误本身：payload 可能含内容，绝不进日志（spec §9）。
 fn emit_event<S: serde::Serialize + Clone>(h: &AppHandle, name: &str, payload: S) {
-    if let Err(e) = h.emit(name, payload) {
-        tracing::warn!("事件推送失败 {name}: {e}");
+    match h.emit(name, payload) {
+        // F-8 诊断：出界时刻留痕（与收端 `share inbox commit` 的差就是 Rust 段延迟；
+        // 与界面出现的差就是 webview/前端段延迟）。文案只有事件名——payload 绝不进日志（spec §9）。
+        Ok(()) => tracing::debug!("事件出界 {name}"),
+        Err(e) => tracing::warn!("事件推送失败 {name}: {e}"),
     }
 }
 
