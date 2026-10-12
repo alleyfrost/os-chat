@@ -21,6 +21,7 @@
         "minHeight": 560,
         "center": true,
         "transparent": true,
+        "theme": "Dark",
         "decorations": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
