@@ -741,3 +741,132 @@ async fn file_receive_publishes_event_when_final_ack_write_stalls() {
     server.stop();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ---- F-8：文本臂的 Ack 写挂起不得阻塞收件事件 ----
+//
+// 真机取证：aa 09:29:16.217 入库，09:29:26.220 才 publish_new——10 秒全卡在
+// `self.ack().await`（ack 写回 bb 超时）。text 路径只有一次 ack，挂起它就
+// 是挂起整个 publish_new。文件臂已修（上面的测试），文本臂漏了——本测试钉它。
+// 修法与文件臂同构：入库后先 publish_new，ack 降级为尽力而为。
+
+/// 包装写半：**第一帧** Ack 的写永远挂起（text 路径只有一次 ack）。
+struct FirstAckStall {
+    inner: BoxedWrite,
+    stalled: Arc<AtomicBool>,
+}
+
+impl tokio::io::AsyncWrite for FirstAckStall {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        if buf.starts_with(b"{\"type\":\"ack\"") {
+            me.stalled.store(true, Ordering::SeqCst);
+            return Poll::Pending;
+        }
+        Pin::new(&mut me.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+struct FirstStallListener {
+    inner: BoxedListener,
+    stalled: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Listener for FirstStallListener {
+    async fn accept(&mut self) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        let (r, w) = self.inner.accept().await?;
+        Ok((
+            r,
+            Box::new(FirstAckStall {
+                inner: w,
+                stalled: self.stalled.clone(),
+            }),
+        ))
+    }
+}
+
+struct FirstStallTransport {
+    inner: TcpTransport,
+    stalled: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl Transport for FirstStallTransport {
+    async fn dial(
+        &self,
+        dst: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        self.inner.dial(dst, timeout).await
+    }
+    async fn bind(
+        &self,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<BoxedListener, OsnetError> {
+        Ok(Box::new(FirstStallListener {
+            inner: self.inner.bind(port, timeout).await?,
+            stalled: self.stalled.clone(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn text_receive_publishes_event_when_ack_write_stalls() {
+    let dir = common::temp_dir("srv-ackstall-text");
+    let store = Arc::new(Store::open(&dir).await.unwrap().store);
+    let port = reserve_port();
+    let stalled = Arc::new(AtomicBool::new(false));
+    // 生产级 write timeout（10s）：真机复现条件——ack().await 要等满 10s 才放行。
+    // 如果 publish_new 仍在 ack 之后，事件要到 10s 后才到；2s 窗口收不到 = RED。
+    let to = osshare::wire::Timeouts::default();
+    let server = ShareServer::start_with(
+        Arc::new(FirstStallTransport {
+            inner: TcpTransport::new(),
+            stalled: stalled.clone(),
+        }),
+        store.clone(),
+        port,
+        to,
+    );
+    common::wait_listening(port).await;
+    let mut ev = server.subscribe();
+
+    let (r, mut w) = dial(port).await;
+    write(&mut w, &hello(PROTO_VERSION)).await;
+    write(&mut w, &meta_text("ack-stall-text-1", "hello share")).await;
+    write(&mut w, &ShareMsg::End).await;
+    // 不读 ack（它永远写不出来）。入库已经完成——事件必须照发。
+    let got = tokio::time::timeout(Duration::from_secs(2), ev.recv()).await;
+    match got {
+        Ok(Ok(n)) => {
+            assert_eq!(n.id, "ack-stall-text-1");
+            assert_eq!(n.kind, "text");
+            assert_eq!(n.size, 11);
+        }
+        Ok(Err(e)) => panic!("事件通道异常: {e}"),
+        Err(_) => panic!(
+            "Ack 写挂起后 2s 内没有发布收件事件——publish_new 被 ack().await 绑定了；\
+             文本臂与文件臂同构：入库成功 ⇒ 事件必发，ack 写只是网络尾段"
+        ),
+    }
+    assert!(
+        stalled.load(Ordering::SeqCst),
+        "桩没挂起 Ack——测试没测到东西"
+    );
+    let row = store.inbox_get("ack-stall-text-1").await.unwrap().unwrap();
+    assert_eq!(row.kind, "text");
+    drop((r, w));
+    server.stop();
+    std::fs::remove_dir_all(&dir).ok();
+}

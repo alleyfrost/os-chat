@@ -366,10 +366,13 @@ impl ShareServer {
                     }
                 };
                 let (ok, already_had, error) = ack_params;
-                let _ = self.ack(&mut w, ok, already_had, error).await;
+                // F-8 真机取证：ack 写回超时 10s，期间 publish_new 被阻塞——消息入库后
+                // 前端 10s 才收到事件。收件事实（入库）已原子成立，与文件臂同构：
+                // 先发事件让前端即时显示，ack 是网络尾段的尽力而为。
                 if ok && !already_had {
                     self.publish_new(&id, &kind, &hostname, &display, body_len, None);
                 }
+                let _ = self.ack(&mut w, ok, already_had, error).await;
                 drop(permit);
                 return;
             }
