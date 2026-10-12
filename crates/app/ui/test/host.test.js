@@ -22,16 +22,22 @@ test('chooseDest：建议名交给 save 的 defaultPath，取消给 null', async
 })
 
 /// 归一化的价值全在这里：组件只面对 `{phase, paths}`，`over`/`leave` 没有 paths 也不会 undefined。
-test('onDrop：四类 DragDropEvent 归一，卸载函数原样透出', async () => {
+///
+/// **fixture 形状必须按真包 rewrap 之后的形状造**（`@tauri-apps/api@2.12.2` 的
+/// `onDragDropEvent`：`e({...t, payload:{type:'enter', paths:t.payload.paths, position: new PhysicalPosition(...)}})`），
+/// 也就是 `type`/`paths` 都挂在 `ev.payload`，**不在 `ev` 顶层**。
+/// 上一版 fixture 把它们放在了顶层，于是 host.js 跟着按顶层读、测试全绿而真机全崩（F-1：遮罩不亮、松手不发送）。
+/// 这条纪律：替身必须按消费方实际收到的形状造，不是按生产方 emit 的形状造。
+test('onDrop：四类 DragDropEvent 归一（真包 rewrap 之后的 payload 形状），卸载函数原样透出', async () => {
   const got = []
   let cb = null
   const h = makeHost({ onDragDrop: async (fn) => { cb = fn; return () => 'unlistened' } })
   const unlisten = await h.onDrop((e) => got.push(e))
   assert.equal(typeof unlisten, 'function', 'Composer 的 onBeforeUnmount 要用它')
-  cb({ type: 'enter', paths: ['/a.bin'], position: { x: 1, y: 2 } })
-  cb({ type: 'over', position: { x: 3, y: 4 } })
-  cb({ type: 'drop', paths: ['/a.bin', '/b.bin'], position: { x: 5, y: 6 } })
-  cb({ type: 'leave' })
+  cb({ event: 'tauri://drag-enter', id: 1, payload: { type: 'enter', paths: ['/a.bin'], position: { x: 1, y: 2 } } })
+  cb({ event: 'tauri://drag-over',  id: 2, payload: { type: 'over',  position: { x: 3, y: 4 } } })
+  cb({ event: 'tauri://drag-drop',  id: 3, payload: { type: 'drop',  paths: ['/a.bin', '/b.bin'], position: { x: 5, y: 6 } } })
+  cb({ event: 'tauri://drag-leave', id: 4, payload: { type: 'leave' } })
   assert.deepEqual(got, [
     { phase: 'enter', paths: ['/a.bin'] },
     { phase: 'over', paths: [] },
@@ -40,17 +46,33 @@ test('onDrop：四类 DragDropEvent 归一，卸载函数原样透出', async ()
   ])
 })
 
-test('事件残缺时不炸：paths 缺失或非数组给空数组，认不出的 type 按 leave 收', async () => {
+test('事件残缺时不炸：payload 缺失/paths 非数组给空数组，认不出的 type 按 leave 收', async () => {
   const got = []
   let cb = null
   await makeHost({ onDragDrop: async (fn) => { cb = fn; return () => {} } }).onDrop((e) => got.push(e))
-  cb({ type: 'drop' })
-  cb({ type: 'drop', paths: 'not-an-array' })
-  cb({})
+  cb({ payload: { type: 'drop' } })
+  cb({ payload: { type: 'drop', paths: 'not-an-array' } })
+  cb({}) // 没有 payload
+  cb({ payload: {} }) // payload 里没 type
   cb(null)
   assert.deepEqual(got, [
     { phase: 'drop', paths: [] },
     { phase: 'drop', paths: [] },
+    { phase: 'leave', paths: [] },
+    { phase: 'leave', paths: [] },
+    { phase: 'leave', paths: [] },
+  ])
+})
+
+/// F-1 的回归钉：把 `type` 放回 ev 顶层（旧 fixture 的形状）必须按 leave 收，
+/// 而不是按 enter/over/drop 收——否则 host.js 又被改回顶层读取时这条不会红。
+test('F-1 回归：顶层 type 不算数，只有 payload.type 才算 phase', async () => {
+  const got = []
+  let cb = null
+  await makeHost({ onDragDrop: async (fn) => { cb = fn; return () => {} } }).onDrop((e) => got.push(e))
+  cb({ type: 'enter', paths: ['/a.bin'], position: { x: 1, y: 2 } })
+  cb({ type: 'drop',  paths: ['/a.bin'], position: { x: 1, y: 2 } })
+  assert.deepEqual(got, [
     { phase: 'leave', paths: [] },
     { phase: 'leave', paths: [] },
   ])

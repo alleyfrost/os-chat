@@ -21,11 +21,16 @@ export function makeHost({ openDialog, saveDialog, onDragDrop }) {
 
     // 拖拽：四类 DragDropEvent 归一成 {phase, paths}。over/leave 在类型定义里**没有** paths 字段，
     // 所以 paths 一律兜成数组；认不出的 type 当 leave——宁可收起遮罩，也不要在发不出去时还画着「松手就发」。
+    //
+    // 字段住在 `ev.payload` 而不是 `ev` 顶层：真包（@tauri-apps/api 2.12.2）在 onDragDropEvent 的 rewrap
+    // 里做 `e({...t, payload:{type:'enter', paths:t.payload.paths, position: new PhysicalPosition(...)}})`，
+    // 于是消费方拿到的是 `payload.type`/`payload.paths`。上一版按顶层读导致 F-1（遮罩不亮、松手不发送）。
     async onDrop(handler) {
       return onDragDrop((ev) => {
-        const t = ev && ev.type
+        const p = ev && ev.payload
+        const t = p && p.type
         const phase = t === 'enter' || t === 'over' || t === 'drop' ? t : 'leave'
-        handler({ phase, paths: Array.isArray(ev && ev.paths) ? ev.paths : [] })
+        handler({ phase, paths: Array.isArray(p && p.paths) ? p.paths : [] })
       })
     },
   }
