@@ -4,10 +4,19 @@
 
 use tauri::Manager;
 
+/// dev 默认 filter：**必须**把 easytier 压到 warn（或不出现）。
+/// easytier 2.7 的 `sync_route_info` DEBUG 行 Debug-print 整个 `NetworkIdentity`，
+/// 里面 `network_secret: Some("…")` 就是 oschat.toml 里那份 circle secret 的明文。
+/// 用户级 standing rule：secret/device_token 绝不进日志。测试钉这条字符串的口径（`dev_filter_hygiene`）。
+/// release 走裸 `"warn"`，一切低于 warn 都不打；`RUST_LOG` 覆盖是用户显式 opt-in，注释里写清风险。
+const DEV_DEFAULT_FILTER: &str = "warn,osnet=debug,osshare=debug,app=debug";
+
 fn main() {
-    // 原始上游证据只进 tracing（spec §9）：dev profile 开 debug，release 走 EnvFilter 默认 warn。
+    // 见 DEV_DEFAULT_FILTER 顶注——那条注释是这条日志门的全部原因，改这里之前先读它。
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(if cfg!(debug_assertions) { "debug" } else { "warn" }));
+        .unwrap_or_else(|_| {
+            tracing_subscriber::EnvFilter::new(if cfg!(debug_assertions) { DEV_DEFAULT_FILTER } else { "warn" })
+        });
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
 
     // 数据目录拿不到就直接退出：回落 cwd 会把 oschat.toml 写进「碰巧的当前目录」，
@@ -98,4 +107,49 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DEV_DEFAULT_FILTER;
+
+    /// F-3 的自动门：dev 默认 filter 不许给 easytier 留 debug/info 路径。
+    /// 这条 test 钉的是**字符串**——不是运行时行为——因为「`cargo run` 冒烟之后 grep 日志」
+    /// 需要一台已入网的真机、SQLite 库、Hub 与 easytier 会话，不适合塞进 CI；
+    /// 字符串层面挡住「有人把 default 换回裸 debug」这一类回归，与运行时行为**同源**：
+    /// EnvFilter 的解析规则是「target=level，缺 target 就是 default level」，
+    /// 所以只要 default ≤ warn 且没有 easytier=debug|info 的显式指令，easytier 的 DEBUG 就进不了日志。
+    /// 断言拆成三条，任何一条挂都能立刻指回「改了哪一行」。
+    #[test]
+    fn dev_filter_hygiene_default_is_not_bare_debug() {
+        let bare = DEV_DEFAULT_FILTER
+            .split(',')
+            .map(str::trim)
+            .filter(|d| !d.contains('='))
+            .collect::<Vec<_>>();
+        assert_eq!(bare.as_slice(), ["warn"], "裸 default 必须是 warn，不能是 debug/info");
+    }
+
+    #[test]
+    fn dev_filter_hygiene_does_not_lift_easytier() {
+        for d in DEV_DEFAULT_FILTER.split(',').map(str::trim) {
+            let target = d.split('=').next().unwrap_or("");
+            assert!(
+                !(target.starts_with("easytier") || target.starts_with("easytier_core") || target.starts_with("easytier_proto")),
+                "easytier 系 crate 出现在 dev 默认 filter 里 → {d}"
+            );
+        }
+    }
+
+    #[test]
+    fn dev_filter_hygiene_keeps_our_crates_debuggable() {
+        // 反过来说：自家三条 crate 必须留在 debug——不然「装配失败/泵的存活」这一类现场诊断都没了。
+        // 若哪天 osnet 也被压 warn，U28/U30 的取证就要重新走一遍 F-3 那种「手 grep 才发现」的路。
+        for want in ["osnet=debug", "osshare=debug", "app=debug"] {
+            assert!(
+                DEV_DEFAULT_FILTER.split(',').map(str::trim).any(|d| d == want),
+                "dev 默认 filter 少了一条自家 crate 的 debug：{want}"
+            );
+        }
+    }
 }
