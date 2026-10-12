@@ -119,7 +119,9 @@ async fn snap(hub: &Arc<Hub>) -> Vec<PeerDto> {
 }
 
 /// `circle_status` 的内核：Task 4 的命令与 create/join 的返回都走它（同一份读法，两个入口）。
-async fn circle_status_of(state: &AppState) -> CircleDto {
+/// supervisor 的 `circle:changed`（F-7）也走它——事件 payload 与命令返回体必须同形，
+/// 于是这里只有一份读法。
+pub(crate) async fn circle_status_of(state: &AppState) -> CircleDto {
     let dir = state.dir();
     let loaded = supervisor::load_config(&dir).await;
     let cfg = match &loaded {

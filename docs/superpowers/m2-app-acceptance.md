@@ -99,6 +99,7 @@ release build 耗时                → 热缓存（增量，本次实跑归档�
 | **F-4 join 先烧码后落盘——本地失败烧掉一次性匹配码** | **代码已修**（`onboard.rs::join_at` 在发 redeem **之前** `create_dir_all(dir)`，失败即止、文案与 `config.rs` 的 save 同源）。真机触发链：第二窗终端没 `export M` ⇒ `OSCHAT_DATA_DIR="/app2"` ⇒ redeem 成功烧码 ⇒ cfg.save「无法创建数据目录」⇒ 重试永远「匹配码已被使用」。门：`tests/onboard.rs::join_does_not_redeem_when_data_dir_unwritable`（文件占住目录位 ⇒ 断言 fake intro 的 seen **为空**；RED 已跑：修复前 redeem 发出去了）| `create_at` 同族但危害不同：create 失败 owner 直接重建圈子即可，未修；M4 若做换机迁移再回来管这条 | 用户真机第二窗现场（2026-10-12，WARN 三连：不存在→目录→已被使用）|
 | **F-5 四条事件泵全军静默失败——事件名带 `#` 被 Tauri 拒收** | **代码已修**（根因：Tauri 事件名白名单只收 字母数字 与 `-` `/` `:` `_`，tauri 2.12 `event::event_name::is_event_name_valid`；`peers#changed`/`inbox#new`/`outbox#state`/`store#recovered` 四个名字**全部** `IllegalEventName`——泵活着、快照也对（`rtt dev-4 = 22ms` 与 WARN 并排出现在同一份日志），但每一条 emit 都在 Rust 侧失败。五处 `let _ = h.emit(..)` 吞错误让它成了黑盒；Chrome 替身直接调 handler、从不经过 Tauri 事件层，所以前端 43 条测试全绿也照不出来。修复：四个事件名 `#`→`:`，Rust `EV_*` 常量 + `ipc.js` + spec §6 三处同源一起改；门 `supervisor::tests::event_names_are_emittable_by_tauri`（**RED 已跑**：挂在「事件名 peers#changed 会被 Tauri 拒收」）。同时 emit 收进 `emit_event` helper：失败必 WARN、文案只带事件名不带 payload（spec §9）。 | 真机 WKWebView 肉眼门：**已判闭（2026-10-12 用户双窗复测：名单自动出现、消息可送达）**；替身里旧事件名的 stub 数据已随改名更新 | 本次 fix commit；探针日志 35+ 条 `事件推送失败 peers#changed` WARN 即根因铁证 |
 | **F-6 真机「灰蒙蒙」：面板 alpha 太透，浅色壁纸对比不足** | **已调**（`--panel` 0.46→0.66、`--panel-solid` 0.74→0.86，配方向下压暗底色；spec §7 钉的是「半透明面板+高光描边+柔阴影」的配方，alpha 是实现数值）。**二次修正**：alpha 只挡了面板内，整窗仍灰——真正的根因是 vibrancy 跟随系统浅色外观：`tauri.conf.json` 窗口加 `"theme": "Dark"` 强制深色外观，系统毛玻璃自己变深。 | 判据=用户肉眼两次 | 纯 CSS，无行为改动，不设代码门。 | 若顶栏区（裸 vibrancy，无面板）仍嫌淡，下一档是给 `.topbar` 单独一层浅底；先收用户复看反馈 | 用户真机反馈（2026-10-12）|
+| **F-7 `circle.ready` boot 竞态——缓存成 false 后没有复位通道** | **代码已修**（根因：`store.start()` 的那一次 `circle_status` 拉在异步 `bootstrap` 完成之前，缓存下来的就是 `ready:false`；此后没有任何事件碰 `state.circle`——泵只发 peers/inbox/outbox。真机症状即截图那样：「名单自己在动（泵活着 = Hub 已装上），顶栏圆点却是灰的、发送锁『还没连上圈子』」。修复：第五条事件 `circle:changed`，payload 与命令返回体**同源**（都是 `commands::circle_status_of`，一份读法两个入口）；bootstrap 每轮收口都发（失败也发，让 `errorCopy` 自己到达顶栏）；前端 `store.js` 绑它走 `applyCircle`（覆盖合并，重复推送无害）。Chrome 替身照不出它的原因：替身的 `circle_status` 恒给 `ready:true`，竞态恰恰是真机才有时序的那一种。 | 门两条，RED 均已跑：`event_names_are_emittable_by_tauri` 加 `EV_CIRCLE`（先挂在常量缺失的编译）；`store.test.js` 新增「circle:changed 复位 ready」+ 监听数 4→5 钉（先挂在 `EV_CIRCLE` 无导出） | 真机肉眼门：双窗重启后 ≤30s 圆点变绿、发送解锁，无需手动「刷新名单」 | 用户真机截图（2026-10-12，窗口 a a：在线 1/3 却「还没连上圈子」）|
 
 ## 6. spec 回写差异表（Step 6 的产物登记）
 
@@ -108,10 +109,11 @@ release build 耗时                → 热缓存（增量，本次实跑归档�
 | §9 `user_copy` 那句 | 「……出 IPC 给 UI 查表」 | 「……出 IPC 时与 kebab token 一起下发 `errorToken`+`errorCopy`，前端只渲染不翻译」 | 裁决 3（更严格地满足同一意图：消灭第二处文案） |
 | §7 信息架构 | 只写了文件卡片有 chip | 补一句「文本条目只有气泡 + 时间戳，chip 是文件卡片专属」 | Task 8 模板事实 + U25 口径注 |
 | §7 信息架构 | 只写了「另存到…」 | 补一句「M2 界面没有删除入口；`inbox_delete` 是命令面预留」 | Task 9 §13 表 + §5 欠账表 |
+| §6 events 行 | 只列四条事件 | 补第五条 `circle:changed`（与 `circle_status` 返回体同形） | F-7：boot 的一次性拉取赢不过异步装配，`ready` 复位只能靠事件通道；`supervisor.rs` 的 `EV_CIRCLE` + `ipc.js` + spec §6 三处同源同改 |
 
-回写只做这三处替换（第三处一句覆盖表内两行口径），已在
-`docs/superpowers/specs/2026-10-10-m2-share-design.md` 落字并逐字替换；
-spec 的阈值、门定义与 M2/M4 范围划分未动。
+Step 6 的回写是前三处（第三处一句覆盖表内两行口径）；第四行是 F-7 修复时的追加回写。
+四处均已在 `docs/superpowers/specs/2026-10-10-m2-share-design.md` 落字并逐字替换；
+spec 的阈值与 M2/M4 范围划分未动（第四处只扩 events 清单，属裁决 C/§6 同一接口的补通道，不是新命令）。
 
 **§9 那句的「同一处口径」有两段文字**（评审轮补记）：brief 引用的原句「出 IPC 给 UI 查表」并不只在
 `user_copy` bullet 里，它同时是 §9 段首列举 `ShareToken` 三个去向的那行叙述

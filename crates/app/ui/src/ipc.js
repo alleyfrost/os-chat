@@ -7,6 +7,7 @@ export const EV_PEERS = 'peers:changed'
 export const EV_INBOX = 'inbox:new'
 export const EV_OUTBOX = 'outbox:state'
 export const EV_RECOVERED = 'store:recovered'
+export const EV_CIRCLE = 'circle:changed'
 
 // spec §7 的分页口径。与 Rust 侧 `commands::PAGE` 同值——两边各自单源会漂移，
 // 所以这条常量只被 ipc.js 导出一次，测试逐字钉住（ipc.test.js 第二条）。

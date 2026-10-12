@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '../src/store.js'
-import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED } from '../src/ipc.js'
+import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE } from '../src/ipc.js'
 import { ALL } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -29,7 +29,7 @@ function fakeIpc(over = {}) {
   return { ipc: Object.assign(ipc, over), handlers }
 }
 
-test('start()：一次拉齐四张表并绑定四个事件名', async () => {
+test('start()：一次拉齐四张表并绑定五个事件名', async () => {
   const { ipc, handlers } = fakeIpc()
   const s = createStore(ipc)
   await s.start()
@@ -39,7 +39,22 @@ test('start()：一次拉齐四张表并绑定四个事件名', async () => {
   assert.equal(s.state.inbox.length, 1)
   assert.equal(s.state.outbox.length, 1)
   assert.equal(s.state.notice, null)
-  assert.deepEqual(Object.keys(handlers).sort(), [EV_INBOX, EV_OUTBOX, EV_PEERS, EV_RECOVERED].sort())
+  assert.deepEqual(Object.keys(handlers).sort(), [EV_INBOX, EV_OUTBOX, EV_PEERS, EV_RECOVERED, EV_CIRCLE].sort())
+})
+
+// F-7 的复位通道。后端事实：circle_status 的 ready 读的是 state.has_hub()（commands.rs circle_status_of），
+// 而 boot 那一次调用打在异步 bootstrap 完成之前——缓存下来的就是 ready:false，
+// 真机上表现为「名单自己在动（泵活着 = hub 装好了），顶栏圆点却是灰的、发送被锁死」。
+// 一次性拉取没有第二次，唯一能救它的是装配完成后的一条 circle:changed。
+test('circle:changed 复位 boot 时缓存的 ready：拉取赢不过装配，事件通道才救得回（F-7）', async () => {
+  const { ipc, handlers } = fakeIpc({
+    circleStatus: () => Promise.resolve(CIRCLE({ joined: true, ready: false })),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.circle.ready, false, '先复现竞态：一次拉取拿到的就是 false')
+  handlers[EV_CIRCLE](CIRCLE({ joined: true, ready: true }))
+  assert.equal(s.state.circle.ready, true, '装配成功推同形 DTO：顶栏圆点与发送门一起放开')
 })
 
 test('未入网时不拉列表：NET_NOT_READY 是初始态，不是错误（裁决 K）', async () => {
@@ -141,23 +156,23 @@ test('createCircle 成功后补拉三张表，事件监听只注册一次', asyn
   })
   const s = createStore(ipc)
   await s.start()
-  assert.equal(onCalls, 4)
+  assert.equal(onCalls, 5)
   await s.createCircle('阿桃')
-  assert.equal(onCalls, 4, '重新 start 只补拉，不重复绑监听')
+  assert.equal(onCalls, 5, '重新 start 只补拉，不重复绑监听')
   assert.equal(s.state.circle.joined, true)
   assert.equal(s.state.inbox.length, 1)
   assert.equal(s.state.outbox.length, 1)
   await s.joinCircle('ABCDEF', '阿桃')
-  assert.equal(onCalls, 4)
+  assert.equal(onCalls, 5)
   handlers[EV_INBOX](IN('i5', 'dev-9', 500))
   assert.equal(s.state.inbox.length, 2)
 })
 
-// 四条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
+// 五条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
 // 若第一条的 reject 把整个绑定块打断：后面的监听永远绑不上、booted 永远不为真
 // （App.vue 就永久停在「加载中…」）、而下一次 start() 也不会再补绑——跳过判断只认「进过这个块」，
 // 不认「那一条到底绑成了没有」。
-// 这一条钉住三件事：start() 不 reject；四条里绑成了后面三条；booted 只取决于 circle_status。
+// 这一条钉住三件事：start() 不 reject；五条里绑成了后面四条；booted 只取决于 circle_status。
 // 第二次 start() 只补那失败的一条，已绑成的不许绑第二次（注意 5：start 可重复，且监听不重播）。
 // 绑定失败不写 notice——裁决 K 同一条口径：后台路径不出错误框，重试留给下一次 start。
 test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在下一次 start 补绑', async () => {
@@ -176,11 +191,11 @@ test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在
   const s = createStore(ipc)
   await s.start()
   assert.equal(s.state.booted, true, 'booted 只认 circle_status 成功，不认监听绑定')
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED], '第一条失败不许把后面三条一起带走')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE], '第一条失败不许把后面四条一起带走')
   assert.equal(s.state.notice, null, '绑定失败是后台路径，不糊错误框（裁决 K）')
 
   await s.start()
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的三条不许出现第二次')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的四条不许出现第二次')
 })
 
 test('send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新', async () => {

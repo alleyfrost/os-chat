@@ -3,7 +3,7 @@
 // ipc 从外面注入：测试给假实现，main.js 给真实现（裁决 I）。
 
 import { reactive, watch } from 'vue'
-import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED } from './ipc.js'
+import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE } from './ipc.js'
 import * as S from './state.js'
 
 export function createStore(ipc) {
@@ -12,12 +12,15 @@ export function createStore(ipc) {
   // 绑成功的事件名才进集合，于是下一次 start() 只补没绑成的那几条（注意 5：start 可重复）。
   const boundEvents = new Set()
 
-  // 四个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
+  // 五个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
   const listeners = [
     [EV_PEERS, (p) => S.applyPeers(state, p)],
     [EV_INBOX, (p) => S.upsertInbox(state, p)],
     [EV_OUTBOX, (p) => S.applyOutEvent(state, p)],
     [EV_RECOVERED, () => S.applyRecovered(state)],
+    // F-7：boot 那次 circle_status 拉在异步装配之前，ready 缓存成 false 就没人再改——
+    // 装配每轮收口都重推同形 DTO，applyCircle 是覆盖合并，重复推送无害。
+    [EV_CIRCLE, (p) => S.applyCircle(state, p)],
   ]
 
   // 每条监听独立 try/catch：ipc.on 是跨界调用，任何一条都可能 reject。

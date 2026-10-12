@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, PAGE } from '../src/ipc.js'
+import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, PAGE } from '../src/ipc.js'
 
 // Task 5 那张表的前端镜像：命令名 + JS 键逐字钉死。
 // 这条测试是整个前端的契约门——键名拼错在运行期只会变成「参数缺失」，
@@ -71,7 +71,7 @@ test('inbox_list 的可选参数永远显式出现', async () => {
 
 // 泵发的是 `emit(name, payload)`；前端 `listen` 拿到的是 `{ event, payload, id }`。
 // 解包发生在 ipc 层一次，store/state 从此只看见 payload——两处解包就会有「有时是包、有时是芯」。
-test('on 解包 payload，四个事件名与 Task 4 的 Rust 常量逐字相同', async () => {
+test('on 解包 payload，五个事件名与 Task 4 的 Rust 常量逐字相同', async () => {
   const bound = []
   const ipc = makeIpc({
     invoke: () => Promise.resolve([]),
@@ -87,7 +87,7 @@ test('on 解包 payload，四个事件名与 Task 4 的 Rust 常量逐字相同'
   await bound[0][1]({ event: 'inbox:new', id: 7, payload: { id: 'i1' } })
   assert.deepEqual(got, { id: 'i1' })
   assert.deepEqual(
-    [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED],
-    ['peers:changed', 'inbox:new', 'outbox:state', 'store:recovered'],
+    [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE],
+    ['peers:changed', 'inbox:new', 'outbox:state', 'store:recovered', 'circle:changed'],
   )
 })

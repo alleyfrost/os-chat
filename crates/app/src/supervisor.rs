@@ -28,11 +28,14 @@ use crate::state::{AppState, Hub};
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 /// 退出收尾上限：超过就放弃等待直接退出进程（裁决 B）。
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
-/// `store:recovered` / `peers:changed` 的事件名常量（前端 Task 6 逐字对齐，两处不许各写一份字面量）。
+/// 事件名常量（前端 Task 6 逐字对齐，两处不许各写一份字面量）。
 pub const EV_PEERS: &str = "peers:changed";
 pub const EV_INBOX: &str = "inbox:new";
 pub const EV_OUTBOX: &str = "outbox:state";
 pub const EV_RECOVERED: &str = "store:recovered";
+/// F-7：`circle_status` 的一次性拉取赢不过异步装配，boot 缓存下 `ready:false` 后没有第二次——
+/// 装配每次收口（成功或失败）都发这一条，payload 与 `circle_status` 返回体同形（CircleDto）。
+pub const EV_CIRCLE: &str = "circle:changed";
 
 /// `SavedConfig::load` 的三态。缺文件与坏文件的用户语义完全不同（前者是「还没入网」，
 /// 后者是「本机配置坏了」），合并成一态就会让顶栏在两种情况下长一样。
@@ -87,6 +90,15 @@ pub async fn bootstrap(state: AppState, handle: AppHandle) {
         Ok(Some(())) => state.set_error(None),
     }
     state.boot_done();
+    // F-7 的复位通道：无论这次装配成功还是失败，都把**当下**的 circle 状态推给前端。
+    // 缺了它，boot 时那次 `circle_status` 竞态缓存的 ready:false 就永远是 false——
+    // 真机症状即「名单自己在动、圆点却是灰的、发送锁死」。放在 match 之后：error 已落定，
+    // 发出去的才是这一轮 bootstrap 的真相；失败也发，让 errorCopy 能自己到达顶栏。
+    emit_event(
+        &handle,
+        EV_CIRCLE,
+        crate::commands::circle_status_of(&state).await,
+    );
 }
 
 async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<()>, String> {
@@ -353,7 +365,7 @@ mod tests {
             name.chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'))
         };
-        for name in [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED] {
+        for name in [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE] {
             assert!(emittable(name), "事件名 {name} 会被 Tauri 拒收（IllegalEventName）");
         }
     }
