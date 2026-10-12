@@ -299,6 +299,31 @@ async fn join_maps_status_and_variant_to_distinct_lines() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// F-4：一次性匹配码不许被**本地**失败烧掉。真机现场：第二窗终端没设 `$M`
+/// ⇒ `OSCHAT_DATA_DIR="/app2"` ⇒ redeem 先烧码、随后 cfg.save 报「无法创建数据目录」，
+/// 用户拿正确码重试只剩「匹配码已被使用」，只能回 owner 端重签发。
+#[tokio::test]
+async fn join_does_not_redeem_when_data_dir_unwritable() {
+    let (base, seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles/333333/redeem".into(),
+        200,
+        REDEEMED.into(),
+    )])
+    .await;
+    let parent = dir("join-burn");
+    let blocked = parent.join("app2");
+    std::fs::File::create(&blocked).unwrap(); // 文件占住目录该在的位置 ⇒ create_dir_all 必失败
+    let err = join_at(&base, &blocked, "333333", "Air").await.unwrap_err().to_string();
+    srv.abort();
+    assert!(err.contains("无法创建数据目录"), "{err}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "本地前提不成立时 redeem 一次都不许发——码不能被烧掉"
+    );
+    std::fs::remove_dir_all(&parent).ok();
+}
+
 #[tokio::test]
 async fn refresh_updates_saved_code_and_sends_bearer() {
     let d = dir("refresh");

@@ -235,8 +235,11 @@ pub async fn join(dir: &Path, code: &str, display_name: &str) -> Result<SavedCon
     join_at(&intro_base(), dir, code, display_name).await
 }
 
-/// 用匹配码入网：redeem → 落盘 → 回凭证（契约行 `joined as <host> <ipv4>` 由调用方打）。
+/// 用匹配码入网：先验本地、redeem → 落盘 → 回凭证（契约行 `joined as <host> <ipv4>` 由调用方打）。
 pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> Result<SavedConfig> {
+    // F-4：匹配码是一次性的，烧不起本地失败——目录建不出来就在发 redeem 之前停手，
+    // 错误文案与 config.rs 的 save 同源（同一句话，两个时机说）。
+    std::fs::create_dir_all(dir).context("无法创建数据目录")?;
     let client = http_client()?;
     let platform = std::env::consts::OS;
     let resp = client
