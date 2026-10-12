@@ -80,6 +80,17 @@ test('progressOf：只有分母与分子都在时才画进度，且封顶 1', ()
   assert.equal(progressOf({ totalSize: 100, sent: 120 }), 1, '对端 Resume 给的 offset 可能超过本地 total：封顶，不画 120%')
 })
 
+test('sentAt 只在 delivered 事件合并进来，后续事件不许抹掉它（F-2 回归）', () => {
+  const s = initialState()
+  upsertOutbox(s, [OUT('b1', 'dev-2')])
+  applyOutEvent(s, EV('b1', 'dev-2', { state: 'sending', sent: 80 }))
+  assert.equal(s.outbox[0].sentAt, null, 'sending 事件不带送达时刻')
+  applyOutEvent(s, EV('b1', 'dev-2', { state: 'delivered', sent: 100, sentAt: 1791771525000 }))
+  assert.equal(s.outbox[0].sentAt, 1791771525000, 'delivered 的 sentAt 必须落进行')
+  applyOutEvent(s, EV('b1', 'dev-2', { state: 'queued', sent: null }))
+  assert.equal(s.outbox[0].sentAt, 1791771525000, 'null 的 sentAt 是「没有新时刻」，不是「抹掉旧的」')
+})
+
 test('setOutbox 保留同键进度，新键从零开始', () => {
   const s = initialState()
   upsertOutbox(s, [OUT('b1', 'dev-2')])

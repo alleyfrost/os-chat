@@ -101,6 +101,9 @@ export function applyOutEvent(s, ev) {
   // queued / failed 事件的 sent 恒为 null（Plan A Task 7：只有 sending 与 delivered 带进度），
   // 所以「重排队即抹掉百分比」这一条不需要额外分支，写出来反而是两处规则。
   row.sent = ev.sent ?? null
+  // sentAt 只在 delivered 事件非 null（Rust 侧 dto.rs:171 顶注）；其他事件不能把它抹掉——
+  // 抹掉就等于「送达时刻丢了」，界面上那行 stamp 会退回「待发送」说谎（F-2 的另一半）。
+  if (ev.sentAt != null) row.sentAt = ev.sentAt
   return true
 }
 

@@ -55,6 +55,10 @@ pub struct StateEvent {
     pub attempts: i64,
     /// Some(bytes)：进度事件（state=sending）与送达事件（state=delivered）携带。
     pub sent: Option<u64>,
+    /// Some(ms since epoch)：**只有 delivered 事件**携带，与 `store.outbox_set_state(... Some(now_ms()))`
+    /// 是同一个时刻——前端把它合进 `row.sentAt`，`Conversation.vue` 的 `stampOf` 立刻能从
+    /// 「待发送」翻到真实时间（F-2：OutEventDto 曾经不带 sentAt，导致送达后界面上的时间戳说谎）。
+    pub sent_at: Option<i64>,
 }
 
 /// 名单 → 分享面地址。抽成 trait 让 outbox 测试不依赖 intro-svc。
@@ -449,6 +453,7 @@ impl Outbox {
             error_token: None,
             attempts: 0,
             sent: Some(sent),
+            sent_at: None,
         });
     }
 
@@ -457,18 +462,20 @@ impl Outbox {
         let target = row.target_hostname.as_str();
         match out {
             Exec::Delivered { bytes } => {
+                // 送达时刻取一次，写库与发事件用同一个 ts——前端 stampOf 立刻能翻。
+                let ts = now_ms();
                 let _ = self
                     .store
-                    .outbox_set_state(id, target, OutState::Delivered, None, Some(now_ms()))
+                    .outbox_set_state(id, target, OutState::Delivered, None, Some(ts))
                     .await;
-                self.publish(id, target, OutState::Delivered, None, row.attempts, Some(bytes));
+                self.publish(id, target, OutState::Delivered, None, row.attempts, Some(bytes), Some(ts));
             }
             Exec::Failed(token) => {
                 let _ = self
                     .store
                     .outbox_set_state(id, target, OutState::Failed, Some(token.as_str()), None)
                     .await;
-                self.publish(id, target, OutState::Failed, Some(token), row.attempts, None);
+                self.publish(id, target, OutState::Failed, Some(token), row.attempts, None, None);
             }
             Exec::Retry(token) => {
                 let attempts = row.attempts + 1;
@@ -490,7 +497,7 @@ impl Outbox {
                 // 时刻冻在表里 ⇒ 累计基数由 prune() 对终态行的回收节奏封顶（DUE_LIMIT 只界定
                 // 单轮派发条数，不界定本表的累计规模），收口留 M3。
                 self.last_progress.lock().unwrap().remove(&(id.to_string(), target.to_string()));
-                self.publish(id, target, OutState::Queued, Some(token), attempts, None);
+                self.publish(id, target, OutState::Queued, Some(token), attempts, None, None);
             }
         }
     }
@@ -503,6 +510,7 @@ impl Outbox {
         token: Option<ShareToken>,
         attempts: i64,
         sent: Option<u64>,
+        sent_at: Option<i64>,
     ) {
         let _ = self.events.send(StateEvent {
             id: id.to_string(),
@@ -511,6 +519,7 @@ impl Outbox {
             error_token: token,
             attempts,
             sent,
+            sent_at,
         });
     }
 }

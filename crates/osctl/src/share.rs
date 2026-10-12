@@ -353,6 +353,8 @@ mod tests {
             error_token: None,
             attempts: 0,
             sent: Some(4096),
+            // F-2 加了 sent_at：out_line 的行契约**不渲染**它，断言不变就是这条的证明。
+            sent_at: Some(1_791_771_525_000),
         };
         assert_eq!(
             out_line(&delivered),

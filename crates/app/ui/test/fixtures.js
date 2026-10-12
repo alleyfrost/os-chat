@@ -62,5 +62,7 @@ export const EV = (id, target, extra = {}) => ({
   errorCopy: null,
   attempts: 1,
   sent: 40,
+  // F-2：Rust 侧只有 delivered 事件带非 null 的 sentAt，其余恒为 null（dto.rs）。
+  sentAt: null,
   ...extra,
 })

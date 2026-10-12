@@ -177,6 +177,10 @@ pub struct OutEventDto {
     pub attempts: i64,
     /// 已交字节（内存态进度）。None = 当前没有进度可报（queued / 刚重启）。
     pub sent: Option<u64>,
+    /// 送达时刻（毫秒 epoch）。**只有 delivered 事件非 None**，与 `store.outbox_set_state` 写的
+    /// 是同一个 ts（`outbox.rs::finish()`）。前端 `applyOutEvent` 只在非 None 时合并到 `row.sentAt`，
+    /// 让 `Conversation.vue` 的 `stampOf` 立刻能从「待发送」翻到真实时间——F-2 的修法。
+    pub sent_at: Option<i64>,
 }
 
 pub fn out_event(e: &StateEvent) -> OutEventDto {
@@ -189,6 +193,7 @@ pub fn out_event(e: &StateEvent) -> OutEventDto {
         error_copy: e.error_token.map(|t| user_copy(t).to_string()),
         attempts: e.attempts,
         sent: e.sent,
+        sent_at: e.sent_at,
     }
 }
 
@@ -456,12 +461,14 @@ mod tests {
             error_token: Some(ShareToken::NoOverlayRoute),
             attempts: 3,
             sent: None,
+            sent_at: None,
         });
         assert_eq!(e.state, "failed");
         assert_eq!(e.error_token.as_deref(), Some("no-overlay-route"));
         assert_eq!(e.error_copy.as_deref(), Some(user_copy(ShareToken::NoOverlayRoute)));
         assert_eq!(e.attempts, 3);
         assert_eq!(e.sent, None);
+        assert_eq!(e.sent_at, None, "failed 事件不带送达时刻");
         let j = serde_json::to_string(&e).unwrap();
         assert!(j.contains("\"errorToken\":\"no-overlay-route\""), "{j}");
         assert!(j.contains("对方设备当前不可达"), "{j}");
@@ -474,10 +481,33 @@ mod tests {
             error_token: None,
             attempts: 0,
             sent: Some(262_144),
+            sent_at: None,
         });
         assert_eq!(q.state, "sending");
         assert_eq!(q.error_copy, None);
         assert_eq!(q.sent, Some(262_144));
+        assert_eq!(q.sent_at, None, "sending 事件不带送达时刻");
+    }
+
+    /// F-2 门：**只有 delivered 事件带 sentAt**。前端 applyOutEvent 靠这条把
+    /// `Conversation.vue` 的 stamp 从「待发送」翻到真实时间，不用等下一次 `pull()`。
+    /// queued/sending/failed 三条都写 None——「送达时刻还没到」不是「送达时刻丢了」。
+    #[test]
+    fn out_event_carries_sent_at_only_on_delivered() {
+        let ts: i64 = 1_791_771_525_000;
+        let d = out_event(&StateEvent {
+            id: "b0".into(),
+            target: "dev-2".into(),
+            state: OutState::Delivered,
+            error_token: None,
+            attempts: 1,
+            sent: Some(4096),
+            sent_at: Some(ts),
+        });
+        assert_eq!(d.state, "delivered");
+        assert_eq!(d.sent_at, Some(ts));
+        let j = serde_json::to_string(&d).unwrap();
+        assert!(j.contains(&format!("\"sentAt\":{ts}")), "{j}");
     }
 
     fn out_row(target: &str, state: &str, token: Option<&str>, sent_at: Option<i64>) -> OutRow {
