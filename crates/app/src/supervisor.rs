@@ -3,11 +3,11 @@
 //! 三条不变式见 Task 3 的 plane.rs（Store 单源 / bind 先于就绪 / outbox→server→prune）。
 //! 本文件加第四条 app 独有的：**Arc<Osnet> 只住在 Hub 里**（裁决 A）。
 //!
-//! 事件泵一共三条（spec §6 的四类事件里 `store#recovered` 由 bootstrap 直接发，不设泵）：
-//! - peers：`PeerEvent`（Online/Offline/Rtt 任一）→ 重读 `engine.peers()` → 发**全量** `peers#changed`。
+//! 事件泵一共三条（spec §6 的四类事件里 `store:recovered` 由 bootstrap 直接发，不设泵）：
+//! - peers：`PeerEvent`（Online/Offline/Rtt 任一）→ 重读 `engine.peers()` → 发**全量** `peers:changed`。
 //!   全量代替增量：前端不需要维护 diff 逻辑，Lagged 丢事件也就无害（下一次事件自带真相）。
-//! - inbox：`InboxNew` → `store.inbox_get(id)` → 发 `inbox#new`（与 `inbox_list` 同一个 InboxDto 形状）。
-//! - outbox：`StateEvent` → 发 `outbox#state`。节流已在 outbox 内部做完（`PROGRESS_MIN_INTERVAL=100ms`），
+//! - inbox：`InboxNew` → `store.inbox_get(id)` → 发 `inbox:new`（与 `inbox_list` 同一个 InboxDto 形状）。
+//! - outbox：`StateEvent` → 发 `outbox:state`。节流已在 outbox 内部做完（`PROGRESS_MIN_INTERVAL=100ms`），
 //!   这里不再叠一层，否则 ≤10Hz 的口径就有两个事实源。
 
 use std::sync::Arc;
@@ -28,11 +28,11 @@ use crate::state::{AppState, Hub};
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 /// 退出收尾上限：超过就放弃等待直接退出进程（裁决 B）。
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
-/// `store#recovered` / `peers#changed` 的事件名常量（前端 Task 6 逐字对齐，两处不许各写一份字面量）。
-pub const EV_PEERS: &str = "peers#changed";
-pub const EV_INBOX: &str = "inbox#new";
-pub const EV_OUTBOX: &str = "outbox#state";
-pub const EV_RECOVERED: &str = "store#recovered";
+/// `store:recovered` / `peers:changed` 的事件名常量（前端 Task 6 逐字对齐，两处不许各写一份字面量）。
+pub const EV_PEERS: &str = "peers:changed";
+pub const EV_INBOX: &str = "inbox:new";
+pub const EV_OUTBOX: &str = "outbox:state";
+pub const EV_RECOVERED: &str = "store:recovered";
 
 /// `SavedConfig::load` 的三态。缺文件与坏文件的用户语义完全不同（前者是「还没入网」，
 /// 后者是「本机配置坏了」），合并成一态就会让顶栏在两种情况下长一样。
@@ -128,7 +128,7 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     state.set_recovered(plane.recovered);
     if plane.recovered {
         // 裁决 C：事件 + circle_status.recovered 字段同时给，取或。
-        let _ = handle.emit(EV_RECOVERED, ());
+        emit_event(handle, EV_RECOVERED, ());
     }
     let hub = Arc::new(Hub {
         cfg,
@@ -143,11 +143,20 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     // 首帧全量：不等第一个 PeerEvent——设备已经在线时那件事可能永远不来。
     // 用局部 engine/store（进 Hub 前就取好的内层 Arc，裁决 A 的同一批克隆）：
     // 不依赖锁状态、不引用 hub，Arc<Hub> 计数从 install 起就只有一份。
-    let _ = handle.emit(EV_PEERS, peers_snapshot(&engine, &store).await);
+    emit_event(handle, EV_PEERS, peers_snapshot(&engine, &store).await);
     Ok(Some(()))
 }
 
-/// 「名单 + 未读计数」的一次快照读法。泵的每一条 `peers#changed`、bootstrap 的首帧、
+/// 事件出界的唯一口径：失败必须留痕（F-5 诊断）。`let _ =` 会吞掉 emit 的错误——
+/// 「泵活着、快照对、界面不动」和「emit 从来没成功过」在日志里就分不开了。
+/// 错误文案只有事件名与 emit 错误本身：payload 可能含内容，绝不进日志（spec §9）。
+fn emit_event<S: serde::Serialize + Clone>(h: &AppHandle, name: &str, payload: S) {
+    if let Err(e) = h.emit(name, payload) {
+        tracing::warn!("事件推送失败 {name}: {e}");
+    }
+}
+
+/// 「名单 + 未读计数」的一次快照读法。泵的每一条 `peers:changed`、bootstrap 的首帧、
 /// Task 5 的 `peers`/`roster_refresh`/`inbox_mark_read` 补发，全都走这一个函数——
 /// 入参是两个**内层** Arc（裁决 A：不许出现 `Arc<Hub>` 或 `Arc<Osnet>`，否则收尾 try_unwrap 失败）。
 pub async fn peers_snapshot(
@@ -183,11 +192,11 @@ fn spawn_pumps(
                         if let PeerEvent::Rtt(host, ms) = &ev {
                             tracing::debug!("rtt {host} = {ms}ms");
                         }
-                        let _ = h.emit(EV_PEERS, peers_snapshot(&e, &s).await);
+                        emit_event(&h, EV_PEERS, peers_snapshot(&e, &s).await);
                     }
                     Err(RecvError::Lagged(_)) => {
                         // 丢的是中间态，全量快照自带真相——与 osctl「STATE 兜底」同一口径。
-                        let _ = h.emit(EV_PEERS, peers_snapshot(&e, &s).await);
+                        emit_event(&h, EV_PEERS, peers_snapshot(&e, &s).await);
                     }
                     Err(RecvError::Closed) => break,
                 }
@@ -207,7 +216,7 @@ fn spawn_pumps(
                             tracing::warn!("收件事件找不到行 id={}", n.id);
                             continue;
                         };
-                        let _ = h.emit(EV_INBOX, entry(r));
+                        emit_event(&h, EV_INBOX, entry(r));
                     }
                     Err(RecvError::Lagged(_)) => continue, // 处置与代价见本函数文档注释
                     Err(RecvError::Closed) => break,
@@ -222,7 +231,7 @@ fn spawn_pumps(
             loop {
                 match out_rx.recv().await {
                     Ok(e) => {
-                        let _ = h.emit(EV_OUTBOX, out_event(&e));
+                        emit_event(&h, EV_OUTBOX, out_event(&e));
                     }
                     Err(RecvError::Lagged(_)) => continue, // 处置与代价见本函数文档注释
                     Err(RecvError::Closed) => break,
@@ -332,6 +341,21 @@ mod tests {
         assert!(!retry_needed(true, &Some("x".into())), "已就绪但有过往错误：不重试");
         assert!(!retry_needed(false, &None), "未入网：等用户操作，不空转打网络");
         assert!(retry_needed(false, &Some("x".into())), "入网了但装配失败：到点重试");
+    }
+
+    /// F-5：`handle.emit` 对事件名有字符白名单（字母数字与 `-` `/` `:` `_`，tauri 2.12
+    /// `event::event_name::is_event_name_valid`——它是 pub(crate)，调不到，这里以同一谓词做字符串门）。
+    /// 此前四个事件名全带 `#`：泵活着、快照也对，但每一条 emit 都在 Rust 侧静默失败——
+    /// Chrome 替身直接调 handler，从不经过 Tauri 事件层，所以门从来没人验过。
+    #[test]
+    fn event_names_are_emittable_by_tauri() {
+        let emittable = |name: &str| {
+            name.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'))
+        };
+        for name in [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED] {
+            assert!(emittable(name), "事件名 {name} 会被 Tauri 拒收（IllegalEventName）");
+        }
     }
 
     /// 重试环不许并发：booting 旗标是 swap 而不是 load+store。

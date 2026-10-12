@@ -126,7 +126,7 @@ pub struct SharePlane {
     /// 单源库句柄（不变式 1）：app 的 inbox/outbox 命令一律走它，绝不第二次 `Store::open`。
     pub store: Arc<Store>,
     pub outbox: Arc<Outbox>,
-    /// Plan A Task 3 `Store::open` 的恢复事实：true → osctl 打 `STORE recovered`、app 发 `store#recovered`。
+    /// Plan A Task 3 `Store::open` 的恢复事实：true → osctl 打 `STORE recovered`、app 发 `store:recovered`。
     pub recovered: bool,
     pub inbox_rx: broadcast::Receiver<InboxNew>,
     pub out_rx: broadcast::Receiver<StateEvent>,

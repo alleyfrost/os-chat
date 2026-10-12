@@ -190,7 +190,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       ```
       期望：app 右栏几秒内长出**左侧**气泡；如果当前会话不是 Studio-B，Studio-B 那行右上角标 +1。
       **判定**：气泡出现了但角标没动（当 active ≠ dev-2）= FAIL
-      （`inbox#new` 没接到，或 Rust 没补发带新计数的 `peers#changed`——Task 5 的裁决 F）。
+      （`inbox:new` 没接到，或 Rust 没补发带新计数的 `peers:changed`——Task 5 的裁决 F）。
 - [ ] **U13 时间戳跨天。** 挑一条历史文本（app 关闭时改库）：
       ```bash
       sqlite3 "$M/app/data.sqlite" "UPDATE inbox SET received_at = received_at - 86400000 WHERE id='<那条 id>';"
@@ -286,7 +286,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       点进 Studio-B → 期望几秒内**两处**角标都消失（气泡仍在，只是不再算未读）。
       **判定**：进会话后角标还挂着 = FAIL（Task 8 的 `watch` 没建、或 `all` 条件写反）；
       进会话后**消息也不见了** = FAIL（把 `read` 当成 `deleted` 用了，Task 5 的两条命令语义被混了）；
-      只有 Studio-B 清了、「全部设备」还挂着 = FAIL（Rust 没在 `inbox_mark_read` 后补发 `peers#changed`，
+      只有 Studio-B 清了、「全部设备」还挂着 = FAIL（Rust 没在 `inbox_mark_read` 后补发 `peers:changed`，
       那是 Task 5 裁决 F 的活，不是前端该补的）。
 - [ ] **U23 「全部设备」视图不自动清零。** 停在「全部设备」里，让两台各发东西进来：
       ```bash
@@ -413,7 +413,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       没有 `data.sqlite.corrupt-<ts>` 文件 = FAIL（直接覆盖而不是重命名，回滚证据丢了）；
       横幅在点掉之后本次运行又出现 = FAIL（banner 是内存态）。
 - [ ] **U31 恢复事实属于那一次装配。** 再 Cmd-Q 起一次（什么都不改）。
-      期望：**不再有横幅**，顶栏下方干净（`store#recovered` 只在重建发生的那一次 bootstrap 里为真）。
+      期望：**不再有横幅**，顶栏下方干净（`store:recovered` 只在重建发生的那一次 bootstrap 里为真）。
       **判定**：每次都弹横幅 = FAIL（把一次性事件当成了持久标记）。
       测完本节注意：`$M/app` 的收发历史此刻是空的，继续 §11 之前先随便发两条进来。
 

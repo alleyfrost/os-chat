@@ -279,7 +279,7 @@ test('后台标读失败：静默吞掉并把这条退回「已试集合」，�
   assert.equal(calls, 2, '失败的那条允许重试，而不是永远标不上')
 })
 
-test('标读的回包就地翻转，角标由 Rust 补发的 peers#changed 收敛（裁决 F）', async () => {
+test('标读的回包就地翻转，角标由 Rust 补发的 peers:changed 收敛（裁决 F）', async () => {
   const { ipc, handlers } = fakeIpc({
     peers: () => Promise.resolve([PEER('dev-2', { unread: 1 })]),
     inboxMarkRead: (id) => Promise.resolve(IN(id, 'dev-2', 100, { read: true })),

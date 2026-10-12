@@ -89,7 +89,7 @@ export function setOutbox(s, rows) {
   })
 }
 
-// `outbox#state` 的合并。找不到同键行就什么都不做（裁决 J）。
+// `outbox:state` 的合并。找不到同键行就什么都不做（裁决 J）。
 export function applyOutEvent(s, ev) {
   const i = s.outbox.findIndex((o) => outKey(o) === outKey(ev))
   if (i < 0) return false

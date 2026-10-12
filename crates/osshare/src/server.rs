@@ -43,7 +43,7 @@ use crate::error::ShareError;
 use crate::store::{now_ms, InboxRow, Store};
 use crate::wire::{chunk_buf, recv_frame, send_msg, Timeouts, MAX_CONCURRENT_TRANSFERS};
 
-/// 新收件条目事实（app `inbox#new` 事件、osctl 契约行的同源结构）。
+/// 新收件条目事实（app `inbox:new` 事件、osctl 契约行的同源结构）。
 #[derive(Clone, Debug)]
 pub struct InboxNew {
     pub id: String,

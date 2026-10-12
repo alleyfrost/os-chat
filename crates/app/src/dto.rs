@@ -28,7 +28,7 @@ pub struct CircleDto {
     pub platform: String,
     /// 匹配码：给用户看、拿去另一台设备入网的字符串。不是凭证。
     pub current_code: Option<String>,
-    /// 裁决 C：`store#recovered` 的兜底读法。
+    /// 裁决 C：`store:recovered` 的兜底读法。
     pub recovered: bool,
     /// 最近一次装配失败的人话（None = 没有）。
     pub error_copy: Option<String>,
@@ -111,7 +111,7 @@ pub fn circle_dto(
     }
 }
 
-/// 收件条目（`inbox_list` 的一项与 `inbox#new` 的载荷**同一个类型**，这是 Task 5 一条专测的对象）。
+/// 收件条目（`inbox_list` 的一项与 `inbox:new` 的载荷**同一个类型**，这是 Task 5 一条专测的对象）。
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxDto {
@@ -162,7 +162,7 @@ pub fn entry(r: &InboxRow) -> InboxDto {
     }
 }
 
-/// `outbox#state` 的载荷。**只带进度，不带 total_size**：字节总数住在 `OutDto`（`outbox_list`）里，
+/// `outbox:state` 的载荷。**只带进度，不带 total_size**：字节总数住在 `OutDto`（`outbox_list`）里，
 /// 前端按 id 把两者合成一张卡片（Task 6）。这个分工不是偷懒——spec §6 明写 progress 只存在于内存态，
 /// 重启后行回 `queued` 而百分比归零，若把 total 塞进事件，重启后的一瞬间就会出现「有百分比、无排队态」。
 #[derive(Serialize, Clone, Debug)]

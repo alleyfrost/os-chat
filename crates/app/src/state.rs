@@ -31,7 +31,7 @@ pub struct Inner {
     pub booting: AtomicBool,
     /// 收尾已开跑：置真后 `bootstrap` 永久拒入（收尾与装配互斥）。
     pub shutting_down: AtomicBool,
-    /// 恢复事实（SQLite 损坏重建）：`store#recovered` 事件的一次性兜底读法。
+    /// 恢复事实（SQLite 损坏重建）：`store:recovered` 事件的一次性兜底读法。
     pub recovered: AtomicBool,
     /// 最近一次 bootstrap 失败的人话（P4：只有 user_copy/friendly_error 出来的中文）。
     pub last_error: Mutex<Option<String>>,

@@ -230,9 +230,9 @@ Rust 侧为唯一事实源；Vue 不轮询。
 `outbox_list`、`outbox_retry(id, target)`、`save_to(id, dest)`
 
 **events**（`emit`）：
-`peers#changed`（**全量**名单快照，不是单条 delta；实现里泵每收到一个 `PeerEvent` 就重读一次
-`engine.peers()` 并连同未读计数整体下发——前端因此不需要合并语义）、`inbox#new`（新条目摘要）、
-`outbox#state`（id+target+state+error_token+attempts，进度帧节流到 ≤10Hz）、`store#recovered`
+`peers:changed`（**全量**名单快照，不是单条 delta；实现里泵每收到一个 `PeerEvent` 就重读一次
+`engine.peers()` 并连同未读计数整体下发——前端因此不需要合并语义）、`inbox:new`（新条目摘要）、
+`outbox:state`（id+target+state+error_token+attempts，进度帧节流到 ≤10Hz）、`store:recovered`
 
 进度来源：`ShareClient` 每写 N 个 chunk 上报一次已交字节；outbox 行的 `progress` 只存在于内存态（不落库，
 重启后由 `ResumeFor` 重新问对端——重启即回 queued，UI 不显示陈旧百分比）。

@@ -3,10 +3,10 @@
 // invoke/listen 由 main.js 注入，于是 ipc.js 与 store.js 都能在 node --test 里跑（裁决 I）。
 // 真实实现只剩 `makeIpc({ invoke, listen })` 的一次调用，见 main.js。
 
-export const EV_PEERS = 'peers#changed'
-export const EV_INBOX = 'inbox#new'
-export const EV_OUTBOX = 'outbox#state'
-export const EV_RECOVERED = 'store#recovered'
+export const EV_PEERS = 'peers:changed'
+export const EV_INBOX = 'inbox:new'
+export const EV_OUTBOX = 'outbox:state'
+export const EV_RECOVERED = 'store:recovered'
 
 // spec §7 的分页口径。与 Rust 侧 `commands::PAGE` 同值——两边各自单源会漂移，
 // 所以这条常量只被 ipc.js 导出一次，测试逐字钉住（ipc.test.js 第二条）。

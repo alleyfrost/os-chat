@@ -83,11 +83,11 @@ test('on 解包 payload，四个事件名与 Task 4 的 Rust 常量逐字相同'
   let got = null
   await ipc.on(EV_INBOX, (p) => { got = p })
   assert.equal(bound.length, 1)
-  assert.equal(bound[0][0], 'inbox#new')
-  await bound[0][1]({ event: 'inbox#new', id: 7, payload: { id: 'i1' } })
+  assert.equal(bound[0][0], 'inbox:new')
+  await bound[0][1]({ event: 'inbox:new', id: 7, payload: { id: 'i1' } })
   assert.deepEqual(got, { id: 'i1' })
   assert.deepEqual(
     [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED],
-    ['peers#changed', 'inbox#new', 'outbox#state', 'store#recovered'],
+    ['peers:changed', 'inbox:new', 'outbox:state', 'store:recovered'],
   )
 })

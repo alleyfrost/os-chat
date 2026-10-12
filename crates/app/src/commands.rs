@@ -193,7 +193,7 @@ pub async fn join_circle(
 
 /// 手动刷新名单（spec §8.1 的用户面出口）：踢一次 roster 轮询 + 给已建链路发 hint，然后**立即回当下快照**。
 /// 不 await 那次 HTTP：`poll_now()` 是节流唤醒（窗口内不放大请求），拉取在后台循环里完成，
-/// 拉到之后泵会自己发 `peers#changed`。所以这条命令返回的是「已踢 + 当前」，不是「拉完之后」。
+/// 拉到之后泵会自己发 `peers:changed`。所以这条命令返回的是「已踢 + 当前」，不是「拉完之后」。
 #[tauri::command]
 pub async fn roster_refresh(state: State<'_, AppState>) -> Result<Vec<PeerDto>, String> {
     let hub = state.hub()?;
@@ -278,7 +278,7 @@ pub async fn inbox_list(
     Ok(rows.iter().map(entry).collect())
 }
 
-/// 标记已读：回更新后的那条（前端就地翻转气泡），并**补发** `peers#changed`（裁决 F：左栏角标是另一个视图）。
+/// 标记已读：回更新后的那条（前端就地翻转气泡），并**补发** `peers:changed`（裁决 F：左栏角标是另一个视图）。
 #[tauri::command]
 pub async fn inbox_mark_read(
     state: State<'_, AppState>,
