@@ -50,8 +50,9 @@ pub async fn load_config(dir: &std::path::Path) -> LoadOutcome {
     match SavedConfig::load(dir).await {
         Ok(c) => LoadOutcome::Ok(c),
         Err(e) => {
-            // 原始证据只进 tracing（spec §9）。
-            tracing::debug!("配置读取失败: {e:?}");
+            // 证据只到「哪个文件、哪一步失败」为止（spec §9）：不用 `{e:?}`，因为 toml 的 code frame
+            // 会回显出错行原文，而配置里 `secret`/`device_token` 是明文落盘。
+            tracing::debug!("配置读取失败: {e}");
             LoadOutcome::Broken
         }
     }
@@ -159,6 +160,8 @@ pub async fn peers_snapshot(
 
 /// 三条泵。每条都在自己的 tokio 任务里，通道 Closed 即退出——`stop_osnet`/`plane.stop()`
 /// 是它们的停止信号，本文件不设 abort 句柄（那会把裁决 A 的 Arc 归属又搞复杂）。
+/// `Lagged` 是 continue 不是 break：两条泵都没人 join 也没人重启，一次 break 就是那条路永久停，
+/// 而丢的只是中间态。
 fn spawn_pumps(
     handle: AppHandle,
     engine: Arc<osnet::ControlEngine>,
@@ -195,13 +198,23 @@ fn spawn_pumps(
         let h = handle.clone();
         let s = store.clone();
         tokio::spawn(async move {
-            while let Ok(n) = inbox_rx.recv().await {
-                let row = s.inbox_get(&n.id).await.ok().flatten();
-                let Some(r) = row.as_ref() else {
-                    tracing::warn!("收件事件找不到行 id={}", n.id);
-                    continue;
-                };
-                let _ = h.emit(EV_INBOX, entry(r));
+            loop {
+                match inbox_rx.recv().await {
+                    Ok(n) => {
+                        let row = s.inbox_get(&n.id).await.ok().flatten();
+                        let Some(r) = row.as_ref() else {
+                            tracing::warn!("收件事件找不到行 id={}", n.id);
+                            continue;
+                        };
+                        let _ = h.emit(EV_INBOX, entry(r));
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        // 列表在每次用户动作后由前端 store 的 `pull()` 重取、未读角标由 peers
+                        // 全量快照带着走，继续听下一个即自愈。
+                        continue;
+                    }
+                    Err(RecvError::Closed) => break,
+                }
             }
         });
     }
@@ -209,8 +222,17 @@ fn spawn_pumps(
     {
         let h = handle;
         tokio::spawn(async move {
-            while let Ok(e) = out_rx.recv().await {
-                let _ = h.emit(EV_OUTBOX, out_event(&e));
+            loop {
+                match out_rx.recv().await {
+                    Ok(e) => {
+                        let _ = h.emit(EV_OUTBOX, out_event(&e));
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        // 每个设备后续还会再发自己的状态，继续听下一个即自愈。
+                        continue;
+                    }
+                    Err(RecvError::Closed) => break,
+                }
             }
         });
     }
