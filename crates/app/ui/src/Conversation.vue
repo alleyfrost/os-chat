@@ -42,6 +42,10 @@ async function saveAs(row) {
   const dest = await host.chooseDest(row.fileName || row.id)
   if (dest) await store.saveTo(row.id, dest)
 }
+
+async function removeOne(it) {
+  if (await host.confirm('删除这条消息？')) await store.remove(it.row.id)
+}
 </script>
 
 <template>
@@ -90,6 +94,7 @@ async function saveAs(row) {
       </template>
 
       <span class="stamp">{{ stampOf(it) }}</span>
+      <button v-if="it.dir === 'in'" class="act delete" @click="removeOne(it)">删除</button>
     </div>
   </div>
 </template>

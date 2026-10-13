@@ -2,7 +2,7 @@ import { createApp } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import { open, save } from '@tauri-apps/plugin-dialog'
+import { open, save, confirm } from '@tauri-apps/plugin-dialog'
 import App from './App.vue'
 import './glass.css'
 import { makeIpc } from './ipc.js'
@@ -15,6 +15,7 @@ const store = createStore(makeIpc({ invoke, listen }))
 const host = makeHost({
   openDialog: open,
   saveDialog: save,
+  confirmDialog: confirm,
   onDragDrop: (handler) => getCurrentWebview().onDragDropEvent(handler),
 })
 

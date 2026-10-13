@@ -77,3 +77,14 @@ test('F-1 回归：顶层 type 不算数，只有 payload.type 才算 phase', as
     { phase: 'leave', paths: [] },
   ])
 })
+
+/// M4-3：删除前弹一次系统确认。confirmDialog 注入时把消息透下去、回 boolean；
+/// 没注入时默认 true（测试环境不弹窗也允许删除——删了就删了，后端是唯一真相）。
+test('confirm：消息透传给 confirmDialog，返回 boolean', async () => {
+  const seen = []
+  const h = makeHost({ confirmDialog: async (msg) => { seen.push(msg); return true } })
+  assert.equal(await h.confirm('删除这条消息？'), true)
+  assert.deepEqual(seen, ['删除这条消息？'])
+  assert.equal(await makeHost({ confirmDialog: async () => false }).confirm('x'), false)
+  assert.equal(await makeHost({}).confirm('x'), true, '没注入 confirmDialog 时默认放行')
+})

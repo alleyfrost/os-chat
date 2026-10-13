@@ -280,6 +280,18 @@ button.primary {
 .bubble.out > .chip { margin-top: 4px; font-size: 10px; }
 .bubble.out > .act { margin-top: 4px; }
 
+/* M4-3：收件气泡的删除按钮——紧跟时间戳，低对比度，不抢内容。 */
+.act.delete {
+  margin-left: 8px;
+  font-size: 10px;
+  color: var(--muted);
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+}
+.act.delete:hover { color: var(--danger); }
+
 .filecard {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

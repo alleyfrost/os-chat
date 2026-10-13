@@ -3,7 +3,7 @@
 // 和 ipc.js 同一套纪律——本文件**不** import 任何东西，`open`/`save`/`onDragDropEvent` 由 main.js 注进来，
 // 于是它能在 node --test 里被假实现驱动（裁决 I）。组件只 inject('host')，永远碰不到 @tauri-apps/api。
 
-export function makeHost({ openDialog, saveDialog, onDragDrop }) {
+export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) {
   return {
     // 附件：单选一个文件。绝对路径直接进 `send_file(path)`——webview 不读文件内容，
     // 读的是 Rust 侧（Plan A 的 Job::file 流式算 sha256+size），所以这里不需要任何 File 对象。
@@ -17,6 +17,12 @@ export function makeHost({ openDialog, saveDialog, onDragDrop }) {
     async chooseDest(name) {
       const p = await saveDialog({ defaultPath: name })
       return typeof p === 'string' && p.length > 0 ? p : null
+    },
+
+    // 删除确认：收件条目的删除是不可逆操作，弹一次系统确认面板。
+    // confirmDialog 由 main.js 注入 @tauri-apps/plugin-dialog 的 confirm。
+    async confirm(message) {
+      return confirmDialog ? confirmDialog(message) : true
     },
 
     // 拖拽：四类 DragDropEvent 归一成 {phase, paths}。over/leave 在类型定义里**没有** paths 字段，
