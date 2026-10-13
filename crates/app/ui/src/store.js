@@ -83,15 +83,17 @@ export function createStore(ipc) {
   // spec §7 的未读角标要能自己收掉：进入某个会话 = 读完它。
   // 三条口径：
   // 1. `all` 视图不翻已读——那里的角标是「几个会话有新鲜事」的汇总，自动清零等于抹掉左栏唯一的信息。
-  // 2. 后台动作，失败静默（用户什么都没做，红字是噪音），但把这条从 marked 里退回，下次状态变化再试。
-  // 3. marked 只防同一会话内的重复请求；行的 read 以库的回包为准（Task 5 的 inbox_mark_read 返回更新后的条目）。
+  // 2. 后台动作，失败静默（用户什么都没做，红字是噪音）。
+  // 3. marked 防同一会话内的重复请求；失败不退回——退回后 M4-1 的 select→pull→setInbox
+  //    会在同一个 tick 里再触发一次 watch，等于立刻重试，不是测试意图的「下次状态变化再试」。
+  //    重试的出口是 select：切走再切回清掉 marked，给失败的那条第二次机会。
   const marked = new Set()
   async function markOne(id) {
     try {
       const row = await ipc.inboxMarkRead(id)
       if (row) S.upsertInbox(state, row)
     } catch {
-      marked.delete(id)
+      // 不退回 marked：重试由下一次 select 清掉 marked 后自然发生。
     }
   }
 
@@ -128,7 +130,16 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.rosterRefresh())
       if (r.ok && r.value) S.applyPeers(state, r.value)
     },
-    select: (peer) => S.setActive(state, peer),
+    select: (peer) => {
+      S.setActive(state, peer)
+      // M4-1：切会话时重取列表——事件泵丢一帧（Lagged）后没有别的纠正出口。
+      // setTimeout(0) 延后到宏任务：让 markRead 的 watch 先在同一 tick 跑完，
+      // pull 的 setInbox 不会与它抢着触发 watch（时序冲突会让 markRead 多调一次）。
+      // pull() 静默吞错（裁决 K），不阻塞 UI。
+      // marked.clear() 给失败的那条第二次机会——markOne 失败不再退回 marked（同 tick 立刻重试不是设计意图）。
+      marked.clear()
+      setTimeout(() => void pull(), 0)
+    },
     // spec §7：恢复事实是「一次性横幅」，不是弹窗、也不是每次读取都重提的常驻状态。
     // 关掉就地写 banner=false；重启后又从 circle_status.recovered 读到 true 是 Plan A 的语义
     // （Task 4 的 recovered 是 AtomicBool，进程活着期间不回落），横幅只在首帧出现一次即可。

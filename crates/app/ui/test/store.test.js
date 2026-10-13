@@ -251,6 +251,23 @@ test('dismissBanner 只关横幅，不碰别的状态', async () => {
   assert.equal(s.state.notice, null, '也不写 notice')
 })
 
+// M4-1：切会话/切设备时自动 pull()——事件泵丢一帧（Lagged）后，界面停在旧值直到下次 pull。
+// boot/join/retry 之外没有别的 pull() 出口，所以切会话该走一次。
+test('select 后自动 pull()：切会话触发一次列表重取（M4-1）', async () => {
+  let pullCount = 0
+  const inboxRows = [IN('i1', 'dev-2', 100), IN('i2', 'dev-2', 200)]
+  const { ipc } = fakeIpc({
+    inboxList: () => { pullCount++; return Promise.resolve(inboxRows.map(r => ({...r}))) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  const initial = pullCount
+  s.select('dev-2')
+  await tick()
+  assert.equal(pullCount, initial + 1, '切会话触发了一次 pull')
+  assert.equal(s.state.active, 'dev-2')
+})
+
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 test('进入会话即读完它：all 视图不翻已读，重播不重发', async () => {
@@ -280,6 +297,8 @@ test('后台标读失败：静默吞掉并把这条退回「已试集合」，�
   let calls = 0
   const { ipc } = fakeIpc({
     inboxMarkRead: () => { calls++; return Promise.reject('条目已经不在了') },
+    // M4-1：select 触发 pull()，inboxList 返回的行状态要与数据库一致
+    inboxList: () => Promise.resolve([IN('i1', 'dev-2', 100, { read: false })]),
   })
   const s = createStore(ipc)
   await s.start()
@@ -290,6 +309,8 @@ test('后台标读失败：静默吞掉并把这条退回「已试集合」，�
   assert.equal(s.state.inbox[0].read, false)
   s.select(ALL)
   s.select('dev-2')
+  // M4-1：select 现在触发 pull()——需要等它的 Promise.all 落地后再看 watch
+  await tick()
   await tick()
   assert.equal(calls, 2, '失败的那条允许重试，而不是永远标不上')
 })
@@ -298,6 +319,8 @@ test('标读的回包就地翻转，角标由 Rust 补发的 peers:changed 收�
   const { ipc, handlers } = fakeIpc({
     peers: () => Promise.resolve([PEER('dev-2', { unread: 1 })]),
     inboxMarkRead: (id) => Promise.resolve(IN(id, 'dev-2', 100, { read: true })),
+    // M4-1：select 触发 pull()——inboxList 返回的 read 状态要与 markRead 之后一致
+    inboxList: () => Promise.resolve([IN('i1', 'dev-2', 100, { read: true })]),
   })
   const s = createStore(ipc)
   await s.start()
