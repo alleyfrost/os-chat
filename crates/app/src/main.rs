@@ -74,6 +74,8 @@ fn main() {
             app::commands::circle_status,
             app::commands::create_circle,
             app::commands::join_circle,
+            app::commands::rename_device,
+            app::commands::leave_circle,
             app::commands::roster_refresh,
             app::commands::peers,
             app::commands::send_text,

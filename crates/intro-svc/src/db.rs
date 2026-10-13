@@ -112,4 +112,58 @@ impl Db {
             .await?;
         Ok(())
     }
+
+    /// 改 display_name 并 bump roster_version（名单变更 → 对端下次 poll 拉到新名）。
+    pub(crate) async fn rename_device(
+        &self,
+        network_name: &str,
+        hostname: &str,
+        new_name: &str,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE devices SET display_name = ? WHERE network_name = ? AND hostname = ?")
+            .bind(new_name)
+            .bind(network_name)
+            .bind(hostname)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE circles SET roster_version = roster_version + 1 WHERE network_name = ?")
+            .bind(network_name)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 删设备行并 bump roster_version。owner 退圈时整圈删掉（devices + circles）。
+    pub(crate) async fn leave_device(
+        &self,
+        network_name: &str,
+        hostname: &str,
+        is_owner: bool,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        if is_owner {
+            sqlx::query("DELETE FROM devices WHERE network_name = ?")
+                .bind(network_name)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM circles WHERE network_name = ?")
+                .bind(network_name)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM devices WHERE network_name = ? AND hostname = ?")
+                .bind(network_name)
+                .bind(hostname)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE circles SET roster_version = roster_version + 1 WHERE network_name = ?")
+                .bind(network_name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
 }

@@ -18,6 +18,8 @@ export function makeIpc({ invoke, listen }) {
     circleStatus: () => invoke('circle_status', {}),
     createCircle: (displayName) => invoke('create_circle', { displayName }),
     joinCircle: (code, displayName) => invoke('join_circle', { code, displayName }),
+    renameDevice: (displayName) => invoke('rename_device', { displayName }),
+    leaveCircle: () => invoke('leave_circle', {}),
     rosterRefresh: () => invoke('roster_refresh', {}),
     peers: () => invoke('peers', {}),
     sendText: (target, body) => invoke('send_text', { target, body }),

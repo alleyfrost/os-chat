@@ -485,3 +485,41 @@ pub async fn seen(
     st.db.mark_seen(&dev.network_name, &dev.hostname, now_epoch()).await?;
     Ok(Json(json!({ "version": cur })).into_response())
 }
+
+// ---- 设备重命名 / 退出圈子 ----
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RenameReq {
+    #[serde(default)]
+    display_name: String,
+}
+
+/// PATCH /v1/devices/me —— Bearer 设备 token：改 display_name，bump roster_version。
+pub async fn rename(
+    State(st): State<AppState>,
+    auth: Auth,
+    Json(body): Json<RenameReq>,
+) -> Result<Response, ApiError> {
+    let Some(dev) = st.db.device_by_token(&auth.token).await? else {
+        return Err(ApiError::Unauthorized);
+    };
+    let Some(name) = sanitize_display_name(&body.display_name) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    st.db.rename_device(&dev.network_name, &dev.hostname, &name).await?;
+    Ok(Json(json!({ "ok": true, "display_name": name })).into_response())
+}
+
+/// DELETE /v1/devices/me —— Bearer 设备 token：退出圈子。
+/// owner 退圈 → 整圈删除（devices + circles）；joiner 退圈 → 只删自己 + bump roster_version。
+pub async fn leave(
+    State(st): State<AppState>,
+    auth: Auth,
+) -> Result<Response, ApiError> {
+    let Some(dev) = st.db.device_by_token(&auth.token).await? else {
+        return Err(ApiError::Unauthorized);
+    };
+    let is_owner = dev.hostname == "dev-1";
+    st.db.leave_device(&dev.network_name, &dev.hostname, is_owner).await?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}

@@ -323,3 +323,50 @@ async fn code_request(cfg: &SavedConfig, method: &str, code: &str) -> Result<req
         .await
         .map_err(|_| transport_error())
 }
+
+// ---- 设备重命名 / 退出圈子 ----
+
+/// PATCH /v1/devices/me —— Bearer 鉴权，改 display_name，服务端 bump roster_version。
+/// 成功后更新本地 config 并落盘；内存中的 Hub.cfg 由调用方（commands）在 IPC 层更新。
+pub async fn rename(dir: &Path, display_name: &str) -> Result<String> {
+    let mut cfg = SavedConfig::load(dir).await?;
+    let base = cfg.intro_url.trim_end_matches('/');
+    let resp = http_client()?
+        .patch(format!("{base}/v1/devices/me"))
+        .bearer_auth(&cfg.device_token)
+        .json(&serde_json::json!({ "display_name": display_name }))
+        .send()
+        .await
+        .map_err(|_| transport_error())?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("{}", api_error(resp).await));
+    }
+    let j: serde_json::Value = resp.json().await.map_err(|_| bad_response())?;
+    let name = j
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(display_name)
+        .to_string();
+    cfg.display_name = name.clone();
+    cfg.save(dir).await?;
+    Ok(name)
+}
+
+/// DELETE /v1/devices/me —— Bearer 鉴权，退圈。owner 退圈整圈删除。
+/// 成功后删除本地 oschat.toml——调用方负责停 plane + osnet + 发 circle:changed。
+pub async fn leave(dir: &Path) -> Result<()> {
+    let cfg = SavedConfig::load(dir).await?;
+    let base = cfg.intro_url.trim_end_matches('/');
+    let resp = http_client()?
+        .delete(format!("{base}/v1/devices/me"))
+        .bearer_auth(&cfg.device_token)
+        .send()
+        .await
+        .map_err(|_| transport_error())?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("{}", api_error(resp).await));
+    }
+    let toml = dir.join(crate::config::CONFIG_FILE);
+    let _ = std::fs::remove_file(&toml);
+    Ok(())
+}

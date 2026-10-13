@@ -126,6 +126,23 @@ export function createStore(ipc) {
     pull,
     createCircle: (displayName) => onboard(() => ipc.createCircle(displayName)),
     joinCircle: (code, displayName) => onboard(() => ipc.joinCircle(code, displayName)),
+    async renameDevice(displayName) {
+      const r = await attempt(() => ipc.renameDevice(displayName))
+      if (r.ok && r.value) S.applyCircle(state, r.value)
+      return r.ok
+    },
+    async leaveCircle() {
+      const r = await attempt(() => ipc.leaveCircle())
+      if (r.ok && r.value) S.applyCircle(state, r.value)
+      // 退圈后清空 peers/inbox/outbox——未入网态不该残留旧数据
+      if (r.ok && r.value && !r.value.joined) {
+        S.applyPeers(state, [])
+        state.inbox = []
+        state.outbox = []
+        S.setActive(state, S.ALL)
+      }
+      return r.ok
+    },
     async refreshPeers() {
       const r = await attempt(() => ipc.rosterRefresh())
       if (r.ok && r.value) S.applyPeers(state, r.value)

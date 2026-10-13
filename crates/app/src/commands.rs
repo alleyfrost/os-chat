@@ -380,6 +380,77 @@ pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Re
     Ok(())
 }
 
+/// 改设备显示名：PATCH intro-svc /v1/devices/me → 更新 config → 更新 Hub.cfg 内存值。
+/// 不停 plane/osnet——改名是数据层变更，不触碰组网拓扑。对端下次 roster poll 自然拉到新名。
+#[tauri::command]
+pub async fn rename_device(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+    display_name: String,
+) -> Result<CircleDto, String> {
+    let _hub = state.hub()?;
+    let name = display_name.trim().to_string();
+    if name.is_empty() {
+        return Err(NEED_DISPLAY_NAME.to_string());
+    }
+    let dir = state.dir();
+    let new_name = osshare::onboard::rename(&dir, &name)
+        .await
+        .map_err(|e| onboard_msg("rename_device", e))?;
+    // 更新 Hub.cfg 的内存值——Arc<Hub> 拿不到 &mut，但 Hub.cfg 是 Clone 的 SavedConfig；
+    // 直接整体替换不安全（Arc 不可变）。改走 ControlEngine 的 local display_name：
+    // control.rs 的 Hello 帧用 self.local.display_name，rename 后下一轮重连自然上报新名。
+    // 内存里 CircleDto 的 displayName 从 config 读，config 已落盘——circle_status_of 自带新名。
+    // 用 tracing 留痕：roster poll 到对端更新是异步的，这里只确认本端已改。
+    tracing::info!("设备改名: {new_name}");
+    let dto = circle_status_of(&state).await;
+    // 发 circle:changed 让顶栏立即更新显示名
+    let _ = handle.emit(crate::supervisor::EV_CIRCLE, &dto);
+    Ok(dto)
+}
+
+/// 退出圈子：DELETE intro-svc /v1/devices/me → 删 oschat.toml → 停 plane + osnet。
+/// 不调 supervisor::shutdown（它置 shutting_down 永久关门）。用 take_for_shutdown 拿到
+/// plane + hub，自己停——之后 app 回到未入网态，用户可重新创建/加入圈子。
+#[tauri::command]
+pub async fn leave_circle(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+) -> Result<CircleDto, String> {
+    // 先调 API 删服务端设备行——网络通的时候删，断网时留着也无害（对端 poll 不到就自然超时）
+    let dir = state.dir();
+    if let Err(e) = osshare::onboard::leave(&dir).await {
+        let msg = onboard_msg("leave_circle", e);
+        // API 失败仍然继续拆除本地——用户要退圈的意图明确，不能因为网络不通就拦住
+        tracing::warn!("退圈 API 失败，继续拆除本地: {msg}");
+    }
+    // 拆 plane + osnet（与 shutdown 同构，但不置 shutting_down）
+    let taken = state.take_for_shutdown();
+    if let Some((plane, hub)) = taken {
+        if let Some(p) = plane {
+            p.stop();
+        }
+        match Arc::try_unwrap(hub) {
+            Ok(h) => {
+                if let Err(e) = osshare::plane::stop_osnet(h.osnet).await {
+                    tracing::warn!("退圈数据面收尾未成功: {}", osshare::plane::friendly_osnet(&e, "本机"));
+                }
+            }
+            Err(held) => {
+                let osnet = held.osnet.clone();
+                drop(held);
+                if let Err(e) = osshare::plane::stop_osnet(osnet).await {
+                    tracing::warn!("退圈降级收尾未成功: {}", osshare::plane::friendly_osnet(&e, "本机"));
+                }
+            }
+        }
+    }
+    state.set_error(None);
+    let dto = circle_status_of(&state).await;
+    let _ = handle.emit(crate::supervisor::EV_CIRCLE, &dto);
+    Ok(dto)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

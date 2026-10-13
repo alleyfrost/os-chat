@@ -13,6 +13,10 @@ const name = ref('')
 const code = ref('')
 const busy = ref(false)
 
+// 改名就地编辑：点 displayName 切成 input，回车提交，Esc 取消。
+const editingName = ref(false)
+const nameDraft = ref('')
+
 const online = computed(() => state.peers.filter((p) => p.online).length)
 const total = computed(() => state.peers.length)
 const unread = computed(() => unreadTotal(state))
@@ -32,6 +36,32 @@ async function join() {
   busy.value = false
   code.value = ''
 }
+
+function startRename() {
+  nameDraft.value = state.circle.displayName
+  editingName.value = true
+}
+
+async function commitRename() {
+  editingName.value = false
+  const draft = nameDraft.value.trim()
+  if (draft && draft !== state.circle.displayName) {
+    busy.value = true
+    await store.renameDevice(draft)
+    busy.value = false
+  }
+}
+
+function cancelRename() {
+  editingName.value = false
+}
+
+async function leave() {
+  if (!confirm('确定退出圈子？退出后本机不再收发消息，可重新创建或加入圈子。')) return
+  busy.value = true
+  await store.leaveCircle()
+  busy.value = false
+}
 </script>
 
 <template>
@@ -45,7 +75,17 @@ async function join() {
       <template v-if="state.circle.joined">
         <span class="brand">{{ state.circle.networkName }}</span>
         <span class="meta">
-          <span>{{ state.circle.displayName }}</span>
+          <span v-if="!editingName" class="rename-target" @click="startRename">{{ state.circle.displayName }}</span>
+          <input
+            v-else
+            v-model="nameDraft"
+            class="name-edit"
+            @keyup.enter="commitRename"
+            @keyup.esc="cancelRename"
+            @blur="commitRename"
+            ref="nameEditInput"
+            autofocus
+          />
           <span class="dot" :class="{ on: state.circle.ready }"></span>
           <span>在线 {{ online }}/{{ total }}</span>
           <span v-if="unread > 0" class="badge">{{ unread }}</span>
@@ -73,6 +113,12 @@ async function join() {
         :disabled="!state.circle.ready || busy"
         @click="store.refreshPeers()"
       >刷新名单</button>
+      <button
+        v-if="state.circle.joined"
+        class="act leave"
+        :disabled="busy"
+        @click="leave"
+      >退出圈子</button>
     </div>
 
     <p v-if="state.notice" class="notice">{{ state.notice }}</p>
