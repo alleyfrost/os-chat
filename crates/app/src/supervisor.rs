@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use osnet::{HeartbeatConfig, PeerEvent};
 use osshare::config::SavedConfig;
+use osshare::outbox::Outbox;
 use osshare::plane::{friendly_osnet, start_osnet, stop_osnet, SharePlane};
 use osshare::store::Store;
 use tokio::sync::broadcast::error::RecvError;
@@ -148,10 +149,12 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
         store: store.clone(),
         outbox: plane.outbox.clone(),
     });
+    // M4-4：outbox 给泵一份——PeerEvent::Online 时 wake_host，不靠 backoff 自然到期。
+    let plane_outbox = plane.outbox.clone();
     // 顺序：先装 Hub（circle_status 立刻能报 ready），再交出 plane 的所有权槽，最后起泵。
     // 不 clone 局部 hub：多留一份 Arc<Hub> 引用跨过下面的 await，会让收尾的 try_unwrap 合法地失败。
     state.install_hub(hub, plane);
-    spawn_pumps(handle.clone(), engine.clone(), store.clone(), peer_rx, inbox_rx, out_rx);
+    spawn_pumps(handle.clone(), engine.clone(), store.clone(), plane_outbox, peer_rx, inbox_rx, out_rx);
     // 首帧全量：不等第一个 PeerEvent——设备已经在线时那件事可能永远不来。
     // 用局部 engine/store（进 Hub 前就取好的内层 Arc，裁决 A 的同一批克隆）：
     // 不依赖锁状态、不引用 hub，Arc<Hub> 计数从 install 起就只有一份。
@@ -191,26 +194,43 @@ fn spawn_pumps(
     handle: AppHandle,
     engine: Arc<osnet::ControlEngine>,
     store: Arc<Store>,
+    outbox: Arc<Outbox>,
     mut peer_rx: tokio::sync::broadcast::Receiver<PeerEvent>,
     mut inbox_rx: tokio::sync::broadcast::Receiver<osshare::server::InboxNew>,
     mut out_rx: tokio::sync::broadcast::Receiver<osshare::outbox::StateEvent>,
 ) {
     // peers：任一事件 → 全量快照（含未读角标）。Rtt 事件也发全量，因为它就带在同一个 tick 里。
+    // M4-4：Online 事件额外 wake_host——路由恢复即冲刷，不等 backoff 自然到期（与 osctl 同构）。
     {
         let h = handle.clone();
         let e = engine.clone();
         let s = store.clone();
+        let ob = outbox.clone();
         tokio::spawn(async move {
             loop {
                 match peer_rx.recv().await {
                     Ok(ev) => {
+                        if let PeerEvent::Online(host) = &ev {
+                            // G5：上线事件直接冲刷该设备的行（不受 next_retry_at 约束）。
+                            ob.wake_host(host);
+                            // 二次冲刷（2s 后）：对端的分享面 7443 严格晚于控制面 7442 就绪。
+                            // 上线事件由第一份心跳/提示帧触发，完全可能早于对端的 7443；
+                            // 那一冲只会拨号失败并按退避记一次 attempts，于是「上线即补达」退化成
+                            // 30s 后的自然重试。wake_host 幂等：首冲已送达时这里空转。
+                            let ob2 = ob.clone();
+                            let hh = host.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                ob2.wake_host(&hh);
+                            });
+                        }
                         if let PeerEvent::Rtt(host, ms) = &ev {
                             tracing::debug!("rtt {host} = {ms}ms");
                         }
                         emit_event(&h, EV_PEERS, peers_snapshot(&e, &s).await);
                     }
                     Err(RecvError::Lagged(_)) => {
-                        // 丢的是中间态，全量快照自带真相——与 osctl「STATE 兜底」同一口径。
+                        // 丢的是中间态，全量快照自带真相——与 osctl 「STATE 兜底」同一口径。
                         emit_event(&h, EV_PEERS, peers_snapshot(&e, &s).await);
                     }
                     Err(RecvError::Closed) => break,
