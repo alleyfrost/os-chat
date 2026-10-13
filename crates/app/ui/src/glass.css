@@ -274,6 +274,12 @@ button.primary {
 
 .stamp { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
 
+/* M4-2：文本气泡的发件状态 chip——与文件卡片共用 .chip 样式，
+   这里只补一个「chip 紧跟正文末尾」的行内排列。 */
+.text-body { display: block; }
+.bubble.out > .chip { margin-top: 4px; font-size: 10px; }
+.bubble.out > .act { margin-top: 4px; }
+
 .filecard {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

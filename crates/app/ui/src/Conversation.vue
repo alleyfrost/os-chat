@@ -58,7 +58,15 @@ async function saveAs(row) {
         <p class="raw">{{ snippet(it.row.raw) }}</p>
       </template>
 
-      <template v-else-if="it.row.kind === 'text'">{{ it.row.text }}</template>
+      <template v-else-if="it.row.kind === 'text'">
+        <span class="text-body">{{ it.row.text }}</span>
+        <span v-if="it.dir === 'out'" :class="`chip ${it.row.state}`">{{ chipText(it.row) }}</span>
+        <button
+          v-if="it.dir === 'out' && it.row.state === 'failed'"
+          class="act"
+          @click="store.retry(it.row.id, it.row.target)"
+        >重试</button>
+      </template>
 
       <template v-else>
         <div class="filecard">
