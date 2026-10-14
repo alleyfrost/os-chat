@@ -15,6 +15,7 @@ extern crate self as app;
 pub mod commands;
 pub mod dto;
 pub mod lan;
+pub mod logcat;
 pub mod state;
 pub mod supervisor;
 
@@ -37,6 +38,23 @@ pub fn run() {
         .unwrap_or_else(|_| {
             tracing_subscriber::EnvFilter::new(if cfg!(debug_assertions) { DEV_DEFAULT_FILTER } else { "warn" })
         });
+    // Android：stderr 是黑洞，logcat 取不到证据——同一 filter 挂 logcat writer（spec §3.2）。
+    // EnvFilter 是唯一闸，F-3 卫生口径跨平台不变（dev_filter_hygiene 钉的字符串两条分支共用）。
+    // registry() + .with(layer) 需要 Subscriber trait 在 scope——use 只能落在块里。
+    #[cfg(target_os = "android")]
+    {
+        use tracing_subscriber::prelude::*;
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_target(true)
+                    .with_writer(app::logcat::LogcatMakeWriter::default()),
+            )
+            .init();
+    }
+    #[cfg(not(target_os = "android"))]
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
 
     // 数据目录拿不到就直接退出：回落 cwd 会把 oschat.toml 写进「碰巧的当前目录」，
