@@ -166,7 +166,8 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
 
 ## 9. M3a（Android）门读数与 M0 条件 (a) 闭环
 
-- `scripts/m3/android_apk.sh`：四步全绿 @ HEAD `983eb3e`（2026-10-14；APK 构建 18:14:23，归档 `gate.txt` 落盘 18:15:16，与脚本入仓同一时刻）。
+- `scripts/m3/android_apk.sh`：四步全绿 @ HEAD `983eb3e`（2026-10-14；APK 构建 18:14:23，归档 `gate.txt` 落盘 18:15:16 = 该脚本入仓的同一时刻；
+  归档里「三条断言 :66-70 → 指纹 :71-73 → 末行 PASS :75」这个行序本身就是 `983eb3e` 版脚本的形状）。
   归档在 `docs/superpowers/capture/m3-2026-10-14/gate.txt`（**75 行**），下面的读数**逐字抄该文件**（冒号后是 gate.txt 的行号）：
   ① 预检 `openjdk version "17.0.20.1" 2026-08-18`（:3）、`compileSdk=37 apksigner=…/build-tools/37.0.0/apksigner`（:4）；
   ② vite `vite v8.3.4` / 27 modules / `✓ built in 57ms`（:11 / :13 / :20）；
@@ -197,6 +198,7 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   权限那条读数也按新脚本的取法复核过：`merged_manifest/`（`intermediates/merged_manifest/universalDebug/processUniversalDebugMainManifest/AndroidManifest.xml`）
   与 `merged_manifests/`（`…/universalDebug/processUniversalDebugManifest/AndroidManifest.xml`）两份 manifest 的 `<uses-permission>` 集合
   **同为上面那两条**，所以钉单数目录不改变这条结论。
+  ⇒ 这组读数**打在最新源码上**：`983eb3e` 之后 HEAD 只推进了文档（`832b446` 登记本台账与清单、本轮做行号对齐），没有源码提交。
 - debug APK：`crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`，
   gate.txt:65 的 `ls -lh` = **1.2G**（gate.txt:71 的 `stat` 逐字 = 1,268,719,458 B），apksigner verify 过签。
   **尺寸比 Task 2 那轮的 ≈638 MB 翻了一倍**——不是新构建变胖：中央目录记到的内容合计 638,422,935 B
