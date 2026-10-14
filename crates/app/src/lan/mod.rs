@@ -3,3 +3,4 @@
 //! （osnet TcpTransport 只绑 localhost，语义也不同——这里对端是局域网上的陌生机器）。
 
 pub mod proto;
+pub mod friends;
