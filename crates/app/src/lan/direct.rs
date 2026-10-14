@@ -1,0 +1,674 @@
+//! LAN 直连：绕圈子的唯一不可信入口，一切入站先过确认门（spec §5.2）。
+//!
+//! 连接序列 hello → msg(+字节体) → ack（终结回答）。发送侧四条固定文案对应四个失败面
+//! （不可达 / 拒绝或超时 / 协议谈不拢 / 本地前置校验不过）。服务端确认窗用 one-shot
+//! `tokio::time::timeout`——没有周期定时器，每条连接的寿命由帧与决策推动。
+
+use std::collections::HashMap;
+use std::io::Write as _; // std File 的 write_all（tokio 流走 AsyncWriteExt，两颗 trait 不同路）
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use osshare::store::{now_ms, InboxRow, Store};
+use osshare_proto::{KnownShareItem, ShareItem};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, oneshot};
+use tokio::time::timeout;
+
+use super::proto::{self, LanFrame, PROTO_V1};
+use super::{InviteMeta, LanEvent, PendingMeta};
+use crate::state::lock;
+
+// —— 固定文案（命令侧原样透传；原始 io 错误只进 tracing，绝不上界面）
+pub const DIRECT_UNREACHABLE: &str =
+    "对方设备当前不可达（离线或局域网端口被拦），请让对方保持程序打开后重试";
+pub const DIRECT_DECLINED: &str = "对方拒绝接收，或在确认等待里超时";
+pub const DIRECT_PROTO: &str = "对方程序版本过旧，谈不拢局域网直连协议";
+pub const DIRECT_BAD_ID: &str = "消息标识不合法，未能发送";
+pub const DIRECT_NO_FILE: &str = "源文件读不到（已被删除或没有权限），请重新选择后再试";
+
+/// 文件字节体上限 2GiB：size 在帧里是 i64，不设限累加/换算会溢出（计划 Task 5 钉）。
+const MAX_BODY: i64 = 2 * 1024 * 1024 * 1024;
+/// 控制帧读上限：握手/帧不到就断，恶意连接占不了坑。
+const FRAME_IO: Duration = Duration::from_secs(10);
+/// 字节体 idle：64KiB 一块，300ms 读不到一块即死流。
+const BODY_IDLE: Duration = Duration::from_millis(300);
+const CHUNK: usize = 64 * 1024;
+/// 拨号超时。
+const DIAL: Duration = Duration::from_secs(5);
+
+pub struct DirectServer {
+    store: Arc<Store>,
+    tx: broadcast::Sender<LanEvent>,
+    /// 与 Discovery 共享的同一份 Arc（LanService 注入，T6）：身份只有一个真源。
+    identity: Arc<Mutex<(String, String)>>,
+    /// id → 决策通道。内存表，App 重启即失效，tmp 由既有 prune 清理（spec §5.2 尾注）。
+    pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    confirm: Duration,
+}
+
+impl DirectServer {
+    /// 绑定直连口并起 accept 环。返回的 u16 是实际端口（`:0` 场景下由 pong 播报给对端）。
+    pub async fn start(
+        store: Arc<Store>,
+        tx: broadcast::Sender<LanEvent>,
+        identity: Arc<Mutex<(String, String)>>,
+        bind: SocketAddr,
+        confirm: Duration,
+    ) -> Result<(Arc<Self>, u16), String> {
+        let l = TcpListener::bind(bind).await.map_err(|e| e.to_string())?;
+        let port = l.local_addr().map_err(|e| e.to_string())?.port();
+        let srv = Arc::new(Self {
+            store,
+            tx,
+            identity,
+            pending: Mutex::new(HashMap::new()),
+            confirm,
+        });
+        // accept 环持自己的 Arc：每连接 clone；调用方拿到的 srv 与它是同一条生命的两个把手
+        let loop_srv = srv.clone();
+        tokio::spawn(async move {
+            loop {
+                match l.accept().await {
+                    Ok((stream, _peer)) => {
+                        let s = loop_srv.clone();
+                        tokio::spawn(handle(s, stream));
+                    }
+                    // accept 失败多半是 fd 耗尽级别的系统压力：留痕后继续，一条连接进不来不等于面没了
+                    Err(e) => tracing::warn!("局域网直连 accept 失败: {e}"),
+                }
+            }
+        });
+        Ok((srv, port))
+    }
+
+    /// UI 弹窗的出口：true → 处理任务完成入库并广播 InboxRow；false → 清 tmp 回拒。
+    /// 返回 false = 这条 pending 已经不在了（超时/被清理）——命令侧映射「已经不在了」文案。
+    pub fn decide(&self, id: &str, accept: bool) -> bool {
+        lock(&self.pending)
+            .remove(id)
+            .and_then(|s| s.send(accept).ok())
+            .is_some()
+    }
+
+    pub fn identity(&self) -> (String, String) {
+        lock(&self.identity).clone()
+    }
+
+    // —— 客户端三式（测试按 `DirectServer::send_text` 路径调，故挂在同名 impl 上）
+
+    pub async fn send_text(
+        ip: &str,
+        tcp: u16,
+        ident: (String, String),
+        id: String,
+        body: String,
+        ack_to: Duration,
+    ) -> Result<(), String> {
+        Store::check_id(&id).map_err(|_| DIRECT_BAD_ID.to_string())?;
+        let msg =
+            LanFrame::Msg { v: PROTO_V1, id, kind: "text".into(), body: Some(body), name: None, size: 0 };
+        client_send(ip, tcp, ident, msg, None, ack_to).await
+    }
+
+    pub async fn send_file(
+        ip: &str,
+        tcp: u16,
+        ident: (String, String),
+        id: String,
+        path: PathBuf,
+        name: String,
+        ack_to: Duration,
+    ) -> Result<(), String> {
+        Store::check_id(&id).map_err(|_| DIRECT_BAD_ID.to_string())?;
+        let md = std::fs::metadata(&path).map_err(|_| DIRECT_NO_FILE.to_string())?;
+        let size = md.len() as i64;
+        if size <= 0 || size > MAX_BODY {
+            return Err(DIRECT_NO_FILE.to_string());
+        }
+        let msg = LanFrame::Msg { v: PROTO_V1, id, kind: "file".into(), body: None, name: Some(name), size };
+        client_send(ip, tcp, ident, msg, Some(path), ack_to).await
+    }
+
+    /// 入圈邀请（T6 的 lan_invite 走这条）：ack 只代表「送达、弹窗已弹」，对方点没点不回传（spec §5.4）。
+    pub async fn send_invite(
+        ip: &str,
+        tcp: u16,
+        ident: (String, String),
+        network_name: String,
+        code: String,
+        ack_to: Duration,
+    ) -> Result<(), String> {
+        let msg = LanFrame::Invite {
+            v: PROTO_V1,
+            host: ident.0.clone(),
+            disp: ident.1.clone(),
+            network_name,
+            code,
+        };
+        client_send(ip, tcp, ident, msg, None, ack_to).await
+    }
+}
+
+fn ack(id: &str, ok: bool) -> LanFrame {
+    LanFrame::Ack { v: PROTO_V1, id: id.to_string(), ok }
+}
+
+/// 拒收 ack：入站校验的每条失败路径都走这一个出口。
+async fn reject<W: AsyncWrite + Unpin>(w: &mut W, id: &str) {
+    let _ = timeout(FRAME_IO, proto::write_frame(w, &ack(id, false))).await;
+}
+
+/// 一条入站连接的完整寿命。任何错误 debug 留痕后 return（连接随 split  halves drop 关闭）。
+async fn handle(srv: Arc<DirectServer>, stream: TcpStream) {
+    let (mut r, mut w) = stream.into_split();
+    // 1. hello 必须是首帧；不符就一枚全假 ack 送走（发送侧把「读不到 ack 帧」归到协议不拢）
+    let hello = match timeout(FRAME_IO, proto::read_frame(&mut r)).await {
+        Ok(Ok(Some(LanFrame::Hello { v, host, disp }))) if v == PROTO_V1 && !host.is_empty() => {
+            (host, disp)
+        }
+        _ => {
+            let _ = timeout(FRAME_IO, proto::write_frame(&mut w, &ack("", false))).await;
+            return;
+        }
+    };
+    // 2. 第二帧：msg（进确认门）或 invite（转发弹窗即止）
+    let frame = match timeout(FRAME_IO, proto::read_frame(&mut r)).await {
+        Ok(Ok(Some(f))) => f,
+        _ => return,
+    };
+    match frame {
+        LanFrame::Invite { v, network_name, code, .. } => {
+            if v != PROTO_V1 || network_name.is_empty() || code.is_empty() {
+                return;
+            }
+            // 身份以 Hello 申报为准：Invite 帧里重复的 host/disp 不是权威源（防两帧不一致）
+            let (host, disp) = hello;
+            let _ = srv.tx.send(LanEvent::Invite(InviteMeta { host, disp, network_name, code }));
+            let _ = timeout(FRAME_IO, proto::write_frame(&mut w, &ack("", true))).await;
+        }
+        LanFrame::Msg { v, id, kind, body, name, size } if v == PROTO_V1 => {
+            ingest(&srv, &mut r, &mut w, hello, id, kind, body, name, size).await;
+        }
+        _ => {}
+    }
+}
+
+/// 确认门全流程：校验 → 字节体落 tmp → Pending 事件 → 等决策 → 入库或清理 → ack。
+#[allow(clippy::too_many_arguments)]
+async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    srv: &DirectServer,
+    r: &mut R,
+    w: &mut W,
+    (host, disp): (String, String),
+    id: String,
+    kind: String,
+    body: Option<String>,
+    name: Option<String>,
+    size: i64,
+) {
+    let is_file = kind == "file";
+    if kind != "text" && !is_file {
+        reject(w, &id).await;
+        return;
+    }
+    // text 必须有 body；file 的 body 字段恒 None（字节走裸流），不许被误拒
+    let text_body = if is_file {
+        String::new()
+    } else {
+        match body {
+            Some(b) => b,
+            None => {
+                reject(w, &id).await;
+                return;
+            }
+        }
+    };
+    if is_file && (size <= 0 || size > MAX_BODY) {
+        reject(w, &id).await;
+        return;
+    }
+    // id 消毒单点在 Store::check_id（裁决 1）：非法 id 到不了 new_tmp/blob_path 的拼路径
+    if Store::check_id(&id).is_err() {
+        reject(w, &id).await;
+        return;
+    }
+
+    // 文件字节先落 tmp（spec §5.2 顺序 1）：60s 确认窗里用户没点之前，字节必须有归宿，
+    // 但不能进收件箱语义——tmp 治理沿用 Store 既有 prune。
+    let mut tmp: Option<PathBuf> = None;
+    let mut sha_hex = String::new();
+    if is_file {
+        let p = match srv.store.new_tmp(&id) {
+            Ok(p) => p,
+            Err(_) => {
+                reject(w, &id).await;
+                return;
+            }
+        };
+        let mut f = match std::fs::File::options().write(true).open(&p) {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = std::fs::remove_file(&p);
+                reject(w, &id).await;
+                return;
+            }
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; CHUNK];
+        let mut written: i64 = 0;
+        let mut io_ok = true;
+        while written < size {
+            let want = std::cmp::min(CHUNK as i64, size - written) as usize;
+            match timeout(BODY_IDLE, r.read(&mut buf[..want])).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
+                    io_ok = false;
+                    break;
+                }
+                Ok(Ok(n)) => {
+                    if f.write_all(&buf[..n]).is_err() {
+                        io_ok = false;
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    written += n as i64;
+                }
+            }
+        }
+        if !io_ok || written != size {
+            drop(f);
+            let _ = std::fs::remove_file(&p);
+            reject(w, &id).await;
+            return;
+        }
+        sha_hex = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        tmp = Some(p);
+    }
+
+    // 确认门：oneshot 送达处理任务；超时壳自清（之后的 decide 无主返回 false）
+    let (tx_d, mut rx_d) = oneshot::channel();
+    lock(&srv.pending).insert(id.clone(), tx_d);
+    let _ = srv.tx.send(LanEvent::Pending(PendingMeta {
+        id: id.clone(),
+        host: host.clone(),
+        disp: disp.clone(),
+        kind: kind.clone(),
+        name: name.clone(),
+        size,
+    }));
+    let accept = matches!(timeout(srv.confirm, &mut rx_d).await, Ok(Ok(true)));
+    if !accept {
+        lock(&srv.pending).remove(&id);
+        if let Some(p) = tmp {
+            let _ = std::fs::remove_file(p);
+        }
+        reject(w, &id).await;
+        return;
+    }
+
+    // 入库：文本进 meta，文件 tmp→rename blobs（先 tmp 后 rename = spec §5.1 原子序）
+    let meta_json = if is_file {
+        let nm = name.clone().unwrap_or_else(|| "unnamed".into());
+        ShareItem::Known(KnownShareItem::File { name: nm, size: size as u64, sha256: sha_hex })
+    } else {
+        ShareItem::Known(KnownShareItem::Text { body: text_body })
+    };
+    let meta_json = serde_json::to_string(&meta_json).expect("ShareItem 恒可序列化");
+    let blob = if is_file {
+        let p = tmp.expect("is_file 路径里 tmp 必已置");
+        let blob = match srv.store.blob_path(&id, name.as_deref().unwrap_or("unnamed")) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = std::fs::remove_file(&p);
+                reject(w, &id).await;
+                return;
+            }
+        };
+        if let Some(par) = blob.parent() {
+            let _ = std::fs::create_dir_all(par);
+        }
+        if std::fs::rename(&p, &blob).is_err() {
+            let _ = std::fs::remove_file(&p);
+            reject(w, &id).await;
+            return;
+        }
+        Some(blob.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let row = InboxRow {
+        id: id.clone(),
+        kind,
+        from_hostname: host,
+        from_display: disp,
+        meta_json,
+        blob_path: blob,
+        size,
+        received_at: now_ms(),
+        read: false,
+        deleted: false,
+    };
+    match srv.store.inbox_insert(&row).await {
+        // Ok(false) = 重复 id（对端重发同一行）：行已在收件箱，算接受，但不推第二条事件
+        Ok(inserted) => {
+            let _ = timeout(FRAME_IO, proto::write_frame(w, &ack(&id, true))).await;
+            if inserted {
+                let _ = srv.tx.send(LanEvent::InboxRow(row));
+            }
+        }
+        Err(e) => {
+            tracing::debug!("局域网直连入库失败: {e:?}");
+            if let Some(b) = &row.blob_path {
+                let _ = std::fs::remove_file(b);
+            }
+            reject(w, &id).await;
+        }
+    }
+}
+
+/// 客户端公共骨架：dial → hello → msg(+裸字节体) → 读 ack。错误只分四类固定文案。
+async fn client_send(
+    ip: &str,
+    tcp: u16,
+    ident: (String, String),
+    msg: LanFrame,
+    body_path: Option<PathBuf>,
+    ack_to: Duration,
+) -> Result<(), String> {
+    let stream = match timeout(DIAL, TcpStream::connect(format!("{ip}:{tcp}"))).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(_)) | Err(_) => return Err(DIRECT_UNREACHABLE.to_string()),
+    };
+    let (mut r, mut w) = stream.into_split();
+    let (host, disp) = ident;
+    let hello = LanFrame::Hello { v: PROTO_V1, host, disp };
+    for f in [hello, msg] {
+        let wr = timeout(FRAME_IO, proto::write_frame(&mut w, &f)).await;
+        if !matches!(wr, Ok(Ok(()))) {
+            return Err(DIRECT_UNREACHABLE.to_string());
+        }
+    }
+    if let Some(p) = body_path {
+        let wr = timeout(
+            FRAME_IO,
+            async {
+                let mut f = tokio::fs::File::open(&p).await.map_err(|_| ())?;
+                let mut buf = vec![0u8; CHUNK];
+                loop {
+                    let n = f.read(&mut buf).await.map_err(|_| ())?;
+                    if n == 0 {
+                        break;
+                    }
+                    w.write_all(&buf[..n]).await.map_err(|_| ())?;
+                }
+                w.flush().await.map_err(|_| ())
+            },
+        )
+        .await;
+        if !matches!(wr, Ok(Ok(()))) {
+            return Err(DIRECT_UNREACHABLE.to_string());
+        }
+    }
+    match timeout(ack_to, proto::read_frame(&mut r)).await {
+        // ack 窗（默认 75s）到顶还没终结回答 = 对端确认流失效/连接已死——与拒绝同面文案
+        Err(_) => Err(DIRECT_DECLINED.to_string()),
+        Ok(Err(_)) => Err(DIRECT_PROTO.to_string()),
+        Ok(Ok(None)) => Err(DIRECT_PROTO.to_string()),
+        Ok(Ok(Some(LanFrame::Ack { ok: true, .. }))) => Ok(()),
+        Ok(Ok(Some(LanFrame::Ack { ok: false, .. }))) => Err(DIRECT_DECLINED.to_string()),
+        Ok(Ok(Some(_))) => Err(DIRECT_PROTO.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DirectServer;
+    use crate::lan::{LanEvent, PendingMeta};
+    use osshare::store::{InboxRow, Opened, Store};
+    use osshare_proto::{KnownShareItem, ShareItem};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::sync::broadcast;
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("os-lan-direct-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&p).ok();
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn ident(host: &str, disp: &str) -> Arc<Mutex<(String, String)>> {
+        Arc::new(Mutex::new((host.into(), disp.into())))
+    }
+
+    async fn recv_pending(rx: &mut broadcast::Receiver<LanEvent>) -> PendingMeta {
+        loop {
+            match rx.recv().await.expect("事件流不该断") {
+                LanEvent::Pending(p) => return p,
+                other => {
+                    // Device/Invite 可能交错（同一条通道），只挑 Pending
+                    let _ = other;
+                }
+            }
+        }
+    }
+
+    async fn recv_inbox(rx: &mut broadcast::Receiver<LanEvent>) -> InboxRow {
+        loop {
+            if let LanEvent::InboxRow(row) = rx.recv().await.expect("事件流不该断") {
+                return row;
+            }
+        }
+    }
+
+    fn sha_hex(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        h.update(bytes);
+        h.finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn direct_text_accept_lands_inbox_and_reject_cleans() {
+        let d = tmp_dir("text");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, mut rx) = broadcast::channel(16);
+        let (srv, port) = DirectServer::start(
+            store.clone(),
+            tx.clone(),
+            ident("srv", "S"),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        // —— 接受路径：pending 弹出 → decide(true) → 发送侧 Ok → InboxRow 落事件 + 落库
+        let send = tokio::spawn({
+            let id = ("cli".into(), "C".into());
+            async move {
+                DirectServer::send_text(
+                    "127.0.0.1",
+                    port,
+                    id,
+                    "t1".into(),
+                    "hello lan".into(),
+                    Duration::from_secs(10),
+                )
+                .await
+            }
+        });
+        let pend = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        assert_eq!(pend.id, "t1");
+        assert_eq!(pend.host, "cli", "弹窗要认识发件人");
+        assert_eq!(pend.kind, "text");
+        assert!(srv.decide("t1", true), "在场的 pending 必须决策成功");
+        send.await.unwrap().unwrap();
+        let row = tokio::time::timeout(Duration::from_secs(2), recv_inbox(&mut rx))
+            .await
+            .unwrap();
+        assert_eq!(row.from_hostname, "cli");
+        let meta: ShareItem = serde_json::from_str(&row.meta_json).unwrap();
+        assert!(matches!(&meta, ShareItem::Known(KnownShareItem::Text { body }) if body == "hello lan"));
+        assert!(store.inbox_get("t1").await.unwrap().is_some());
+
+        // —— 拒绝路径：decide(false) → 发送侧 Err(拒绝文案)，行不落库
+        let send2 = tokio::spawn({
+            let id = ("cli2".into(), "C2".into());
+            async move {
+                DirectServer::send_text(
+                    "127.0.0.1",
+                    port,
+                    id,
+                    "t2".into(),
+                    "nope".into(),
+                    Duration::from_secs(10),
+                )
+                .await
+            }
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        assert!(srv.decide("t2", false));
+        assert_eq!(send2.await.unwrap().unwrap_err(), super::DIRECT_DECLINED);
+        assert!(store.inbox_get("t2").await.unwrap().is_none());
+
+        // —— 非法 id（含 '/'）：不出门就 Err，固定人话
+        let e = DirectServer::send_text(
+            "127.0.0.1",
+            port,
+            ("x".into(), "X".into()),
+            "a/b".into(),
+            "z".into(),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e, super::DIRECT_BAD_ID);
+
+        // —— 无主 decide：超时窗内没这条 pending → false（命令侧映射「已经不在了」文案）
+        assert!(!srv.decide("ghost-id", true));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn direct_file_roundtrip_bytes_and_sha() {
+        let d = tmp_dir("file");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, mut rx) = broadcast::channel(16);
+        let (srv, port) = DirectServer::start(
+            store.clone(),
+            tx.clone(),
+            ident("srv", "S"),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        // 300KiB 伪随机源（确定性字节，断言可复算）
+        let bytes: Vec<u8> = (0..300 * 1024)
+            .map(|i| ((i as u64 * 37 + 11) % 251) as u8)
+            .collect();
+        let src = d.join("src.bin");
+        std::fs::write(&src, &bytes).unwrap();
+        let want = sha_hex(&bytes);
+
+        let send = tokio::spawn(async move {
+            DirectServer::send_file(
+                "127.0.0.1",
+                port,
+                ("cli".into(), "C".into()),
+                "f1".into(),
+                src,
+                "src.bin".into(),
+                Duration::from_secs(20),
+            )
+            .await
+        });
+        let pend = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        assert_eq!(pend.kind, "file");
+        assert_eq!(pend.name.as_deref(), Some("src.bin"));
+        assert_eq!(pend.size, 300 * 1024);
+        assert!(srv.decide("f1", true));
+        send.await.unwrap().unwrap();
+
+        let row = tokio::time::timeout(Duration::from_secs(2), recv_inbox(&mut rx))
+            .await
+            .unwrap();
+        let blob = std::path::PathBuf::from(row.blob_path.clone().unwrap());
+        assert_eq!(blob, store.blob_path("f1", "src.bin").unwrap());
+        assert_eq!(std::fs::read(&blob).unwrap(), bytes, "落盘字节必须逐字节等于源");
+        let meta: ShareItem = serde_json::from_str(&row.meta_json).unwrap();
+        match meta {
+            ShareItem::Known(KnownShareItem::File { size, sha256, .. }) => {
+                assert_eq!(size, 300 * 1024);
+                assert_eq!(sha256, want, "增量哈希要等于源哈希");
+            }
+            _ => panic!("file 行落成了别的 meta: {row:?}"),
+        }
+        // tmp 槽被 rename 消费，不留残留
+        assert!(store.take_tmp("f1").is_none());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn confirm_window_expires_as_reject() {
+        let d = tmp_dir("expire");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, mut rx) = broadcast::channel(16);
+        let (srv, port) = DirectServer::start(
+            store.clone(),
+            tx.clone(),
+            ident("srv", "S"),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+
+        let bytes: Vec<u8> = (0..1024).map(|i| i as u8).collect();
+        let src = d.join("small.bin");
+        std::fs::write(&src, &bytes).unwrap();
+
+        let send = tokio::spawn(async move {
+            DirectServer::send_file(
+                "127.0.0.1",
+                port,
+                ("cli".into(), "C".into()),
+                "t3".into(),
+                src,
+                "small.bin".into(),
+                Duration::from_secs(5),
+            )
+            .await
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        // 不发 decide：50ms 确认窗过 → 服务端即拒 → 发送侧同一条拒绝文案
+        assert_eq!(send.await.unwrap().unwrap_err(), super::DIRECT_DECLINED);
+        assert!(store.inbox_get("t3").await.unwrap().is_none());
+        assert!(store.take_tmp("t3").is_none(), "超时即清 tmp，不留幽灵槽");
+        let tmp_dir = d.join(osshare::store::TMP_DIR);
+        assert_eq!(std::fs::read_dir(&tmp_dir).unwrap().count(), 0, "tmp 目录整体归零");
+        // 过期后无主 decide 必须 false（壳也被清了）
+        assert!(!srv.decide("t3", true));
+        std::fs::remove_dir_all(&d).ok();
+    }
+}
