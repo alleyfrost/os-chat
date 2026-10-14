@@ -378,6 +378,9 @@ button.primary {
   pointer-events: none;
 }
 
+/* 光圈跟着节点形状走：局域网设备是 14px 方棱球，套圆环就「光不配形」（用户实拍《客厅的电脑》）。 */
+.dev-node.lan .fx { border-radius: 14px; }
+
 .fx.flash { animation: flash 1.1s ease-out; }
 
 @keyframes flash {
