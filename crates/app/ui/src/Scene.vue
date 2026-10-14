@@ -97,6 +97,16 @@ const unreadTotal = computed(() => state.peers.reduce((n, p) => n + (p.unread ||
 // 波纹只在「扫描中」或「刚按了直发」时存在；scanning 的 infinite 动画永远不会发 animationend，
 // 所以扫描位一清、动画自然收——不需要任何定时器来补刀。
 const rippleOn = computed(() => state.lan.scanning || state.fx.__self?.kind === 'ripple')
+// F-5：自我波纹必须「每按一次响一次」——两层按 fx.__self 的 seq 重挂，与节点 fx 同一纪律
+// （不 keyed 时第二次 setFx 只自增数字、DOM 纹丝不动：第一段一次性动画早已结束，
+// 之后的每次直发都静悄悄——U37 的「发出去了，看得见」就断了）。
+// 收口挂在 delay 层（两片里后结束的那片）的 animationend 上：fx 位清掉，v-if 才撤得动层。
+// scanning 占场时不收：infinite 态根本到不了 animationend，这一层是防御，不是第二套时钟。
+const selfSeq = computed(() => state.fx.__self?.seq ?? 0)
+function selfRippleEnd() {
+  if (state.lan.scanning) return
+  if (state.fx.__self?.kind === 'ripple') store.clearFx('__self')
+}
 
 function startRename() {
   nameDraft.value = state.circle.displayName
@@ -173,8 +183,8 @@ async function leave() {
       <div class="core-wrap">
         <div class="ripple" :class="{ scanning: state.lan.scanning }">
           <template v-if="rippleOn">
-            <i class="ripple-layer"></i>
-            <i class="ripple-layer delay"></i>
+            <i class="ripple-layer" :key="selfSeq"></i>
+            <i class="ripple-layer delay" :key="selfSeq" @animationend="selfRippleEnd"></i>
           </template>
         </div>
         <button class="core" :class="{ on: state.circle.ready }" @click="settings = !settings">
@@ -234,6 +244,8 @@ async function leave() {
       </template>
 
       <p v-if="state.circle.errorCopy" class="status">{{ state.circle.errorCopy }}</p>
+      <!-- F-4（spec §9）：局域网降级人话在圈状态卡片的常驻一行——circle_status.lanError 单源。 -->
+      <p v-if="state.circle.lanError" class="status">{{ state.circle.lanError }}</p>
     </div>
   </section>
 </template>

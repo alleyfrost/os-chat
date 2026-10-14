@@ -71,22 +71,45 @@ export function createStore(ipc) {
     }
   }
 
-  // 后台拉取：三条列表一起读，未入网时的 NET_NOT_READY 静默吞掉（裁决 K）。
+  // 后台拉取：圈子三面 + LAN 快照一起读，未入网时的 NET_NOT_READY 静默吞掉（裁决 K）。
+  // F-3：第四条腿是 lan_peers 的真相快照——EV_LAN 泵丢帧（Lagged）后，设备表唯一的
+  // 纠正出口就是整表替换；失败与另三条同口径静默，不回包（null）不动表。
   async function pull() {
-    const [peers, inbox, outbox] = await Promise.all([
+    const [peers, inbox, outbox, lanSnap] = await Promise.all([
       ipc.peers().catch(() => null),
       ipc.inboxList().catch(() => null),
       ipc.outboxList().catch(() => null),
+      ipc.lanPeers().catch(() => null),
     ])
     if (peers) S.applyPeers(state, peers)
     if (inbox) S.setInbox(state, inbox)
     if (outbox) S.setOutbox(state, outbox)
+    if (lanSnap) S.setLanSnapshot(state, lanSnap)
+  }
+
+  // F-1（spec §4.1 规则 1 + §8.2「点扫描/启动」同一格）：启动扫描由前端发起。
+  // lan_scan 的 promise 落地是 scanning 位的唯一生命周期（§7 明写「不设独立扫描事件」），
+  // 后端 launch 里的首扫对界面不可见——所以首扫由这里发，后端那条已删（supervisor.rs launch）。
+  // 发起即 true、落地即清，与点扫描同一条命；后台路径静默（裁决 K）：失败不写 notice，
+  // LAN 降级的整面人话归 circle.lanError（F-4/spec §9）。不 await：启动扫描永不拦 boot 门。
+  async function bootLanScan() {
+    S.setLanScanning(state, true)
+    try {
+      const snap = await ipc.lanScan()
+      if (snap) S.setLanSnapshot(state, snap)
+    } catch {
+      // 静默：这一条是后台路径，用户没按任何东西（裁决 K）
+    }
+    S.setLanScanning(state, false)
   }
 
   // start() 因此不会 reject：监听绑定自己吞失败，circle_status 走 attempt（它也不抛）。
   // 这就是 main.js 那句 store.start() 不挂 .catch 的理由——不是漏了，是不可能走到。
   async function start() {
     await bindListeners()
+    // 监听先绑（扫描结果的 Device 事件要有家），扫描随后立即发（不等 circleStatus：
+    // 波纹要在首帧就起，而 booted 不能被 3s 扫描窗拖住）。
+    void bootLanScan()
     const r = await attempt(() => ipc.circleStatus())
     if (r.ok && r.value) {
       // booted 只取决于 circle_status 成功，与监听绑定成不成功无关：

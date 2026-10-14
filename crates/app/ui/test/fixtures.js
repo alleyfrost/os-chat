@@ -10,6 +10,8 @@ export const CIRCLE = (extra = {}) => ({
   currentCode: 'ABCDEF',
   recovered: false,
   errorCopy: null,
+  // F-4：CircleDto.lan_error 的 camelCase 出界形态（Rust 侧 lanError 字段逐字对齐）。
+  lanError: null,
   ...extra,
 })
 

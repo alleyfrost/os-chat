@@ -385,6 +385,80 @@ test('lanScan 失败：扫描位照样清（失败也要停波纹），人话进
   assert.deepEqual(s.state.lan.devices, [], '失败不写快照')
 })
 
+// —— F-1（终审修复轮）：启动扫描由前端发起——spec §4.1 规则 1 + §8.2「点扫描/启动」同一格 fx。
+// 后端事实：lan_scan 的 promise 落地是 scanning 位的唯一生命周期（§7 明写「不设独立扫描事件」），
+// 后端 launch 里那次首扫对界面完全不可见。所以启动扫描必须由 start() 自己发。
+
+test('F-1 启动扫描：start() 发且只发一次扫描，发出时 scanning 已为 true、命令在途不清', async () => {
+  let s
+  const seen = []
+  let releaseScan
+  const { ipc } = fakeIpc({
+    lanScan: () => {
+      seen.push(s.state.lan.scanning)
+      return new Promise((r) => { releaseScan = () => r([LANPEER('lan-boot')]) })
+    },
+  })
+  s = createStore(ipc)
+  await s.start() // 命令还悬着 start() 就回来了：启动扫描不许挡 boot 门
+  assert.equal(seen.length, 1, 'start 触发恰好一次启动扫描')
+  assert.equal(seen[0], true, '命令出门那一刻 scanning 必须已 true——波纹靠它起')
+  assert.equal(s.state.booted, true, '扫描在途不拦 booted')
+  assert.equal(s.state.lan.scanning, true, '命令未落地：波纹不收')
+  releaseScan()
+  await tick()
+  assert.equal(s.state.lan.scanning, false, 'promise 落地即清位（§7）')
+  assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-boot'], '启动扫描的快照进了设备表')
+  assert.equal(s.state.notice, null, '成功路径不出红字')
+})
+
+test('F-1 启动扫描失败：静默——只清位，不写 notice（裁决 K；降级人话归 circle.lanError）', async () => {
+  const { ipc } = fakeIpc({ lanScan: () => Promise.reject('局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试') })
+  const s = createStore(ipc)
+  await s.start()
+  await tick()
+  assert.equal(s.state.lan.scanning, false, '失败照样收波纹')
+  assert.equal(s.state.notice, null, '后台启动路径不许糊错误框——与用户点扫描（上一条测试）分面')
+  assert.deepEqual(s.state.lan.devices, [], '失败不写快照')
+})
+
+// —— F-3（终审修复轮）：lan_peers 从孤儿命令变成自愈出口——事件泵丢帧（Lagged）后，
+// 设备表唯一的纠正出口就是把「真相快照」整表换上（§7 快照读口径；与点扫描的终态同一条读法）。
+
+test('F-3 pull 的第四腿：lan_peers 快照整表替换设备表——boot 与重取都走它，幽灵行被扫掉', async () => {
+  let lanCalls = 0
+  const truth = [LANPEER('lan-real', { unread: 2 }), LANPEER('lan-off', { online: false })]
+  const { ipc, handlers } = fakeIpc({
+    lanScan: () => new Promise(() => {}), // 悬起启动扫描：这一条只钉 lan_peers 这条腿
+    lanPeers: () => { lanCalls++; return Promise.resolve(truth.map((d) => ({ ...d }))) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(lanCalls, 1, 'boot（joined）的 pull 顺带把第四腿拉了')
+  assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-real', 'lan-off'])
+  assert.equal(s.state.lan.devices[0].unread, 2, '快照里的角标逐字进表')
+  handlers[EV_LAN](LANPEER('lan-ghost'))
+  assert.equal(s.state.lan.devices.length, 3, '先让事件流的幽灵帧进表（丢帧的对称面：多帧）')
+  await s.pull()
+  assert.equal(lanCalls, 2, 'pull 重取再拉一次——selectPeer 走的正是这条腿')
+  assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-real', 'lan-off'], '真相整表替换：幽灵被扫掉')
+})
+
+test('F-3 lan_peers 失败：pull 静默，设备表与前三腿都不动', async () => {
+  const { ipc } = fakeIpc({
+    lanScan: () => Promise.resolve([LANPEER('lan-a')]),
+    lanPeers: () => Promise.reject('局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试'),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  await tick()
+  assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-a'], '启动扫描那条腿照常写快照')
+  await s.pull()
+  assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-a'], '第四腿失败不动设备表')
+  assert.equal(s.state.inbox.length, 1, '前三腿照常')
+  assert.equal(s.state.notice, null, '裁决 K：pull 的静默覆盖这条新腿')
+})
+
 test('局域网直发文本失败：directs 卡片转 failed 带 errorCopy，notice 只由 attempt 写一次，目标节点红脉冲', async () => {
   const { ipc } = fakeIpc({ lanSendText: () => Promise.reject('对方未在时限内确认接收') })
   const s = createStore(ipc)

@@ -18,6 +18,20 @@ test('initialState：未入网设备的第一帧不欠任何字段', () => {
   assert.deepEqual([s.peers, s.inbox, s.outbox], [[], [], []])
 })
 
+test('initialState.circle 带 lanError 位（F-4：局域网降级人话的落点，起态 null）', () => {
+  const s = initialState()
+  assert.ok('lanError' in s.circle, 'circle 切片必须有 lanError 键——CircleDto 出界字段的前端对手')
+  assert.equal(s.circle.lanError, null)
+})
+
+test('applyCircle 合并 lanError：有则显人话，缺省 null 覆盖回正常（F-4）', () => {
+  const s = initialState()
+  applyCircle(s, CIRCLE({ lanError: '局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试' }))
+  assert.equal(s.circle.lanError, '局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试')
+  applyCircle(s, CIRCLE({ lanError: null }))
+  assert.equal(s.circle.lanError, null, '降级恢复后事件覆盖回 null——一处口径随 circle_status 走')
+})
+
 test('applyPeers 全量替换且不重排（排序是 Rust 侧唯一职责）', () => {
   const s = initialState()
   const page = [PEER('dev-9', { online: true }), PEER('dev-2', { online: false })]

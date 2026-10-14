@@ -25,6 +25,8 @@ export function initialState() {
       currentCode: null,
       recovered: false,
       errorCopy: null,
+      // F-4（spec §9）：局域网面降级人话（表驱动一句，非上游原文）。null = 局域网可用。
+      lanError: null,
     },
     peers: [],
     inbox: [],
