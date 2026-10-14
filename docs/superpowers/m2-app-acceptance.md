@@ -137,3 +137,23 @@ spec 的阈值与 M2/M4 范围划分未动（第四处只扩 events 清单，属
       按**裸词**扫 `secret` 会有两条命中，那是 `app-cargo-workspace.txt:174/:219` 的 Rust **测试函数名**
       （`toml_escapes_quotes_in_secret`、`network_name_and_secret_shapes`），是标识符不是配置内容。
       裸词扫法会随测试命名而变化，本条以取值形态为准）
+
+## 8. M5 追加读数（局域网发现 + 径向场景，2026-10-14）
+
+M5 的自动门与归档不另立文档，登记在这里（本文档是各里程碑门读数的连续台账）：
+
+- **五步集成门 `scripts/m5/lan_e2e.sh`：`M5 LAN_E2E PASS`（fx 光圈形状修复后复跑）**——
+  ① `cargo test --workspace` 32 个 suite 全 ok；② node --test 71 条 fail 0；③ vite build；
+  ④ G-UI 复量 `GZIP_TOTAL=41146 < 204800`（fx 修复前首跑为 41140，+6B 是 `.dev-node.lan .fx` 一条规则）；
+  ⑤ release（custom-protocol）编译 18.76s（增量；首跑 38.07s）。
+- **M2 G1–G7 回归复跑：`EXIT=0`、`INTEGRATION PASS`、`GATES: G1 G2 G7 G3 G4 G6 G5`**（口径同 §2）。
+- **G8 交叉编译门：`DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0`**（rustc 1.96.1；OrbStack 起 docker 后跑）。
+- **G9** = workspace 测试，与 lan_e2e 步骤①同源，不重复跑。
+- 归档：`docs/superpowers/capture/m5-2026-10-14/`（`lan-e2e.txt`、`m2-gates-regress.txt`；
+  按取值形态扫 `secret =` / `device_token =` 零命中，口径同 §7 末条）。
+- **U37–U47 真机清单未跑**（要两台同 Wi-Fi 真实设备）：清单在 `docs/superpowers/m5-acceptance.md`，
+  判定栏留空等用户真机 run；界面半区的替身证据图在 `docs/superpowers/m5-screens/01–07`。
+- **fx 光圈形状修复**（用户实拍反馈「光圈和自己的形状不相符，比如《客厅的电脑》」）：
+  `.fx` 基规则硬编码 `border-radius:50%`，局域网节点是 14px 方棱球——圆环套方球即「光不配形」。
+  修复加一条 `.dev-node.lan .fx { border-radius: 14px; }`（光圈跟节点形状走；圈子圆球仍 50%）。
+  替身实测：LAN 节点 flash 的 `.fx` computed `borderRadius: 14px`，亮帧截图光晕与方棱球同形。纯 CSS，不设代码门。

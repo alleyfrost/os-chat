@@ -1,0 +1,24 @@
+前置 OK: 双向在线 0s + 双侧 SHARE ready
+GATE G1 PASS: 双向文本互发：RESULT+RECV+inbox 同一 id，size 15B/15B；文本 --path 非零退出且有人话文案
+G2 INFO: 256MB 送达耗时 2s（窗 600s）——与 G3/G4 的 INFO 同批给 Task 14 做速率对照
+GATE G2 PASS: 双向文件互发 256MB/64MB，两侧 sha256 一致，blob 落 blobs/<id>/<name>
+G7 INFO: pid=44692 rss=31104KB（门槛 ≤46080KB）
+G7 INFO: pid=44693 rss=31360KB（门槛 ≤46080KB）
+GATE G7 PASS: 双 serve（含分享面）RSS 均 ≤45MB/实例
+OUT INFO: 01a1385a-7c49-75bb-9dac-ea84fb5c2d2a dev-2 在等退避 ⇒ 沉默预算 120s（送达窗 2048s 不变）
+G3 INFO: 送达耗时 5s（窗 2048s；前缀 8192KB 后续传 ≈504MB）
+GATE G3 PASS: kill 后未从 0 重传：界后首个 sending sent=8388608B ≥ 6291456B（tmp 前缀 8192KB），全量校验一致，收件箱单行；续传送达 5s
+OUT INFO: 01a1385a-d271-7209-9dd9-d65b748b4f29 dev-2 在等退避 ⇒ 沉默预算 120s（送达窗 256s 不变）
+OUT INFO: 01a1385a-d271-7209-9dd9-d65b748b4f29 dev-2 在等退避 ⇒ 沉默预算 150s（送达窗 256s 不变）
+OUT INFO: 01a1385a-d271-7209-9dd9-d65b748b4f29 dev-2 在等退避 ⇒ 沉默预算 210s（送达窗 256s 不变）
+G4 INFO: 失配整传送达耗时 210s（窗 256s；64MB 整传）
+GATE G4 PASS: 篡改 tmp 并补齐到 total → 界后首个 sending sent=262144B < 1048576B（确证从 0 整传）→ sha256 一致、收件箱单行、tmp 已删；整传送达 210s
+G6 INFO: OUT 01a1385e-4914-76eb-97e5-b3166c58fc0b dev-3 queued 1 no-overlay-route -
+OUT 01a1385e-4914-76eb-97e5-b3166c58fc0b dev-2 sending 0 - 14
+OUT 01a1385e-4914-76eb-97e5-b3166c58fc0b dev-2 delivered 0 - 14
+GATE G6 PASS: all 展开为 dev-2/dev-3（排除自己）：dev-2 delivered、dev-3 queued —— 部分送达是逐设备真相，不是聚合结论
+GATE G5 PASS: dev-3 上线 → 补达实测 1s（门槛 ≤5s；判别窗 2s<25s（退避 30s）；上线冲刷见 crates/osctl/src/run.rs 的 PeerEvent::Online 分支：首冲 + 2s 二次冲刷）
+GATES: G1 G2 G7 G3 G4 G6 G5
+CLEANUP OK: 无残留进程
+INTEGRATION PASS
+EXIT=0
