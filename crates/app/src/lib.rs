@@ -57,8 +57,10 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
 
+    // —— 数据目录与 AppState（M3a spec §3.1）。桌面分支一字未动 ——
     // 数据目录拿不到就直接退出：回落 cwd 会把 oschat.toml 写进「碰巧的当前目录」，
     // 用户下次换目录启动就变成「我明明建过圈子怎么没了」。这属于不可恢复的启动前提。
+    #[cfg(not(target_os = "android"))]
     let dir = match osshare::config::data_dir() {
         Ok(d) => d,
         Err(e) => {
@@ -66,16 +68,57 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    #[cfg(not(target_os = "android"))]
     let state = app::state::AppState::new(dir);
     // setup 闭包是 `move`：先克隆一份给它，外层 `state` 留给 RunEvent::Exit（不这么做就是 E0382）。
     // 不许改成「闭包里 app.state::<AppState>()」——收尾句柄=同一个 Arc 内体这件事必须在代码里可见，
     // 否则退出路径静默降级成「只关窗口不收数据面」，单测与 cross_check 都照不出来。
+    #[cfg(not(target_os = "android"))]
     let setup_state = state.clone();
 
-    let app = tauri::Builder::default()
+    // Android：AppHandle 之前没有数据目录可用（dirs::config_dir()==None，path resolver 又要
+    // Activity 上下文），AppState 的创建因此入 setup。可见性纪律**换形态不换内容**：
+    // setup 把句柄显式克隆进 exit_slot，run 闭包从槽里取出它做收尾句柄——不是 app.state::<AppState>() 二次查表。
+    #[cfg(target_os = "android")]
+    let exit_slot: std::sync::Arc<std::sync::Mutex<Option<app::state::AppState>>> =
+        Default::default();
+    #[cfg(target_os = "android")]
+    let slot_for_run = exit_slot.clone();
+
+    // Android 在 builder 之前没有 state 可 manage（句柄在 setup 里才出生）；桌面照旧。
+    // 桌面链逐字不动；`#[cfg]` 只能这样贴在 let 语句上——方法链的一段不接受属性（rustc 实测）。
+    #[cfg(not(target_os = "android"))]
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(state.clone())
+        .manage(state.clone());
+    #[cfg(target_os = "android")]
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+
+    let app = builder
         .setup(move |app| {
+            #[cfg(target_os = "android")]
+            let state = {
+                let dir = match app.path().app_data_dir() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        tracing::error!("无法确定数据目录，app 无法启动：{e}");
+                        std::process::exit(1);
+                    }
+                };
+                // app_data_dir() 不建目录；桌面 data_dir() 也只拼路径（Store::open 按需建）。
+                // Android 目录在 /data/data 下，预建零成本；建不出来同样按启动前提炸处理。
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    tracing::error!("数据目录建不出来，app 无法启动：{e}");
+                    std::process::exit(1);
+                }
+                let s = app::state::AppState::new(dir);
+                app.manage(s.clone());
+                *exit_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
+                s
+            };
+            #[cfg(not(target_os = "android"))]
+            let state = setup_state.clone();
+
             let window = app.get_webview_window("main").expect("tauri.conf 里没有 main 窗");
             // Linux 两个 cfg 分支都不编译 → window 未使用。这一行比 #[allow(unused)] 诚实。
             let _ = &window;
@@ -97,8 +140,8 @@ pub fn run() {
             // 装配在 async_runtime 上跑，setup 本身绝不阻塞（窗口必须先出来）——
             // setup 自己就跑在 tauri 的 async_runtime（多线程 Tokio）上，这里 block_on 会 panic，只许 spawn。
             let h = app.handle().clone();
-            let s = setup_state.clone();
-            let s2 = setup_state.clone();
+            let s = state.clone();
+            let s2 = state.clone();
             let h2 = h.clone();
             tauri::async_runtime::spawn(async move {
                 // M5 Task 6：启动序收敛进 launch（开库→LAN 面→bootstrap→首扫），
@@ -139,13 +182,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("oschat 构建失败");
 
+    #[cfg(not(target_os = "android"))]
     let exit_state = state.clone();
     app.run(move |_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            #[cfg(not(target_os = "android"))]
+            let s = exit_state.clone();
+            // Android：setup 没走完（槽空）就没有装配可收尾——直接 return，不许拿空句柄跑 shutdown。
+            #[cfg(target_os = "android")]
+            let s = {
+                let slot = slot_for_run.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(s) = (*slot).clone() else { return };
+                s
+            };
             // 裁决 B：独立线程执行 block_on，主线程只等 3s。
             // App::run 把调用线程记为 main_thread_id——绝不能在退出回调里阻塞主线程。
             let (tx, rx) = std::sync::mpsc::channel::<()>();
-            let s = exit_state.clone();
             std::thread::spawn(move || {
                 tauri::async_runtime::block_on(app::supervisor::shutdown(s));
                 let _ = tx.send(());
