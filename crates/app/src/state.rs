@@ -30,6 +30,8 @@ pub struct Inner {
     /// Task 1（M5）：App 启动即开的单例库（LAN pending 落收件箱不依赖已入圈）。
     /// 与 `Hub.store` 是同一 Arc——plane 通过 `attach_with_store` 收的就是这一份（不变式 1 的宿主面）。
     pub store: Mutex<Option<Arc<osshare::store::Store>>>,
+    /// M5 Task 6：局域网面活体。起不来=降级（槽留 None，命令侧回 LAN_NOT_READY），圈子不受牵连。
+    pub lan: Mutex<Option<Arc<crate::lan::LanService>>>,
     /// bootstrap 进行中：连点「加入圈子」不得起重复的 Osnet::start。
     pub booting: AtomicBool,
     /// 收尾已开跑：置真后 `bootstrap` 永久拒入（收尾与装配互斥）。
@@ -53,6 +55,7 @@ impl AppState {
                 hub: Mutex::new(None),
                 plane: Mutex::new(None),
                 store: Mutex::new(None),
+                lan: Mutex::new(None),
                 booting: AtomicBool::new(false),
                 shutting_down: AtomicBool::new(false),
                 recovered: AtomicBool::new(false),
@@ -122,6 +125,15 @@ impl AppState {
 
     pub fn has_store(&self) -> bool {
         lock(&self.inner.store).is_some()
+    }
+
+    /// M5 Task 6：LAN 面装槽（起不来就根本不调——None 即降级态）。
+    pub fn install_lan(&self, lan: Arc<crate::lan::LanService>) {
+        *lock(&self.inner.lan) = Some(lan);
+    }
+
+    pub fn lan(&self) -> Option<Arc<crate::lan::LanService>> {
+        lock(&self.inner.lan).clone()
     }
 
     /// 装配成功：Hub 进状态，plane 的拥有权进 plane 槽（它按值被 `stop`，不能被克隆）。

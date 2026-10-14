@@ -17,11 +17,14 @@ use osnet::{HeartbeatConfig, PeerEvent};
 use osshare::config::SavedConfig;
 use osshare::outbox::Outbox;
 use osshare::plane::{friendly_osnet, start_osnet, stop_osnet, SharePlane};
-use osshare::store::Store;
+use osshare::error::user_copy;
+use osshare::store::{Opened, Store};
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tauri::{AppHandle, Emitter};
 
-use crate::dto::{entry, out_event, peers_dto};
+use crate::dto::{entry, invite_dto, lan_peer_dto, out_event, peers_dto, pending_dto};
+use crate::lan::{LanEvent, LanService};
 use crate::state::{AppState, Hub};
 
 /// 装配失败后的重试周期。15s 的来源：比 easytier 的重连退避（1→30s）短，
@@ -37,6 +40,10 @@ pub const EV_RECOVERED: &str = "store:recovered";
 /// F-7：`circle_status` 的一次性拉取赢不过异步装配，boot 缓存下 `ready:false` 后没有第二次——
 /// 装配每次收口（成功或失败）都发这一条，payload 与 `circle_status` 返回体同形（CircleDto）。
 pub const EV_CIRCLE: &str = "circle:changed";
+/// M5：局域网面三条事件名（泵从单条 LanEvent 流映射，前端 Task 8 逐字对齐）。
+pub const EV_LAN: &str = "lan:device";
+pub const EV_LAN_PENDING: &str = "lan:pending";
+pub const EV_LAN_INVITE: &str = "lan:invite";
 
 /// `SavedConfig::load` 的三态。缺文件与坏文件的用户语义完全不同（前者是「还没入网」，
 /// 后者是「本机配置坏了」），合并成一态就会让顶栏在两种情况下长一样。
@@ -65,6 +72,46 @@ pub async fn load_config(dir: &std::path::Path) -> LoadOutcome {
 /// 重试判据（纯函数，Step 1 有表）。`error` 是「上次装配失败的人话」，不是「未入网」。
 pub fn retry_needed(has_hub: bool, error: &Option<String>) -> bool {
     !has_hub && error.is_some()
+}
+
+/// M5 启动序（main setup 只 spawn 这一条 + 重试环）：
+/// 开库（恢复事实在这里发）→ 起 LanService（失败=降级，不拦圈子装配）→ bootstrap → 首扫。
+/// 次序靠串行 await 保证；launch 整体没有 AppHandle 造不出单测（ledger 裁决），T10 e2e 兜。
+pub async fn launch(state: AppState, handle: AppHandle) {
+    let dir = state.dir();
+    match Store::open(&dir).await {
+        Ok(Opened { store, recovered }) => {
+            let store = Arc::new(store);
+            state.install_store(store.clone(), recovered);
+            if recovered {
+                emit_event(&handle, EV_RECOVERED, ());
+            }
+            match LanService::start(&dir, store).await {
+                Ok(lan) => {
+                    state.install_lan(lan.clone());
+                    spawn_lan_pump(handle.clone(), lan.subscribe());
+                    // 已入圈的设备重启即以自己的身份进局域网面（未入圈时配置缺席，静默跳过）。
+                    if let LoadOutcome::Ok(c) = load_config(&dir).await {
+                        lan.set_identity(&c.hostname, &c.display_name);
+                    }
+                }
+                // LAN 起不来只降级局域网面：圈子照装（spec §9），人话留给命令侧 LAN_NOT_READY。
+                Err(e) => tracing::warn!("局域网发现未就绪: {e}"),
+            }
+        }
+        Err(e) => {
+            // detail 是 osshare 自己的诊断串（不含文件内容），可进日志；出界的只有词表文案。
+            tracing::warn!("本机记录库打开失败: {}", e.detail);
+            state.set_error(Some(user_copy(e.token).to_string()));
+        }
+    }
+    bootstrap(state.clone(), handle.clone()).await;
+    if let Some(lan) = state.lan() {
+        // 首扫（用户要求「打开程序就扫」）：结果随 Device 事件进界面，返回值这里不消费。
+        tokio::spawn(async move {
+            let _ = lan.scan().await;
+        });
+    }
 }
 
 /// 装配三步（严格顺序）：读配置 → start_osnet → SharePlane::attach → 装 Hub + 起三条泵。
@@ -143,6 +190,10 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     let inbox_rx = plane.inbox_rx.resubscribe();
     let out_rx = plane.out_rx.resubscribe();
 
+    // M5：装配成功即把圈子身份同步给局域网面（cfg 下面要 move 进 Hub，先读）。LAN 降级态 no-op。
+    if let Some(lan) = state.lan() {
+        lan.set_identity(&cfg.hostname, &cfg.display_name);
+    }
     let hub = Arc::new(Hub {
         cfg,
         osnet,
@@ -276,6 +327,26 @@ fn spawn_pumps(
     }
 }
 
+/// LAN 单流的四路出口：Device→`lan:device`（unread 合空表——真值只在快照命令里合，
+/// 逐设备合 store 计数太频，见 `lan_peer_dto` 文档）；Pending/Invite→两张弹窗事件；
+/// InboxRow→复用 `inbox:new`（与圈子收件同形，前端把两个面合成一条会话流）。
+fn spawn_lan_pump(handle: AppHandle, mut rx: broadcast::Receiver<LanEvent>) {
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => match ev {
+                    LanEvent::Device(d) => emit_event(&handle, EV_LAN, lan_peer_dto(&d, &[])),
+                    LanEvent::Pending(p) => emit_event(&handle, EV_LAN_PENDING, pending_dto(&p)),
+                    LanEvent::Invite(i) => emit_event(&handle, EV_LAN_INVITE, invite_dto(&i)),
+                    LanEvent::InboxRow(r) => emit_event(&handle, EV_INBOX, entry(&r)),
+                },
+                Err(RecvError::Lagged(_)) => continue, // 快照命令（lan_peers/lan_scan）按需补真相
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 /// 重试环：进程活多久跑多久。`retry_needed` 是它的唯一判据（Step 1 有表）。
 pub fn spawn_retry_loop(state: AppState, handle: AppHandle) {
     tokio::spawn(async move {
@@ -296,6 +367,12 @@ pub async fn shutdown(state: AppState) {
     // 收尾一旦开跑，重试环/命令再进的 bootstrap 必须永久关门，否则会在 3s 窗口里把数据面重新装配起来。
     // 必须是第一条语句：早退（无事可做）同样算收尾开跑。
     state.begin_shutdown();
+    // M5 退出告别：广播 Bye（try_send 同步，不占 3s 兜底的额度）。
+    // 放在 take_for_shutdown 早退**之前**：launch 次序里 LAN 先于圈子装配，
+    // 「LAN 起来了但没入圈」的中间态从没装过 Hub——照样该说再见。
+    if let Some(lan) = state.lan() {
+        lan.bye();
+    }
     let taken = state.take_for_shutdown();
     let Some((plane, hub)) = taken else { return };
     if let Some(p) = plane {
@@ -388,7 +465,16 @@ mod tests {
             name.chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '-' | '/' | ':' | '_'))
         };
-        for name in [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE] {
+        for name in [
+            EV_PEERS,
+            EV_INBOX,
+            EV_OUTBOX,
+            EV_RECOVERED,
+            EV_CIRCLE,
+            EV_LAN,
+            EV_LAN_PENDING,
+            EV_LAN_INVITE,
+        ] {
             assert!(emittable(name), "事件名 {name} 会被 Tauri 拒收（IllegalEventName）");
         }
     }

@@ -259,6 +259,83 @@ pub fn out_row_dto(r: &OutRow) -> OutDto {
     }
 }
 
+// —— M5：局域网面（径向 UI 的外圈设备 + 两张弹窗的载荷）
+
+/// 外圈一台局域网设备。`ip` 出界（前端不显示但要可查——e2e 取证的抓手）；
+/// `tcp`（对端直连口）**不过界**：那是协议实现细节，前端从来不需要自己拨号。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LanPeerDto {
+    pub hostname: String,
+    pub display_name: String,
+    pub ip: String,
+    pub online: bool,
+    pub friend: bool,
+    /// 该来源的未读收件数。快照命令（lan_scan/lan_peers/lan_interconnect）才合真值；
+    /// 泵的 Device 事件合空表（全 0）——逐设备合计数太频，角标随 peers 快照口径走。
+    pub unread: i64,
+}
+
+/// 映射口径与 `peers_dto` 同源：unread 按 hostname 挂、挂不到就是 0。
+pub fn lan_peer_dto(d: &crate::lan::discovery::Device, unread: &[(String, i64)]) -> LanPeerDto {
+    LanPeerDto {
+        hostname: d.hostname.clone(),
+        display_name: d.display_name.clone(),
+        ip: d.ip.clone(),
+        online: d.online,
+        friend: d.friend,
+        unread: unread
+            .iter()
+            .find(|(h, _)| h == &d.hostname)
+            .map(|(_, n)| *n)
+            .unwrap_or(0),
+    }
+}
+
+/// `lan:pending` 弹窗载荷：来源 + 一条消息的元数据（字节体住在服务端 tmp，过了确认门才落收件箱）。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDto {
+    pub id: String,
+    pub host: String,
+    pub disp: String,
+    /// `text` | `file`。
+    pub kind: String,
+    pub name: Option<String>,
+    pub size: i64,
+}
+
+pub fn pending_dto(p: &crate::lan::PendingMeta) -> PendingDto {
+    PendingDto {
+        id: p.id.clone(),
+        host: p.host.clone(),
+        disp: p.disp.clone(),
+        kind: p.kind.clone(),
+        name: p.name.clone(),
+        size: p.size,
+    }
+}
+
+/// `lan:invite` 弹窗载荷。**code（6 位匹配码）唯一一次跨 IPC**：只进这一条弹窗文案，
+/// 不落日志、不进存储、不拼进任何 URL（spec §5.4 / 用户级 standing rule）。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteDto {
+    pub host: String,
+    pub disp: String,
+    pub network_name: String,
+    pub code: String,
+}
+
+pub fn invite_dto(i: &crate::lan::InviteMeta) -> InviteDto {
+    InviteDto {
+        host: i.host.clone(),
+        disp: i.disp.clone(),
+        network_name: i.network_name.clone(),
+        code: i.code.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

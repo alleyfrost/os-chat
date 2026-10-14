@@ -63,7 +63,9 @@ fn main() {
             let s2 = setup_state.clone();
             let h2 = h.clone();
             tauri::async_runtime::spawn(async move {
-                app::supervisor::bootstrap(s, h).await;
+                // M5 Task 6：启动序收敛进 launch（开库→LAN 面→bootstrap→首扫），
+                // 重试环独立保留——它只依赖 state 的门，与 launch 串行段无交叉。
+                app::supervisor::launch(s, h).await;
             });
             tauri::async_runtime::spawn(async move {
                 app::supervisor::spawn_retry_loop(s2, h2);

@@ -295,12 +295,26 @@ impl Discovery {
         self.emit_devices(flipped);
     }
 
-    /// 测试缝：预置一台「曾在线」的设备（不进生产路径，cfg(test) 保证发布产物里没有它）。
+    /// 退出告别：广播一帧 Bye，尽力而为（对端收到即翻离线，不用等它扫描收口）。
+    /// `try_send_to` 同步——`bye` 因此是同步的，shutdown 首段在任何 await 之前调得动。
+    pub fn bye(&self) {
+        let (host, _disp) = lock(&self.identity).clone();
+        if host.is_empty() {
+            return; // 还没有身份，没有可告别的（未入网且未命名的首启窗口）
+        }
+        let frame = proto::udp_encode(&LanFrame::Bye { v: PROTO_V1, host });
+        let bcast = SocketAddr::from((Ipv4Addr::BROADCAST, lan_udp_port()));
+        if let Err(e) = self.udp.try_send_to(&frame, bcast) {
+            tracing::debug!("局域网广播 Bye 未成: {e}");
+        }
+    }
+
+    /// 测试缝：按 pong 视角预置一台设备（disp/ip/tcp 全给定）——聚合层测试借此构造对端。
     #[cfg(test)]
-    pub fn inject_online_for_test(&self, host: String) {
+    pub fn upsert_test(&self, host: &str, disp: &str, ip: &str, tcp: u16) {
         let r = self.round.load(Ordering::Acquire);
-        let friend = self.friends.is_friend(&host);
-        self.registry.upsert(&host, &host, "127.0.0.1", None, r, friend);
+        let friend = self.friends.is_friend(host);
+        self.registry.upsert(host, disp, ip, Some(tcp), r, friend);
     }
 }
 
@@ -458,7 +472,7 @@ mod tests {
         let d = tmp_dir("scan");
         let disc = start_disc(&d, Duration::from_millis(80)).await;
         // 预置一台「曾上线」的设备：它不应答任何 ping（scan_local 不发帧），扫描收口必须把它落线下
-        disc.inject_online_for_test("lan-ghost".into());
+        disc.upsert_test("lan-ghost", "lan-ghost", "127.0.0.1", 7445);
         let after = disc.scan_local().await;
         assert!(after.iter().any(|x| x.hostname == "lan-ghost" && !x.online));
         std::fs::remove_dir_all(&d).ok();

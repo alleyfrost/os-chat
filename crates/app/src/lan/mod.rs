@@ -8,9 +8,19 @@ pub mod friends;
 pub mod proto;
 
 use std::env;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use osshare::store::InboxRow;
+use osshare::store::{InboxRow, Store};
+use tokio::sync::broadcast;
+
+use crate::state::lock;
+use direct::DirectServer;
+use discovery::{Device, Discovery};
+use friends::FriendStore;
 
 /// LAN 面的单一事件流（supervisor 的泵订阅这一条，映射成三条 IPC 事件）。
 /// Declined 不设变体：发送侧失败由命令返回值给（spec §7 只有 device/pending/invite 三条事件，
@@ -83,4 +93,267 @@ pub fn confirm_wait() -> Duration {
 /// 不复用 `Timeouts`：发送方在用户还没点确认前就先超时是协议矛盾（spec §5.1）。
 pub fn ack_wait() -> Duration {
     env_ms("OSCHAT_LAN_ACK_MS", 75_000)
+}
+
+pub const LAN_NOT_READY: &str = "局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试";
+pub const NO_LAN_TARGET: &str = "还不认识这台设备——先点扫描，找到它再操作";
+pub const NOT_OWNER_INVITE: &str = "只有圈主能发入圈邀请；请把匹配码口头告诉对方，让对方加入";
+const PENDING_GONE: &str = "这条待确认消息已经不在了（超时或被清理）";
+
+static LAN_ID: AtomicU64 = AtomicU64::new(0);
+
+/// 直连消息 id：`{prefix}-{pid:x}-{seq:x}-{now_ms}`——无 '/'、无空格，过 `Store::check_id`；
+/// pid 防跨进程撞号（两台测试实例同毫秒），seq 防同进程撞号。
+fn next_id(prefix: &str) -> String {
+    format!(
+        "{prefix}-{:x}-{:x}-{}",
+        std::process::id(),
+        LAN_ID.fetch_add(1, Ordering::Relaxed),
+        osshare::store::now_ms()
+    )
+}
+
+/// LAN 面聚合体：发现（UDP）+ 直连（TCP）+ 好友表，一条事件流对外。
+/// 身份 `(hostname, display_name)` 是**一颗共享 Arc**——Discovery 与 DirectServer 各持克隆，
+/// `set_identity` 写一次两边同时可见（hello/pong/ping 播报的永远是最新身份）。
+pub struct LanService {
+    disc: Arc<Discovery>,
+    direct: Arc<DirectServer>,
+    pub friends: Arc<FriendStore>,
+    tx: broadcast::Sender<LanEvent>,
+    identity: Arc<Mutex<(String, String)>>,
+}
+
+impl LanService {
+    /// 生产入口：UDP/TCP 都绑 0.0.0.0 的约定口。绑定失败原样 String 上抛——
+    /// 调用方（supervisor::launch）把它降级成一条 warn，圈子装配不受牵连（spec §9）。
+    pub async fn start(dir: &Path, store: Arc<Store>) -> Result<Arc<Self>, String> {
+        Self::start_for(
+            dir,
+            store,
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, lan_udp_port())),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, lan_tcp_port())),
+            scan_wait(),
+        )
+        .await
+    }
+
+    /// 测试缝：bind 口与扫描窗由调用方给（`127.0.0.1:0` + 短窗）。
+    /// 次序钉：**DirectServer 先绑**——拿到实际 TCP 口才能塞进 Discovery 的 pong 播报。
+    pub async fn start_for(
+        dir: &Path,
+        store: Arc<Store>,
+        udp_bind: SocketAddr,
+        tcp_bind: SocketAddr,
+        wait: Duration,
+    ) -> Result<Arc<Self>, String> {
+        let friends = FriendStore::open(dir);
+        let identity = Arc::new(Mutex::new(friends.identity()));
+        let (tx, _) = broadcast::channel(64);
+        let (direct, tcp_port) =
+            DirectServer::start(store, tx.clone(), identity.clone(), tcp_bind, confirm_wait()).await?;
+        let disc =
+            Discovery::start_for(friends.clone(), udp_bind, tcp_port, wait, identity.clone(), tx.clone())
+                .await?;
+        Ok(Arc::new(Self { disc, direct, friends, tx, identity }))
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<LanEvent> {
+        self.tx.subscribe()
+    }
+
+    /// 一轮完整扫描（await 到即收口完成）；命令侧的 scanning 标志随返回清除。
+    pub async fn scan(&self) -> Vec<Device> {
+        self.disc.scan().await
+    }
+
+    pub fn snapshot(&self) -> Vec<Device> {
+        self.disc.registry_snapshot()
+    }
+
+    /// 入圈/重命名后同步身份（bootstrap 成功尾 + launch 读配置时）。
+    /// 只写 Discovery 侧——set_identity 内部同时落好友表持久化与共享 Arc。
+    pub fn set_identity(&self, host: &str, disp: &str) {
+        self.disc.set_identity(host, disp);
+    }
+
+    fn ident(&self) -> (String, String) {
+        lock(&self.identity).clone()
+    }
+
+    pub fn ip_of(&self, host: &str) -> Option<(String, u16)> {
+        let d = self.disc.registry_get(host)?;
+        Some((d.ip, d.tcp))
+    }
+
+    /// 互联 = 常驻直连好友：写好友表（add 内部即持久化）→ 登记表刷 friend 旗标 → 发一条 Device 事件。
+    /// 同步（无网络 IO）：两张表都是本地内存/文件操作，没有任何 await 可做的理由。
+    pub fn interconnect(&self, host: &str) -> Result<Device, String> {
+        let d = self.disc.registry_get(host).ok_or(NO_LAN_TARGET.to_string())?;
+        self.friends.add(&d.hostname, &d.display_name, &d.ip);
+        self.disc.registry_sync_friends(&self.friends.list());
+        let out = self.disc.registry_get(host).ok_or(NO_LAN_TARGET.to_string())?;
+        let _ = self.tx.send(LanEvent::Device(out.clone()));
+        Ok(out)
+    }
+
+    pub fn unfriend(&self, host: &str) {
+        self.friends.remove(host);
+        self.disc.registry_sync_friends(&self.friends.list());
+        if let Some(d) = self.disc.registry_get(host) {
+            let _ = self.tx.send(LanEvent::Device(d));
+        }
+    }
+
+    /// 直发文本。注意拨的是 `d.tcp`（对端 pong 播报的实际直连口），**不是**本机的监听口——
+    /// 计划骨架里写的 self.tcp_port 是缺陷：那会拨到自己身上。
+    pub async fn send_text(&self, host: &str, body: String) -> Result<(), String> {
+        let d = self.disc.registry_get(host).ok_or(NO_LAN_TARGET.to_string())?;
+        DirectServer::send_text(&d.ip, d.tcp, self.ident(), next_id("lt"), body, ack_wait()).await
+    }
+
+    pub async fn send_file(&self, host: &str, path: PathBuf) -> Result<(), String> {
+        let d = self.disc.registry_get(host).ok_or(NO_LAN_TARGET.to_string())?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".to_string());
+        DirectServer::send_file(&d.ip, d.tcp, self.ident(), next_id("lf"), path, name, ack_wait()).await
+    }
+
+    pub fn decide_pending(&self, id: &str, accept: bool) -> Result<(), String> {
+        if self.direct.decide(id, accept) {
+            Ok(())
+        } else {
+            Err(PENDING_GONE.to_string())
+        }
+    }
+
+    /// 入圈邀请：走直连通道推 Invite 帧；ack 只代表送达（对方弹窗已弹），决策不回传（spec §5.4）。
+    pub async fn invite(&self, host: &str, network_name: String, code: String) -> Result<(), String> {
+        let d = self.disc.registry_get(host).ok_or(NO_LAN_TARGET.to_string())?;
+        DirectServer::send_invite(&d.ip, d.tcp, self.ident(), network_name, code, ack_wait()).await
+    }
+
+    /// 退出告别（shutdown 首段）：广播 Bye，尽力而为。
+    pub fn bye(&self) {
+        self.disc.bye();
+    }
+
+    /// 测试缝：登记表里挂一台设备（带对端**实际** tcp 口——`:0` 绑定下 7445 的猜值是错的）。
+    #[cfg(test)]
+    pub fn registry_test_inject(&self, host: &str, disp: &str, ip: &str, tcp: u16) {
+        self.disc.upsert_test(host, disp, ip, tcp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osshare::store::{Opened, Store};
+    use std::time::Duration;
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("os-lan-svc-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&p).ok();
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn lan_service_binds_ephemeral_and_snapshot_maps_friend() {
+        let d = tmp_dir("svc");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let svc = LanService::start_for(
+            &d,
+            Arc::new(store),
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        // 互联 = 写好友表 + friend 旗标 + Device 事件（快照计数不重复登记）
+        svc.registry_test_inject("lan-9", "Nine", "127.0.0.1", 7445);
+        let dev = svc.interconnect("lan-9").unwrap();
+        assert!(dev.friend);
+        assert_eq!(svc.snapshot().iter().filter(|x| x.hostname == "lan-9" && x.friend).count(), 1);
+        // 好友重开可见（sync_friends 在建发现面时就补表，不等扫描）
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let svc2 = LanService::start_for(
+            &d,
+            Arc::new(store),
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        assert!(svc2.snapshot().iter().any(|x| x.hostname == "lan-9" && x.friend));
+        // 解除互联：好友表与登记表不许漂移
+        svc2.unfriend("lan-9");
+        assert!(!svc2.friends.is_friend("lan-9"));
+        assert!(svc2
+            .snapshot()
+            .iter()
+            .filter(|x| x.hostname == "lan-9")
+            .all(|x| !x.friend));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn invite_delivers_network_name_and_code_verbatim() {
+        // 接收端：一台裸 DirectServer（ephemeral 口），Invite 事件逐字断言
+        let dr = tmp_dir("inv-r");
+        let Opened { store, .. } = Store::open(&dr).await.unwrap();
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        let (_srv, port) = direct::DirectServer::start(
+            Arc::new(store),
+            tx.clone(),
+            Arc::new(std::sync::Mutex::new(("lan-r".into(), "R".into()))),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        // 邀请端：LanService，登记表里挂上接收端的**实际** ephemeral 口（pong 播报的就是它）
+        let di = tmp_dir("inv-i");
+        let Opened { store, .. } = Store::open(&di).await.unwrap();
+        let svc = LanService::start_for(
+            &di,
+            Arc::new(store),
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        // 邀请端的身份：host 走 Hello 申报（Invite 帧里重复的 host 不是权威源）
+        svc.set_identity("lan-i", "I");
+        // 未认识的设备 → NO_LAN_TARGET（先于任何网络 IO）
+        assert_eq!(
+            svc.invite("ghost", "oschat-aaaa1111".into(), "123456".into()).await.unwrap_err(),
+            NO_LAN_TARGET
+        );
+        svc.registry_test_inject("lan-r", "R", "127.0.0.1", port);
+        svc.invite("lan-r", "oschat-aaaa1111".into(), "123456".into())
+            .await
+            .unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let LanEvent::Invite(i) = rx.recv().await.unwrap() {
+                    return i;
+                }
+            }
+        })
+        .await
+        .expect("Invite 事件必须到达接收端");
+        assert_eq!(got.network_name, "oschat-aaaa1111");
+        assert_eq!(got.code, "123456", "匹配码逐字过线——它只这一次跨 IPC（弹窗文案），不落日志");
+        assert_eq!(got.host, "lan-i", "host 取邀请端 Hello 申报的身份");
+        assert_eq!(got.disp, "I");
+        std::fs::remove_dir_all(&dr).ok();
+        std::fs::remove_dir_all(&di).ok();
+    }
 }
