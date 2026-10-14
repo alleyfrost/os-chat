@@ -1,4 +1,4 @@
-//! 13 条 #[tauri::command]（spec §6）。三条统一纪律：
+//! 24 条 #[tauri::command]（圈子面 15 条 + M5 局域网面 9 条）。三条统一纪律：
 //! 1. **出错只返回固定中文**：`user_copy(token)` / `onboard` 的 `friendly_error` 产物 / 本模块常量。
 //!    `ShareError.detail`、reqwest 错误、文件路径统统只进 tracing（spec §9）。
 //! 2. **未就绪 = `state.hub()?`**，即 `NET_NOT_READY` 一句；不是 panic，也不是空列表。
@@ -15,7 +15,10 @@ use osshare::outbox::Target;
 use osshare::store::InboxRow;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::dto::{circle_dto, entry, out_row_dto, CircleDto, InboxDto, OutDto, PeerDto};
+use crate::dto::{
+    circle_dto, entry, lan_peer_dto, out_row_dto, CircleDto, InboxDto, LanPeerDto, OutDto, PeerDto,
+};
+use crate::lan::{LanService, LAN_NOT_READY, NOT_OWNER_INVITE};
 use crate::state::{AppState, Hub};
 use crate::supervisor::{self, peers_snapshot, LoadOutcome};
 
@@ -32,6 +35,9 @@ const SAVE_INTO_DATA_DIR: &str = "不能保存到 oschat 自己的数据目录�
 // 说「可能已被清理」会把用户支去翻收件箱。Fix round 1（F2）经控制方授权新增第七常量；
 // 同 ALREADY_LIVE 的口径：固定中文、给出出路、无路径无上游原文无内部术语，原始 IO 证据只进 tracing。
 const SAVE_WRITE_FAILED: &str = "没能保存到这个位置，目标位置写不进去——请换一个位置或清理后重试";
+// M5 局域网面两句：邀请门（未入圈 ≠ 无匹配码，出路不同）与直发文件源校验。
+const NEED_CIRCLE_FIRST: &str = "你还没加入圈子——先创建或加入一个圈子，才能邀请别人进来";
+const NO_FILE_TO_SEND: &str = "要发送的文件不存在或已被移动，请重新选择";
 
 /// `ShareError` → 人话：只用 token，`detail`（上游原文）进日志（spec §9）。
 fn share_msg(ctx: &str, e: &ShareError) -> String {
@@ -451,6 +457,116 @@ pub async fn leave_circle(
     Ok(dto)
 }
 
+// —— M5：局域网面 9 条（纪律同上：出错只返回固定中文，载荷只走 dto）
+
+/// LAN 面没起来 = 一句人话（降级态，槽为 None——见 state.rs 的 lan 字段注释）。
+fn lan_of(state: &AppState) -> Result<Arc<LanService>, String> {
+    state.lan().ok_or_else(|| LAN_NOT_READY.to_string())
+}
+
+/// 未读计数：LAN 收件与圈子收件同库同表，`inbox_unread_counts` 一份口径两家共用。
+/// 库没开（启动竞态窗口）就当全 0——快照命令是读视图，不是错误源。
+async fn unread(state: &AppState) -> Vec<(String, i64)> {
+    match state.store() {
+        Some(s) => s.inbox_unread_counts().await.unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+async fn lan_dtos(state: &AppState, devs: &[crate::lan::discovery::Device]) -> Vec<LanPeerDto> {
+    let counts = unread(state).await;
+    devs.iter().map(|d| lan_peer_dto(d, &counts)).collect()
+}
+
+/// 邀请门（表驱动，Step 1 有表）：未入圈与无匹配码是两种缺口——前者的出路是入圈，
+/// 后者的出路是口头转告匹配码，合并成一句就等于给其中一半人指错路。
+fn invite_guard(has_hub: bool, current_code: Option<&String>) -> Option<&'static str> {
+    if !has_hub {
+        return Some(NEED_CIRCLE_FIRST);
+    }
+    current_code.is_none().then_some(NOT_OWNER_INVITE)
+}
+
+/// 手动扫描：await 到即收口完成，返回终态快照（scanning 位的清除归前端 promise）。
+#[tauri::command]
+pub async fn lan_scan(state: State<'_, AppState>) -> Result<Vec<LanPeerDto>, String> {
+    let lan = lan_of(&state)?;
+    let devs = lan.scan().await;
+    Ok(lan_dtos(&state, &devs).await)
+}
+
+/// 不发包的快照读（外圈首帧与 Lagged 后的按需补真相）。
+#[tauri::command]
+pub async fn lan_peers(state: State<'_, AppState>) -> Result<Vec<LanPeerDto>, String> {
+    let lan = lan_of(&state)?;
+    Ok(lan_dtos(&state, &lan.snapshot()).await)
+}
+
+#[tauri::command]
+pub async fn lan_interconnect(state: State<'_, AppState>, host: String) -> Result<LanPeerDto, String> {
+    let lan = lan_of(&state)?;
+    let d = lan.interconnect(&host)?;
+    Ok(lan_peer_dto(&d, &unread(&state).await))
+}
+
+#[tauri::command]
+pub async fn lan_unfriend(state: State<'_, AppState>, host: String) -> Result<(), String> {
+    lan_of(&state)?.unfriend(&host);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn lan_send_text(
+    state: State<'_, AppState>,
+    host: String,
+    body: String,
+) -> Result<(), String> {
+    if body.trim().is_empty() {
+        return Err(NEED_BODY.to_string());
+    }
+    lan_of(&state)?.send_text(&host, body).await
+}
+
+/// 直发文件：路径校验沿用 `send_file` 的既有纪律——只读用户给定文件，发送是读不是写，
+/// 不做数据目录检查；文件不在就是「不存在或已被移动」，不另造。
+#[tauri::command]
+pub async fn lan_send_file(
+    state: State<'_, AppState>,
+    host: String,
+    path: String,
+) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.is_file() {
+        return Err(NO_FILE_TO_SEND.to_string());
+    }
+    lan_of(&state)?.send_file(&host, p).await
+}
+
+/// 确认门的两个出口。accept 的收件行**不**从这里返回——它经 `inbox:new` 出界
+/// （与圈子收件同一个事件、同一个 InboxDto，前端一条会话流收两面）。
+#[tauri::command]
+pub async fn lan_accept_pending(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    lan_of(&state)?.decide_pending(&id, true)
+}
+
+#[tauri::command]
+pub async fn lan_reject_pending(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    lan_of(&state)?.decide_pending(&id, false)
+}
+
+/// 入圈邀请：门在前（未入圈/无码各回各的人话），帧内容取自 Hub 的 cfg。
+/// `state.hub()?` 第二次读是竞态兜底（门与拨号之间用户可能恰好退圈）——那句 NET_NOT_READY 成立。
+#[tauri::command]
+pub async fn lan_invite(state: State<'_, AppState>, host: String) -> Result<(), String> {
+    let code = state.hub().ok().and_then(|h| h.cfg.current_code.clone());
+    if let Some(msg) = invite_guard(state.has_hub(), code.as_ref()) {
+        return Err(msg.to_string());
+    }
+    let hub = state.hub()?;
+    let code = code.ok_or_else(|| NOT_OWNER_INVITE.to_string())?;
+    lan_of(&state)?.invite(&host, hub.cfg.network_name.clone(), code).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,5 +665,22 @@ mod tests {
         r.blob_path = Some(here.to_string_lossy().to_string());
         assert_eq!(blob_source(&r).unwrap(), here);
         std::fs::remove_file(&here).ok();
+    }
+
+    /// M5 T7 邀请门（表驱动，照 onboarding_guard 的钉法）：
+    /// 未入圈=「先加入」另一句（NEED_CIRCLE_FIRST），入圈但无匹配码=NOT_OWNER_INVITE，都有=放行。
+    #[test]
+    fn invite_guard_table() {
+        assert_eq!(invite_guard(false, Some(&"123456".to_string())), Some(NEED_CIRCLE_FIRST));
+        assert_eq!(invite_guard(false, None), Some(NEED_CIRCLE_FIRST), "未入圈先看未入圈——两种缺口的出路不同");
+        assert_eq!(invite_guard(true, None), Some(NOT_OWNER_INVITE));
+        assert_eq!(invite_guard(true, Some(&"123456".to_string())), None);
+        // 三句 copy 都不许带内部术语；NOT_OWNER_INVITE 必须给出出路（口头告知匹配码）
+        for copy in [NEED_CIRCLE_FIRST, NOT_OWNER_INVITE] {
+            for bad in ["intro", "token", "secret", "oschat.toml", "reqwest"] {
+                assert!(!copy.to_lowercase().contains(bad), "{copy}");
+            }
+        }
+        assert!(NOT_OWNER_INVITE.contains("匹配码"), "拒绝要带上出路：{NOT_OWNER_INVITE}");
     }
 }

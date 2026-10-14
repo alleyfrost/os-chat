@@ -664,4 +664,54 @@ mod tests {
         assert_eq!(d.raw.as_deref(), Some("{ not json"));
         assert_eq!(d.total_size, 4096);
     }
+
+    fn lan_dev(host: &str, disp: &str, ip: &str, online: bool, friend: bool) -> crate::lan::discovery::Device {
+        crate::lan::discovery::Device {
+            hostname: host.into(),
+            display_name: disp.into(),
+            ip: ip.into(),
+            tcp: 7445,
+            online,
+            friend,
+            last_seen_round: 0,
+        }
+    }
+
+    /// M5 T7 门：unread 按 hostname 挂（口径与 `peers_dto` 同源）；`ip` **要**出界（前端不显示但要可查），
+    /// `tcp` 不许出界（协议实现细节，前端从不自己拨号）。
+    #[test]
+    fn lan_peer_dto_carries_unread_by_hostname() {
+        let d = lan_peer_dto(&lan_dev("lan-1", "One", "10.0.0.5", true, false), &[("lan-1".to_string(), 3)]);
+        assert_eq!((d.hostname.as_str(), d.unread), ("lan-1", 3));
+        let ser = serde_json::to_string(&d).unwrap();
+        assert!(ser.contains("\"displayName\":\"One\"") && ser.contains("\"friend\":false"), "{ser}");
+        assert!(ser.contains("\"ip\":\"10.0.0.5\""), "ip 出界——钉它确实在: {ser}");
+        assert!(!ser.contains("tcp"), "直连口不过界: {ser}");
+        assert_eq!(lan_peer_dto(&lan_dev("lan-2", "Two", "10.0.0.6", false, true), &[]).unread, 0);
+    }
+
+    /// 两张弹窗载荷：字段逐一对得上，serde 出 camelCase。
+    #[test]
+    fn pending_and_invite_dtos_map_all_fields() {
+        let p = pending_dto(&crate::lan::PendingMeta {
+            id: "lt-1".into(),
+            host: "lan-1".into(),
+            disp: "One".into(),
+            kind: "file".into(),
+            name: Some("a.pdf".into()),
+            size: 4096,
+        });
+        let ser = serde_json::to_string(&p).unwrap();
+        assert!(ser.contains("\"kind\":\"file\"") && ser.contains("\"name\":\"a.pdf\"") && ser.contains("\"size\":4096"), "{ser}");
+        assert!(!ser.contains("blob"), "服务端 tmp 路径不过界: {ser}");
+
+        let i = invite_dto(&crate::lan::InviteMeta {
+            host: "lan-2".into(),
+            disp: "Two".into(),
+            network_name: "oschat-aaaa1111".into(),
+            code: "123456".into(),
+        });
+        let ser = serde_json::to_string(&i).unwrap();
+        assert!(ser.contains("\"networkName\":\"oschat-aaaa1111\"") && ser.contains("\"code\":\"123456\""), "{ser}");
+    }
 }

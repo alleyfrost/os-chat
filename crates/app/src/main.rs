@@ -87,7 +87,16 @@ fn main() {
             app::commands::inbox_delete,
             app::commands::outbox_list,
             app::commands::outbox_retry,
-            app::commands::save_to
+            app::commands::save_to,
+            app::commands::lan_scan,
+            app::commands::lan_peers,
+            app::commands::lan_interconnect,
+            app::commands::lan_unfriend,
+            app::commands::lan_send_text,
+            app::commands::lan_send_file,
+            app::commands::lan_accept_pending,
+            app::commands::lan_reject_pending,
+            app::commands::lan_invite,
         ])
         .build(tauri::generate_context!())
         .expect("oschat 构建失败");
