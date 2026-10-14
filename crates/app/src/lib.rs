@@ -1,6 +1,8 @@
-//! app：Tauri 主窗的 Rust 侧。逻辑全在 lib（bin 只装 Builder），理由见计划「裁决 1」：
-//! `tauri::generate_context!` 在编译期读 frontendDist，把逻辑放 lib 才能让
-//! `cargo test -p app --lib` 不依赖前端产物。
+//! app：Tauri 主窗的 Rust 侧。装配也在 lib（Builder + `tauri::generate_context!` 都在 `run()` 里，
+//! bin 只转调它）——Android 的 JNI 入口必须由**被编进 cdylib 的那个 crate** 出生，
+//! 装配留在 bin 时 `libapp.so` 一个 `Java_*` 符号都没有（M3a Task 2 round 1 的堵点）。
+//! 计划「裁决 1」的理由仍然成立：`tauri::generate_context!` 只在开了 `custom-protocol` 时才读
+//! frontendDist，`cargo test -p app --lib` 不开该 feature，所以 lib 测试不依赖前端产物。
 //!
 //! 依赖方向（spec §2）：app → osshare → osnet → easytier。Tauri 依赖只出现在本 crate。
 //! IPC 契约（spec §6）：13 条命令 + 4 类事件；Rust 侧是唯一事实源，Vue 不轮询。
