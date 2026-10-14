@@ -1,65 +1,72 @@
 
 == ① cargo test --workspace
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
      Running unittests src/lib.rs (target/debug/deps/app-b0bddfb0c2a3a259)
 
-running 47 tests
+running 54 tests
 test commands::tests::page_limit_clamps_to_the_contracted_window ... ok
-test commands::tests::onboarding_guard_only_rejects_when_live ... ok
 test commands::tests::invite_guard_table ... ok
-test dto::tests::peers_dto_attaches_unread_by_hostname ... ok
-test dto::tests::peers_dto_is_fully_deterministic ... ok
-test dto::tests::out_row_dto_survives_unparsable_meta ... ok
-test commands::tests::blob_source_requires_an_existing_file ... ok
-test dto::tests::circle_dto_drops_every_credential ... ok
+test commands::tests::onboarding_guard_only_rejects_when_live ... ok
 test dto::tests::circle_dto_without_config_is_empty_not_null ... ok
-test commands::tests::save_target_must_stay_out_of_the_data_dir ... ok
-test dto::tests::lan_peer_dto_carries_unread_by_hostname ... ok
-test dto::tests::peers_dto_maps_state_sorts_online_first_and_never_carries_last_error ... ok
-test dto::tests::out_event_carries_sent_at_only_on_delivered ... ok
-test dto::tests::out_event_carries_token_and_copy_together ... ok
-test dto::tests::pending_and_invite_dtos_map_all_fields ... ok
-test dto::tests::out_row_dto_carries_the_text_body ... ok
-test dto::tests::entry_keeps_unknown_kind_as_raw_text ... ok
+test dto::tests::circle_dto_drops_every_credential ... ok
+test dto::tests::circle_dto_carries_lan_error_as_table_copy_or_null ... ok
 test dto::tests::entry_expands_text_meta ... ok
+test dto::tests::lan_peer_dto_carries_unread_by_hostname ... ok
+test dto::tests::out_event_carries_sent_at_only_on_delivered ... ok
+test commands::tests::blob_source_requires_an_existing_file ... ok
+test dto::tests::entry_keeps_unknown_kind_as_raw_text ... ok
+test dto::tests::entry_expands_file_meta_without_the_blob_path ... ok
+test dto::tests::out_event_carries_token_and_copy_together ... ok
+test dto::tests::out_row_dto_carries_the_text_body ... ok
 test dto::tests::out_row_dto_drops_unknown_token_from_both_fields ... ok
 test dto::tests::out_row_dto_maps_state_and_token_without_the_source_path ... ok
-test dto::tests::entry_expands_file_meta_without_the_blob_path ... ok
-test lan::proto::tests::udp_roundtrip_and_bad_frames_none ... ok
-test lan::friends::tests::identity_persists_and_is_stable_across_reopen ... ok
-test lan::friends::tests::set_identity_overrides_and_survives_reopen ... ok
-test lan::proto::tests::tcp_garbage_tag_is_invalid_data ... ok
-test lan::proto::tests::tcp_zero_length_is_invalid_data ... ok
+test dto::tests::out_row_dto_survives_unparsable_meta ... ok
+test dto::tests::peers_dto_attaches_unread_by_hostname ... ok
+test dto::tests::peers_dto_is_fully_deterministic ... ok
+test dto::tests::peers_dto_maps_state_sorts_online_first_and_never_carries_last_error ... ok
+test dto::tests::pending_and_invite_dtos_map_all_fields ... ok
+test commands::tests::lan_error_flows_into_circle_status ... ok
+test lan::discovery::tests::upsert_stamps_the_round_captured_atomically_with_the_write ... ok
 test lan::proto::tests::tcp_frame_len_prefix_roundtrip_and_eof ... ok
 test lan::proto::tests::tcp_truncated_body_is_invalid_data ... ok
-test state::tests::app_state_is_a_shared_arc_handle ... ok
-test supervisor::tests::event_names_are_emittable_by_tauri ... ok
-test supervisor::tests::retry_needed_table ... ok
-test supervisor::tests::booting_flag_is_single_flight ... ok
-test supervisor::tests::shutdown_closes_the_bootstrap_gate_permanently ... ok
-test supervisor::tests::take_for_shutdown_removes_both_handles ... ok
-test lan::friends::tests::add_remove_persist_and_broken_file_degrades ... ok
-test state::tests::poisoned_lock_yields_the_inner_value ... ok
-test supervisor::tests::load_config_separates_missing_from_broken ... ok
+test lan::proto::tests::tcp_garbage_tag_is_invalid_data ... ok
+test lan::proto::tests::tcp_zero_length_is_invalid_data ... ok
+test lan::proto::tests::udp_roundtrip_and_bad_frames_none ... ok
+test commands::tests::save_target_must_stay_out_of_the_data_dir ... ok
 test lan::discovery::tests::ping_pong_over_loopback_and_unknown_gets_pingback ... ok
 test lan::discovery::tests::bye_flips_offline_and_emits_device_event ... ok
+test state::tests::app_state_is_a_shared_arc_handle ... ok
+test state::tests::poisoned_lock_yields_the_inner_value ... ok
+test lan::proto::tests::tcp_write_frame_rejects_oversized_with_invalid_input ... ok
+test supervisor::tests::booting_flag_is_single_flight ... ok
+test supervisor::tests::event_names_are_emittable_by_tauri ... ok
+test lan::friends::tests::identity_persists_and_is_stable_across_reopen ... ok
+test supervisor::tests::retry_needed_table ... ok
+test lan::friends::tests::set_identity_overrides_and_survives_reopen ... ok
+test lan::friends::tests::add_remove_persist_and_broken_file_degrades ... ok
+test supervisor::tests::shutdown_closes_the_bootstrap_gate_permanently ... ok
+test supervisor::tests::take_for_shutdown_removes_both_handles ... ok
+test supervisor::tests::load_config_separates_missing_from_broken ... ok
 test state::tests::store_slot_roundtrip ... ok
 test lan::direct::tests::direct_text_accept_lands_inbox_and_reject_cleans ... ok
+test supervisor::tests::lan_device_dto_carries_real_inbox_unread ... ok
+test lan::direct::tests::oversized_text_maps_to_its_own_copy_not_unreachable ... ok
 test lan::tests::lan_service_binds_ephemeral_and_snapshot_maps_friend ... ok
 test lan::tests::invite_delivers_network_name_and_code_verbatim ... ok
 test lan::direct::tests::direct_file_roundtrip_bytes_and_sha ... ok
 test lan::direct::tests::confirm_window_expires_as_reject ... ok
 test lan::discovery::tests::scan_marks_non_responders_offline ... ok
+test lan::direct::tests::duplicate_id_file_frame_leaves_no_orphan_blob ... ok
 test lan::discovery::tests::oversized_host_is_dropped_without_reply ... ok
 
-test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+test result: ok. 54 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
 
      Running unittests src/main.rs (target/debug/deps/app-4cf8c674452c51f0)
 
 running 3 tests
+test tests::dev_filter_hygiene_default_is_not_bare_debug ... ok
 test tests::dev_filter_hygiene_does_not_lift_easytier ... ok
 test tests::dev_filter_hygiene_keeps_our_crates_debuggable ... ok
-test tests::dev_filter_hygiene_default_is_not_bare_debug ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
@@ -83,13 +90,13 @@ test redeem_returns_configured_intro_url_and_peers ... ok
 test display_name_control_chars_stripped ... ok
 test create_then_redeem_happy_path ... ok
 test seen_updates_and_returns_version ... ok
-test code_states_not_found_vs_used_vs_expired_are_distinguishable ... ok
 test redeem_rate_limit_per_ip ... ok
 test owner_refresh_and_revoke_with_token ... ok
+test code_states_not_found_vs_used_vs_expired_are_distinguishable ... ok
 test roster_returns_devices_and_delta_semantics ... ok
 test circle_full_at_254 ... ok
 
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 
      Running unittests src/lib.rs (target/debug/deps/osctl-4d56f970f79356aa)
 
@@ -100,18 +107,18 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running unittests src/main.rs (target/debug/deps/osctl-0a50a6930d57ee00)
 
 running 13 tests
-test share::tests::share_plane_port_is_single_sourced ... ok
 test run::tests::ctrl_port_is_single_sourced ... ok
-test share::tests::share_and_store_lines_match_contract ... ok
 test run::tests::missing_line_lists_offline_hosts ... ok
 test run::tests::event_and_state_lines_match_contract ... ok
-test share::tests::send_target_maps_all_and_named_host ... ok
 test share::tests::all_terminal_needs_every_row_and_is_false_when_empty ... ok
-test share::tests::inbox_and_blob_lines_match_contract ... ok
-test share::tests::recv_line_puts_name_last_and_dash_for_text ... ok
 test run::tests::peers_table_columns_and_none_dash ... ok
-test share::tests::queued_and_result_lines_match_contract ... ok
+test share::tests::inbox_and_blob_lines_match_contract ... ok
 test share::tests::out_line_dash_and_token_shapes ... ok
+test share::tests::recv_line_puts_name_last_and_dash_for_text ... ok
+test share::tests::send_target_maps_all_and_named_host ... ok
+test share::tests::queued_and_result_lines_match_contract ... ok
+test share::tests::share_plane_port_is_single_sourced ... ok
+test share::tests::share_and_store_lines_match_contract ... ok
 test share::tests::pick_job_requires_exactly_one_source ... ok
 
 test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
@@ -120,15 +127,15 @@ test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 
 running 8 tests
 test error::tests::display_prefix_stays_classification_not_upstream_text ... ok
+test error::tests::timeout_family_maps_to_deadline_and_path_tokens ... ok
 test error::tests::unreachable_family_maps_to_cancelled_and_handle_closed_tokens ... ok
 test error::tests::catch_all_folds_unknown_kinds_into_unclassified_timeout ... ok
-test error::tests::timeout_family_maps_to_deadline_and_path_tokens ... ok
 test roster::tests::device_row_deserializes_intro_svc_row ... ok
 test roster::tests::resolve_parses_valid_and_rejects_unknown ... ok
 test tests::overlay_source_maps_ipv4_to_ctrl_port ... ok
 test tests::source_stop_kills_the_forwarder ... ok
 
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
 
      Running tests/control_tcp.rs (target/debug/deps/control_tcp-580202ee5dc85b0a)
 
@@ -145,37 +152,37 @@ test incoming_ping_keeps_accept_link_alive ... ok
 test hello_from_known_hostname_does_not_wake_roster ... ok
 test incoming_pong_does_not_keep_accept_link_alive ... ok
 
-test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.15s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
 
      Running tests/dataplane.rs (target/debug/deps/dataplane-aff79ac82cf9cc87)
 
 running 1 test
-[2m2026-10-14T03:21:52.055028Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
-[2m2026-10-14T03:21:52.055286Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
-[2m2026-10-14T03:21:52.056623Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
-[2m2026-10-14T03:21:52.056671Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
-[2m2026-10-14T03:21:52.067285Z[0m [33m WARN[0m [2measytier::gateway::icmp_proxy[0m[2m:[0m create ICMP socket failed [3merror[0m[2m=[0mOs { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
-[2m2026-10-14T03:21:52.067586Z[0m [33m WARN[0m [2measytier_core::gateway::proxy::icmp_proxy_service[0m[2m:[0m start ICMP runtime failed without TUN [3merr[0m[2m=[0mOther(Operation not permitted (os error 1))
-[2m2026-10-14T03:21:52.081373Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device [3mdev_idx[0m[2m=[0m1 [3mdev_name[0m[2m=[0m"lo0"
-[2m2026-10-14T03:21:52.081414Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device done [3mdev_idx[0m[2m=[0m1 [3mdev_name[0m[2m=[0m"lo0"
-[2m2026-10-14T03:21:52.082322Z[0m [33m WARN[0m [2measytier::gateway::icmp_proxy[0m[2m:[0m create ICMP socket failed [3merror[0m[2m=[0mOs { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
-[2m2026-10-14T03:21:52.082338Z[0m [33m WARN[0m [2measytier_core::gateway::proxy::icmp_proxy_service[0m[2m:[0m start ICMP runtime failed without TUN [3merr[0m[2m=[0mOther(Operation not permitted (os error 1))
-[2m2026-10-14T03:21:52.107988Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device [3mdev_idx[0m[2m=[0m15 [3mdev_name[0m[2m=[0m"en0"
-[2m2026-10-14T03:21:52.108020Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device done [3mdev_idx[0m[2m=[0m15 [3mdev_name[0m[2m=[0m"en0"
-[2m2026-10-14T03:21:52.111161Z[0m [33m WARN[0m [2measytier_core::connectivity::manual[0m[2m:[0m manual reconnect task done [3murl[0m[2m=[0mUrl { scheme: "tcp", cannot_be_a_base: false, username: "", password: None, host: Some(Domain("127.0.0.1")), port: Some(21011), path: "", query: None, fragment: None } [3mreconnect_result[0m[2m=[0mOk(())
-[2m2026-10-14T03:21:52.111978Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m new_initiator: Some(2203484309), prev: None, my_id: 105227024
-[2m2026-10-14T03:21:52.112059Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m new_initiator: Some(105227024), prev: None, my_id: 2203484309
-[2m2026-10-14T03:21:52.113438Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m session id mismatch, clear saved info. [3mself[0m[2m=[0mSyncRouteSession { my_peer_id: 2203484309, dst_peer_id: 105227024, dst_saved_peer_info_versions: {}, dst_saved_conn_info_version: {}, dst_saved_foreign_network_versions: {}, unreachable_peers_for_peer_info: Mutex { data: {} }, unreachable_peers_for_conn_info: Mutex { data: {} }, missing_peer_ids: Mutex { data: {} }, last_sync_succ_timestamp: AtomicCell { value: None }, last_contact_instant: AtomicCell { value: 173897998424168 }, my_session_id: 8096595417362225714, dst_session_id: 0, we_are_initiator: true, dst_is_initiator: false, state_revision: 1, need_sync_initiator_info: false, rpc_tx_count: 0, rpc_rx_count: 0, task: SessionTask { is_running: true }, lock: Mutex { data: <locked> } } [3msession_id[0m[2m=[0m3891950748742376758
-[2m2026-10-14T03:21:52.114592Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m session id mismatch, clear saved info. [3mself[0m[2m=[0mSyncRouteSession { my_peer_id: 105227024, dst_peer_id: 2203484309, dst_saved_peer_info_versions: {}, dst_saved_conn_info_version: {}, dst_saved_foreign_network_versions: {}, unreachable_peers_for_peer_info: Mutex { data: {} }, unreachable_peers_for_conn_info: Mutex { data: {} }, missing_peer_ids: Mutex { data: {} }, last_sync_succ_timestamp: AtomicCell { value: None }, last_contact_instant: AtomicCell { value: 173897998361382 }, my_session_id: 3891950748742376758, dst_session_id: 0, we_are_initiator: true, dst_is_initiator: false, state_revision: 1, need_sync_initiator_info: false, rpc_tx_count: 0, rpc_rx_count: 0, task: SessionTask { is_running: true }, lock: Mutex { data: <locked> } } [3msession_id[0m[2m=[0m8096595417362225714
-[2m2026-10-14T03:21:52.266843Z[0m [33m WARN[0m [2measytier::common::dns[0m[2m:[0m system dns lookup failed, fallback to hickory [3merror[0m[2m=[0mfailed to lookup address information: nodename nor servname provided, or not known
-[2m2026-10-14T03:21:52.268057Z[0m [33m WARN[0m [2measytier::common::dns[0m[2m:[0m system dns lookup failed, fallback to hickory [3merror[0m[2m=[0mfailed to lookup address information: nodename nor servname provided, or not known
-[2m2026-10-14T03:21:52.270984Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
-[2m2026-10-14T03:21:52.272503Z[0m [33m WARN[0m [2measytier_core::peers::conn::peer[0m[2m:[0m failed to send close event: channel closed [3mconn_id[0m[2m=[0m37f92310-15df-4867-ae0d-e88b554b5c61
-[2m2026-10-14T03:21:52.273092Z[0m [33m WARN[0m [2measytier_core::peers::conn::peer[0m[2m:[0m notified that peer conn is closed [3mpeer_node_id[0m[2m=[0m2203484309 [3mret[0m[2m=[0m4d17ab18-edc9-4093-affc-a3a6e9ef3a89
-[2m2026-10-14T03:21:52.273402Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+[2m2026-10-14T04:22:25.055043Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
+[2m2026-10-14T04:22:25.055142Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
+[2m2026-10-14T04:22:25.055273Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
+[2m2026-10-14T04:22:25.055309Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m no peer in graph, cannot build next hop map
+[2m2026-10-14T04:22:25.057245Z[0m [33m WARN[0m [2measytier::gateway::icmp_proxy[0m[2m:[0m create ICMP socket failed [3merror[0m[2m=[0mOs { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+[2m2026-10-14T04:22:25.057299Z[0m [33m WARN[0m [2measytier_core::gateway::proxy::icmp_proxy_service[0m[2m:[0m start ICMP runtime failed without TUN [3merr[0m[2m=[0mOther(Operation not permitted (os error 1))
+[2m2026-10-14T04:22:25.061570Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device [3mdev_idx[0m[2m=[0m1 [3mdev_name[0m[2m=[0m"lo0"
+[2m2026-10-14T04:22:25.061589Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device done [3mdev_idx[0m[2m=[0m1 [3mdev_name[0m[2m=[0m"lo0"
+[2m2026-10-14T04:22:25.062325Z[0m [33m WARN[0m [2measytier::gateway::icmp_proxy[0m[2m:[0m create ICMP socket failed [3merror[0m[2m=[0mOs { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+[2m2026-10-14T04:22:25.062336Z[0m [33m WARN[0m [2measytier_core::gateway::proxy::icmp_proxy_service[0m[2m:[0m start ICMP runtime failed without TUN [3merr[0m[2m=[0mOther(Operation not permitted (os error 1))
+[2m2026-10-14T04:22:25.086440Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device [3mdev_idx[0m[2m=[0m15 [3mdev_name[0m[2m=[0m"en0"
+[2m2026-10-14T04:22:25.086467Z[0m [33m WARN[0m [2measytier::tunnel::common[0m[2m:[0m bind device done [3mdev_idx[0m[2m=[0m15 [3mdev_name[0m[2m=[0m"en0"
+[2m2026-10-14T04:22:25.087610Z[0m [33m WARN[0m [2measytier_core::connectivity::manual[0m[2m:[0m manual reconnect task done [3murl[0m[2m=[0mUrl { scheme: "tcp", cannot_be_a_base: false, username: "", password: None, host: Some(Domain("127.0.0.1")), port: Some(21011), path: "", query: None, fragment: None } [3mreconnect_result[0m[2m=[0mOk(())
+[2m2026-10-14T04:22:25.088005Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m new_initiator: Some(1462261633), prev: None, my_id: 533524854
+[2m2026-10-14T04:22:25.088056Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m new_initiator: Some(533524854), prev: None, my_id: 1462261633
+[2m2026-10-14T04:22:25.088627Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m session id mismatch, clear saved info. [3mself[0m[2m=[0mSyncRouteSession { my_peer_id: 1462261633, dst_peer_id: 533524854, dst_saved_peer_info_versions: {}, dst_saved_conn_info_version: {}, dst_saved_foreign_network_versions: {}, unreachable_peers_for_peer_info: Mutex { data: {} }, unreachable_peers_for_conn_info: Mutex { data: {} }, missing_peer_ids: Mutex { data: {} }, last_sync_succ_timestamp: AtomicCell { value: None }, last_contact_instant: AtomicCell { value: 177530974414943 }, my_session_id: 5742959442551585422, dst_session_id: 0, we_are_initiator: true, dst_is_initiator: false, state_revision: 1, need_sync_initiator_info: false, rpc_tx_count: 0, rpc_rx_count: 0, task: SessionTask { is_running: true }, lock: Mutex { data: <locked> } } [3msession_id[0m[2m=[0m7677295201040557745
+[2m2026-10-14T04:22:25.090472Z[0m [33m WARN[0m [2measytier_core::peers::route::peer_ospf_route[0m[2m:[0m session id mismatch, clear saved info. [3mself[0m[2m=[0mSyncRouteSession { my_peer_id: 533524854, dst_peer_id: 1462261633, dst_saved_peer_info_versions: {}, dst_saved_conn_info_version: {}, dst_saved_foreign_network_versions: {}, unreachable_peers_for_peer_info: Mutex { data: {} }, unreachable_peers_for_conn_info: Mutex { data: {} }, missing_peer_ids: Mutex { data: {} }, last_sync_succ_timestamp: AtomicCell { value: None }, last_contact_instant: AtomicCell { value: 177530974371174 }, my_session_id: 7677295201040557745, dst_session_id: 0, we_are_initiator: true, dst_is_initiator: false, state_revision: 1, need_sync_initiator_info: false, rpc_tx_count: 0, rpc_rx_count: 0, task: SessionTask { is_running: true }, lock: Mutex { data: <locked> } } [3msession_id[0m[2m=[0m5742959442551585422
+[2m2026-10-14T04:22:25.151314Z[0m [33m WARN[0m [2measytier::common::dns[0m[2m:[0m system dns lookup failed, fallback to hickory [3merror[0m[2m=[0mfailed to lookup address information: nodename nor servname provided, or not known
+[2m2026-10-14T04:22:25.152606Z[0m [33m WARN[0m [2measytier::common::dns[0m[2m:[0m system dns lookup failed, fallback to hickory [3merror[0m[2m=[0mfailed to lookup address information: nodename nor servname provided, or not known
+[2m2026-10-14T04:22:25.272896Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
+[2m2026-10-14T04:22:25.274541Z[0m [33m WARN[0m [2measytier_core::peers::conn::peer[0m[2m:[0m failed to send close event: channel closed [3mconn_id[0m[2m=[0ma87ce644-b753-4a26-b879-7f6abc4797a2
+[2m2026-10-14T04:22:25.275444Z[0m [33m WARN[0m [2measytier_core::peers::conn::peer[0m[2m:[0m notified that peer conn is closed [3mpeer_node_id[0m[2m=[0m1462261633 [3mret[0m[2m=[0m1a28e7e2-94b8-4a6e-8803-5abdf003a1c7
+[2m2026-10-14T04:22:25.275945Z[0m [31mERROR[0m [2mquinn::endpoint[0m[2m:[0m I/O error: socket closed
 test dual_instance_dial_roundtrip ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
 
      Running tests/roster_http.rs (target/debug/deps/roster_http-956d12bda33fa210)
 
@@ -183,7 +190,7 @@ running 2 tests
 test roster_sync_polls_real_intro_svc ... ok
 test poll_now_is_throttled_but_wake_is_not_lost ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.02s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s
 
      Running tests/toml_parse.rs (target/debug/deps/toml_parse-7bc69a188360a619)
 
@@ -192,7 +199,7 @@ test toml_contains_no_tun_and_identity ... ok
 test toml_escapes_quotes_in_secret ... ok
 test physical_listener_present_when_set ... ok
 
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
      Running unittests src/lib.rs (target/debug/deps/osshare-c224698def66fe1f)
 
@@ -200,7 +207,7 @@ running 2 tests
 test outbox::tests::stop_aborts_holder_and_releases_inflight_claim ... ok
 test outbox::tests::normal_finish_releases_inflight_claim ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
 
      Running tests/client.rs (target/debug/deps/client-46b801422f974a02)
 
@@ -214,14 +221,14 @@ test checksum_mismatch_drops_tmp_and_retransmits_full_once ... ok
 test resume_uses_seeded_tmp_prefix_and_reports_offset ... ok
 test file_bytes_land_in_blob_and_sha_matches_source ... ok
 
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
 
      Running tests/config.rs (target/debug/deps/config-a53b96fa359d5bfe)
 
 running 6 tests
+test osnet_error_maps_to_share_tokens ... ok
 test user_copy_covers_every_token ... ok
 test share_error_display_is_token_only ... ok
-test osnet_error_maps_to_share_tokens ... ok
 test data_dir_honors_env_override ... ok
 test load_missing_is_clear_error ... ok
 test roundtrip_with_perms_0600 ... ok
@@ -232,70 +239,70 @@ test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 10 tests
 test error_table_maps_wire_variants ... ok
-test rfc3339_epoch_conversions ... ok
 test error_table_generic_fallback_never_leaks ... ok
+test rfc3339_epoch_conversions ... ok
 test network_name_and_secret_shapes ... ok
 test join_does_not_redeem_when_data_dir_unwritable ... ok
-test create_posts_local_identity_and_saves_config ... ok
 test join_maps_status_and_variant_to_distinct_lines ... ok
 test refresh_updates_saved_code_and_sends_bearer ... ok
+test create_posts_local_identity_and_saves_config ... ok
 test join_falls_back_to_called_base_when_intro_url_empty ... ok
 test revoke_clears_code_and_non_json_error_collapses ... ok
 
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
      Running tests/outbox.rs (target/debug/deps/outbox-191596f717245584)
 
 running 14 tests
-test progress_throttle_constant_is_100ms ... ok
-test only_three_tokens_are_terminal ... ok
 test backoff_is_30s_doubling_capped_at_600s ... ok
+test only_three_tokens_are_terminal ... ok
+test progress_throttle_constant_is_100ms ... ok
 test share_addr_uses_share_plane_port_not_ctrl_port ... ok
 test target_parse_maps_all_case_insensitively ... ok
-test enqueue_to_a_device_that_is_not_in_the_circle_is_unknown_peer ... ok
-test target_all_expands_one_row_per_peer_excluding_self ... ok
-test target_all_dedupes_repeated_hostnames_into_one_row_each ... ok
 test offline_peer_stays_queued_with_backoff_and_token ... ok
-test online_peer_delivers_and_marks_row_delivered ... ok
+test enqueue_to_a_device_that_is_not_in_the_circle_is_unknown_peer ... ok
+test target_all_dedupes_repeated_hostnames_into_one_row_each ... ok
+test target_all_expands_one_row_per_peer_excluding_self ... ok
 test wake_host_flushes_before_the_backoff_window_closes ... ok
+test online_peer_delivers_and_marks_row_delivered ... ok
 test retry_now_clears_backoff_and_delivers ... ok
 test terminal_checksum_fails_the_row_without_endless_retry ... ok
 test progress_events_are_monotonic_and_delivered_carries_total ... ok
 
-test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
 
      Running tests/plane.rs (target/debug/deps/plane-11e539810b43fa3d)
 
 running 5 tests
 test ipv4_normalization_appends_only_when_missing_mask ... ok
-test net_parts_pins_hub_topology_and_cidr_and_instance_name ... ok
 test friendly_osnet_never_leaks_upstream ... ok
+test net_parts_pins_hub_topology_and_cidr_and_instance_name ... ok
 test attach_shares_one_store_between_server_outbox_and_caller ... ok
 test attach_reports_bind_failure_as_fixed_user_copy ... ok
 
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.01s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.02s
 
      Running tests/plane_store.rs (target/debug/deps/plane_store-11ba434580412291)
 
 running 1 test
 test injected_store_is_the_plane_store ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
 
      Running tests/server.rs (target/debug/deps/server-cd60e7654e37dee5)
 
 running 18 tests
-test non_hello_first_frame_gets_ack_and_bye ... ok
 test proto_mismatch_acks_and_stores_nothing ... ok
+test non_hello_first_frame_gets_ack_and_bye ... ok
+test text_receive_publishes_event_when_ack_write_stalls ... ok
 test hello_proto_checked_before_hostname ... ok
 test stop_releases_in_flight_id_claim ... ok
-test from_display_defaults_to_hello_self_report ... ok
-test text_receive_publishes_event_when_ack_write_stalls ... ok
 test text_transfer_inserts_once_and_second_is_already_had ... ok
+test from_display_defaults_to_hello_self_report ... ok
 test traversal_id_rejected_without_files_outside_store_dirs ... ok
 test checksum_mismatch_drops_tmp_and_stores_nothing ... ok
-test unknown_item_kind_is_stored_as_unknown_not_dropped ... ok
 test undecodable_share_meta_gets_ack_and_bye ... ok
+test unknown_item_kind_is_stored_as_unknown_not_dropped ... ok
 test file_transfer_commits_blob_and_clears_tmp ... ok
 test resume_from_existing_tmp_hashes_full_prefix ... ok
 test same_id_second_connection_is_busy_without_disturbing_first ... ok
@@ -304,7 +311,7 @@ test aborted_transfer_keeps_tmp_for_resume ... ok
 test file_receive_publishes_event_when_final_ack_write_stalls ... ok
 test wait_ready_reflects_actual_bind ... ok
 
-test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
 
      Running tests/share_tcp.rs (target/debug/deps/share_tcp-f81a3c505fb48bcd)
 
@@ -315,41 +322,41 @@ test three_node_mesh_partial_delivery_then_online_catchup ... ok
 test text_and_file_roundtrip_between_two_nodes ... ok
 test interrupted_file_resumes_from_nonzero_offset ... ok
 
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.54s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s
 
      Running tests/store.rs (target/debug/deps/store-54eeceb355b6ba48)
 
 running 14 tests
-test paths_follow_layout ... ok
+test new_tmp_resets_slot_and_take_tmp_claims_it ... ok
 test tmp_lifecycle_and_prune_window ... ok
 test illegal_ids_are_rejected_at_store ... ok
-test new_tmp_resets_slot_and_take_tmp_claims_it ... ok
+test paths_follow_layout ... ok
 test corrupt_db_is_renamed_and_rebuilt_blobs_kept ... ok
 test open_creates_layout_and_tables ... ok
-test outbox_expand_per_target_and_independent_state ... ok
-test retry_now_rearms_failed_row ... ok
-test outbox_due_respects_next_retry_at_and_state ... ok
-test inbox_insert_is_idempotent_by_id ... ok
 test mark_read_and_unread_counts ... ok
-test prune_delivered_only_after_30_days ... ok
+test inbox_insert_is_idempotent_by_id ... ok
+test retry_now_rearms_failed_row ... ok
 test inbox_list_filters_peer_and_paging_and_skips_deleted ... ok
+test prune_delivered_only_after_30_days ... ok
+test outbox_expand_per_target_and_independent_state ... ok
+test outbox_due_respects_next_retry_at_and_state ... ok
 test all_pooled_write_connections_honor_busy_timeout ... ok
 
-test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
 
      Running tests/wire.rs (target/debug/deps/wire-850ae967b73ddc94)
 
 running 8 tests
 test clean_eof_is_none ... ok
-test env_overrides_are_picked_up_and_defaults_are_prod_values ... ok
-test truncated_frame_is_send_closed ... ok
-test bin_frame_roundtrips_over_wire ... ok
 test legacy_control_frame_is_proto_mismatch_on_the_share_plane ... ok
+test truncated_frame_is_send_closed ... ok
+test env_overrides_are_picked_up_and_defaults_are_prod_values ... ok
+test bin_frame_roundtrips_over_wire ... ok
 test msg_frame_roundtrips_over_wire ... ok
 test silent_peer_hits_idle_timeout ... ok
 test saturated_write_hits_write_timeout ... ok
 
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
 
      Running unittests src/lib.rs (target/debug/deps/osshare_proto-70067c905cc217ff)
 
@@ -361,24 +368,24 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 running 6 tests
 test clean_eof_is_none ... ok
-test truncated_body_is_err ... ok
 test oversized_len_rejected ... ok
 test invalid_json_is_err ... ok
-test roundtrip_all_known_types ... ok
+test truncated_body_is_err ... ok
 test unknown_type_decodes_as_unknown ... ok
+test roundtrip_all_known_types ... ok
 
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
      Running tests/frame.rs (target/debug/deps/frame-8a00923996001faf)
 
 running 10 tests
+test clean_eof_is_none_and_half_header_is_err ... ok
+test unknown_tag_fails_before_payload_arrives ... ok
+test oversize_len_is_err ... ok
+test token_serde_form_is_kebab_case_and_matches_as_str ... ok
 test bin_frame_roundtrip_and_tag ... ok
 test share_item_kind_tag_and_unknown_is_tolerated ... ok
-test clean_eof_is_none_and_half_header_is_err ... ok
 test unknown_tag_is_err ... ok
-test oversize_len_is_err ... ok
-test unknown_tag_fails_before_payload_arrives ... ok
-test token_serde_form_is_kebab_case_and_matches_as_str ... ok
 test unknown_msg_type_keeps_raw_payload ... ok
 test json_frame_carries_tag_0x0b_and_len_prefix ... ok
 test all_msg_variants_roundtrip ... ok
@@ -427,85 +434,91 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 > oschat-ui@0.0.0 test
 > node --test test/*.test.js
 
-✔ formatSize：B/KB/MB/GB，小数只在 <10 时出现 (0.35125ms)
-✔ formatTime：本地时区的 HH:MM，补零 (0.605792ms)
-✔ formatStamp：今天 / 昨天 / 当年 MM-DD / 跨年带年份 (0.085083ms)
-✔ formatRtt：null 是「测不到」，不是 0 (0.535ms)
-✔ formatProgress：夹在 0..1，null 是「没有进度可报」→ 空串 (0.081167ms)
-✔ pickPath：选中给绝对路径，取消给 null，不抛 (0.775125ms)
-✔ chooseDest：建议名交给 save 的 defaultPath，取消给 null (0.495542ms)
-✔ onDrop：四类 DragDropEvent 归一（真包 rewrap 之后的 payload 形状），卸载函数原样透出 (0.178167ms)
-✔ 事件残缺时不炸：payload 缺失/paths 非数组给空数组，认不出的 type 按 leave 收 (0.097084ms)
-✔ F-1 回归：顶层 type 不算数，只有 payload.type 才算 phase (0.117417ms)
-✔ confirm：消息透传给 confirmDialog，返回 boolean (0.159458ms)
-✔ 13 条命令的命令名与入参键逐字对齐 Task 5 (0.902291ms)
-✔ inbox_list 的可选参数永远显式出现 (0.944666ms)
-✔ on 解包 payload，五个事件名与 Task 4 的 Rust 常量逐字相同 (0.149167ms)
-✔ 9 条 lan_* 命令的命令名与入参键逐字对齐 Task 7 (0.325667ms)
-✔ LAN 三事件名逐字对齐 supervisor (0.081084ms)
-✔ setLanSnapshot 整体换列表、不动 scanning 位 (0.959042ms)
-✔ upsertLanDevice 原位替换、新增追加尾部 (0.498ms)
-✔ setFx 同键重放 seq 自增，clearFx 只清该键 (0.153916ms)
-✔ pushPending 同 id 覆盖不重复，popPending 按 id 移除并返回移除项 (0.122708ms)
-✔ setInvite 装/清两态 (0.054291ms)
-✔ addDirect 打 via=lan，updateDirect 按 id 补丁 (0.073ms)
-✔ timeline 归并 directs：同目标按 ts 排，失败直发排最后且带 via (0.105416ms)
-✔ setActivePeer 双写 host 与 source (0.037916ms)
-✔ initialState 的 M5 切片齐备 (0.077917ms)
-✔ initialState：未入网设备的第一帧不欠任何字段 (0.91325ms)
-✔ applyPeers 全量替换且不重排（排序是 Rust 侧唯一职责） (0.125458ms)
-✔ upsertInbox 按 receivedAt 升序插入，同 id 就地覆盖不重复 (0.138625ms)
-✔ setInbox 与先到事件竞态时既不抹条目也不造重复 (0.135583ms)
-✔ applyOutEvent 只合并已有卡片，绝不凭空造行（裁决 J） (0.133792ms)
-✔ queued 事件抹掉百分比：重排队或重启后不许留陈旧进度 (0.088666ms)
-✔ progressOf：只有分母与分子都在时才画进度，且封顶 1 (0.072334ms)
-✔ sentAt 只在 delivered 事件合并进来，后续事件不许抹掉它（F-2 回归） (0.08325ms)
-✔ setOutbox 保留同键进度，新键从零开始 (0.166791ms)
-✔ timeline：收件升序，未送达的发件项排在最后，peer 过滤只认 hostname (0.398875ms)
-✔ 角标只有一个源：peers 快照里的 unread (0.1295ms)
-✔ 恢复事实取或：事件与 circle_status 字段谁先到都算（裁决 C） (0.113167ms)
-✔ needsUpgrade：未知 kind 的条目显示原文摘要，不隐藏不报错 (0.072542ms)
-✔ setActive 与 setNotice 是最小的两个 setter (0.048917ms)
-✔ start()：一次拉齐四张表并绑定八个事件名 (1.751541ms)
-✔ circle:changed 复位 boot 时缓存的 ready：拉取赢不过装配，事件通道才救得回（F-7） (0.294584ms)
-✔ 未入网时不拉列表：NET_NOT_READY 是初始态，不是错误（裁决 K） (0.151959ms)
-✔ joined 而 ready 未起：pull 的三条 reject 全被吞掉，不写 notice 也不部分写表（裁决 K 的 reconnect 窗口） (0.271167ms)
-✔ 事件 → 状态：四条泵各自落到该落的地方，重复条目不重播 (0.348208ms)
-✔ 用户动作失败：人话进 notice，状态不动；下一次成功动作清掉它 (0.991583ms)
-✔ 发送失败：sendText 返回 false，人话进 notice，outbox 不产生卡片 (0.582041ms)
-✔ 发送成功：sendText 返回 true 且回包卡片进 outbox (0.228416ms)
-✔ createCircle 成功后补拉三张表，事件监听只注册一次 (0.294292ms)
-✔ 监听绑定容错：第一条 reject 不带崩 start，失败的那条在下一次 start 补绑 (0.25825ms)
-✔ send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新 (0.305292ms)
-✔ retry 用一次列表重取换「不在前端发明状态」 (0.162166ms)
-✔ saveTo 把保存面板给的绝对路径原样出界 (0.12ms)
-✔ dismissBanner 只关横幅，不碰别的状态 (0.088792ms)
-✔ selectPeer 后自动 pull()：切会话触发一次列表重取，并双写来源面（M4-1/M5） (2.143125ms)
-✔ closePanel 回 null：会话流不是「全部设备视图」，是关掉抽屉 (0.143542ms)
-✔ 进入会话即读完它：面板关着不翻已读，重播不重发 (4.166292ms)
-✔ 后台标读失败：静默吞掉并把这条退回「已试集合」，下次状态变化再试 (4.147167ms)
-✔ 标读的回包就地翻转，角标由 Rust 补发的 peers:changed 收敛（裁决 F） (1.478792ms)
-✔ lanScan：扫描位先 true 后清、快照进位 (0.18025ms)
-✔ lanScan 失败：扫描位照样清（失败也要停波纹），人话进 notice (0.095875ms)
-✔ 局域网直发文本失败：directs 卡片转 failed 带 errorCopy，notice 只由 attempt 写一次，目标节点红脉冲 (0.229125ms)
-✔ 局域网直发成功：卡片转 sent，两次发送是两个 id（seq 递增，directs 不合并同行） (0.134708ms)
-✔ 局域网直发文件：kind 是 file、fileName 取路径尾段（会话流的文件卡片靠它画） (0.155709ms)
-✔ resolvePending(id,false)：本地先收队列，再走 lanRejectPending；accept 通道不许被碰 (0.132167ms)
-✔ resolvePending(id,true)：accept 走 ipc.lanAcceptPending（收件行进会话由 EV_INBOX 泵负责，这里不再拉列表） (0.081ms)
-✔ LAN 三路事件各自落位：EV_LAN 上设备、EV_LAN_PENDING 入队、EV_LAN_INVITE 装邀请、dismissInvite 清 (0.124875ms)
-✔ EV_INBOX 新行闪一次目标节点，重播不重复闪；EV_OUTBOX 失败给目标红脉冲 (0.0925ms)
-✔ clearFx 把动画位收掉（animationend 的出口） (0.069625ms)
-✔ lanInterconnect 的回包就地更新设备表（friend 位翻转即界面证据） (0.529792ms)
-✔ lanUnfriend 成功后本地翻 friend 位（命令回 ()，前端就地改这一位，不重拉快照） (0.410125ms)
-✔ setNoticeText：App 的邀请拦截写同一句 notice 通道（不另造文案位） (0.130625ms)
-ℹ tests 71
+✔ formatSize：B/KB/MB/GB，小数只在 <10 时出现 (0.349625ms)
+✔ formatTime：本地时区的 HH:MM，补零 (0.629084ms)
+✔ formatStamp：今天 / 昨天 / 当年 MM-DD / 跨年带年份 (0.083334ms)
+✔ formatRtt：null 是「测不到」，不是 0 (0.486375ms)
+✔ formatProgress：夹在 0..1，null 是「没有进度可报」→ 空串 (0.051417ms)
+✔ pickPath：选中给绝对路径，取消给 null，不抛 (0.611625ms)
+✔ chooseDest：建议名交给 save 的 defaultPath，取消给 null (0.407583ms)
+✔ onDrop：四类 DragDropEvent 归一（真包 rewrap 之后的 payload 形状），卸载函数原样透出 (0.235083ms)
+✔ 事件残缺时不炸：payload 缺失/paths 非数组给空数组，认不出的 type 按 leave 收 (0.119625ms)
+✔ F-1 回归：顶层 type 不算数，只有 payload.type 才算 phase (0.104916ms)
+✔ confirm：消息透传给 confirmDialog，返回 boolean (0.134167ms)
+✔ 13 条命令的命令名与入参键逐字对齐 Task 5 (0.788167ms)
+✔ inbox_list 的可选参数永远显式出现 (0.718416ms)
+✔ on 解包 payload，五个事件名与 Task 4 的 Rust 常量逐字相同 (0.145708ms)
+✔ 9 条 lan_* 命令的命令名与入参键逐字对齐 Task 7 (0.189375ms)
+✔ LAN 三事件名逐字对齐 supervisor (0.06525ms)
+✔ setLanSnapshot 整体换列表、不动 scanning 位 (0.918625ms)
+✔ upsertLanDevice 原位替换、新增追加尾部 (0.468958ms)
+✔ setFx 同键重放 seq 自增，clearFx 只清该键 (0.113667ms)
+✔ pushPending 同 id 覆盖不重复，popPending 按 id 移除并返回移除项 (0.105958ms)
+✔ setInvite 装/清两态 (0.067ms)
+✔ addDirect 打 via=lan，updateDirect 按 id 补丁 (0.089417ms)
+✔ timeline 归并 directs：同目标按 ts 排，失败直发排最后且带 via (0.11025ms)
+✔ setActivePeer 双写 host 与 source (0.049625ms)
+✔ initialState 的 M5 切片齐备 (0.095875ms)
+✔ initialState：未入网设备的第一帧不欠任何字段 (0.860709ms)
+✔ initialState.circle 带 lanError 位（F-4：局域网降级人话的落点，起态 null） (0.102959ms)
+✔ applyCircle 合并 lanError：有则显人话，缺省 null 覆盖回正常（F-4） (0.071208ms)
+✔ applyPeers 全量替换且不重排（排序是 Rust 侧唯一职责） (0.068958ms)
+✔ upsertInbox 按 receivedAt 升序插入，同 id 就地覆盖不重复 (0.306333ms)
+✔ setInbox 与先到事件竞态时既不抹条目也不造重复 (0.246583ms)
+✔ applyOutEvent 只合并已有卡片，绝不凭空造行（裁决 J） (0.14825ms)
+✔ queued 事件抹掉百分比：重排队或重启后不许留陈旧进度 (0.0775ms)
+✔ progressOf：只有分母与分子都在时才画进度，且封顶 1 (0.056083ms)
+✔ sentAt 只在 delivered 事件合并进来，后续事件不许抹掉它（F-2 回归） (0.08925ms)
+✔ setOutbox 保留同键进度，新键从零开始 (0.082709ms)
+✔ timeline：收件升序，未送达的发件项排在最后，peer 过滤只认 hostname (0.14325ms)
+✔ 角标只有一个源：peers 快照里的 unread (0.055083ms)
+✔ 恢复事实取或：事件与 circle_status 字段谁先到都算（裁决 C） (0.142209ms)
+✔ needsUpgrade：未知 kind 的条目显示原文摘要，不隐藏不报错 (0.049667ms)
+✔ setActive 与 setNotice 是最小的两个 setter (0.061458ms)
+✔ start()：一次拉齐四张表并绑定八个事件名 (1.860125ms)
+✔ circle:changed 复位 boot 时缓存的 ready：拉取赢不过装配，事件通道才救得回（F-7） (0.267834ms)
+✔ 未入网时不拉列表：NET_NOT_READY 是初始态，不是错误（裁决 K） (0.125625ms)
+✔ joined 而 ready 未起：pull 的三条 reject 全被吞掉，不写 notice 也不部分写表（裁决 K 的 reconnect 窗口） (0.179417ms)
+✔ 事件 → 状态：四条泵各自落到该落的地方，重复条目不重播 (0.521958ms)
+✔ 用户动作失败：人话进 notice，状态不动；下一次成功动作清掉它 (0.5775ms)
+✔ 发送失败：sendText 返回 false，人话进 notice，outbox 不产生卡片 (0.203375ms)
+✔ 发送成功：sendText 返回 true 且回包卡片进 outbox (0.273666ms)
+✔ createCircle 成功后补拉三张表，事件监听只注册一次 (0.346708ms)
+✔ 监听绑定容错：第一条 reject 不带崩 start，失败的那条在下一次 start 补绑 (0.304667ms)
+✔ send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新 (0.296375ms)
+✔ retry 用一次列表重取换「不在前端发明状态」 (0.167917ms)
+✔ saveTo 把保存面板给的绝对路径原样出界 (0.099125ms)
+✔ dismissBanner 只关横幅，不碰别的状态 (0.073041ms)
+✔ selectPeer 后自动 pull()：切会话触发一次列表重取，并双写来源面（M4-1/M5） (2.15025ms)
+✔ closePanel 回 null：会话流不是「全部设备视图」，是关掉抽屉 (0.113834ms)
+✔ 进入会话即读完它：面板关着不翻已读，重播不重发 (5.755792ms)
+✔ 后台标读失败：静默吞掉并把这条退回「已试集合」，下次状态变化再试 (4.12075ms)
+✔ 标读的回包就地翻转，角标由 Rust 补发的 peers:changed 收敛（裁决 F） (1.48425ms)
+✔ lanScan：扫描位先 true 后清、快照进位 (0.530625ms)
+✔ lanScan 失败：扫描位照样清（失败也要停波纹），人话进 notice (0.273792ms)
+✔ F-1 启动扫描：start() 发且只发一次扫描，发出时 scanning 已为 true、命令在途不清 (1.65275ms)
+✔ F-1 启动扫描失败：静默——只清位，不写 notice（裁决 K；降级人话归 circle.lanError） (1.4225ms)
+✔ F-3 pull 的第四腿：lan_peers 快照整表替换设备表——boot 与重取都走它，幽灵行被扫掉 (0.272083ms)
+✔ F-3 lan_peers 失败：pull 静默，设备表与前三腿都不动 (1.441875ms)
+✔ 局域网直发文本失败：directs 卡片转 failed 带 errorCopy，notice 只由 attempt 写一次，目标节点红脉冲 (0.215833ms)
+✔ 局域网直发成功：卡片转 sent，两次发送是两个 id（seq 递增，directs 不合并同行） (0.146666ms)
+✔ 局域网直发文件：kind 是 file、fileName 取路径尾段（会话流的文件卡片靠它画） (0.197ms)
+✔ resolvePending(id,false)：本地先收队列，再走 lanRejectPending；accept 通道不许被碰 (0.146291ms)
+✔ resolvePending(id,true)：accept 走 ipc.lanAcceptPending（收件行进会话由 EV_INBOX 泵负责，这里不再拉列表） (0.091541ms)
+✔ LAN 三路事件各自落位：EV_LAN 上设备、EV_LAN_PENDING 入队、EV_LAN_INVITE 装邀请、dismissInvite 清 (0.117458ms)
+✔ EV_INBOX 新行闪一次目标节点，重播不重复闪；EV_OUTBOX 失败给目标红脉冲 (0.145916ms)
+✔ clearFx 把动画位收掉（animationend 的出口） (0.14025ms)
+✔ lanInterconnect 的回包就地更新设备表（friend 位翻转即界面证据） (0.131125ms)
+✔ lanUnfriend 成功后本地翻 friend 位（命令回 ()，前端就地改这一位，不重拉快照） (0.134625ms)
+✔ setNoticeText：App 的邀请拦截写同一句 notice 通道（不另造文案位） (0.047959ms)
+ℹ tests 77
 ℹ suites 0
-ℹ pass 71
+ℹ pass 77
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 87.803709
+ℹ duration_ms 92.306208
 
 == ③ vite build
 
@@ -519,19 +532,19 @@ rendering chunks...
 computing gzip size...
 dist/index.html                   0.39 kB │ gzip:  0.26 kB
 dist/assets/index-BEhIqaLb.css   11.52 kB │ gzip:  3.36 kB
-dist/assets/index-BvdfPzxr.js   107.22 kB │ gzip: 38.00 kB
+dist/assets/index-CmancIRu.js   107.70 kB │ gzip: 38.11 kB
 
-✓ built in 65ms
+✓ built in 63ms
 
 == ④ gzip 体积门（复用 M2 的 G-UI）
      274  index.html
     3374  assets/index-BEhIqaLb.css
-   37498  assets/index-BvdfPzxr.js
-GZIP_TOTAL=41146
-UI BUDGET PASS: 41146B < 204800B（依赖只有 vue 本体，无组件库）
+   37601  assets/index-CmancIRu.js
+GZIP_TOTAL=41249
+UI BUDGET PASS: 41249B < 204800B（依赖只有 vue 本体，无组件库）
 
 == ⑤ release 构建（custom-protocol）
    Compiling app v0.1.0 (/Users/alleyfrost/projects/apps/os-chat/crates/app)
-    Finished `release` profile [optimized] target(s) in 18.76s
+    Finished `release` profile [optimized] target(s) in 21.82s
 
 M5 LAN_E2E PASS: 五步全绿

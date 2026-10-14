@@ -142,10 +142,16 @@ spec 的阈值与 M2/M4 范围划分未动（第四处只扩 events 清单，属
 
 M5 的自动门与归档不另立文档，登记在这里（本文档是各里程碑门读数的连续台账）：
 
-- **五步集成门 `scripts/m5/lan_e2e.sh`：`M5 LAN_E2E PASS`（fx 光圈形状修复后复跑）**——
-  ① `cargo test --workspace` 32 个 suite 全 ok；② node --test 71 条 fail 0；③ vite build；
-  ④ G-UI 复量 `GZIP_TOTAL=41146 < 204800`（fx 修复前首跑为 41140，+6B 是 `.dev-node.lan .fx` 一条规则）；
-  ⑤ release（custom-protocol）编译 18.76s（增量；首跑 38.07s）。
+- **五步集成门 `scripts/m5/lan_e2e.sh`：`M5 LAN_E2E PASS`（终审修复轮后在最终 HEAD 复跑）**——
+  ① `cargo test --workspace` 32 个 suite 全 ok（app lib 54 条，终审轮净增 7）；② node --test 77 条 fail 0（净增 6）；③ vite build；
+  ④ G-UI 复量 `GZIP_TOTAL=41249 < 204800`（演进：41140 首跑 → 41146 fx 光圈形状 +6B → 41249 终审修复轮 → 41249 复评残余 key 修复后同值复跑）；
+  ⑤ release（custom-protocol）编译 21.82s（增量；首跑 38.07s）。
+- **终审（全分支评审 d456261..e658c49）：CHANGES_REQUESTED → 一轮修复（`647c1e0` Rust + `4012e06` 前端）→ 窄复评 APPROVED**——
+  4 Important（boot 扫描 UI 不可见、Device 事件抹 unread、`lan_peers` 孤儿无自愈、`lan_error` 缺字段）
+  + 5 Minor（自我波纹 seq 重挂、扫描轮原子捕获、死代码清、超长文本专属文案、重复 id 孤儿 blob 即清）全部 ADDRESSED；
+  2 Minor 裁决接受不修（pong ip 回显语义偏差无行为后果、注册表无上限受实际网络约束）。
+  复评残余的 Vue 重复 key 警告另补 `2088b05`。评审/修复/复评三件套在
+  `.superpowers/sdd/2026-10-14-m5-lan-radial-ui/`（`final-review.md`、`final-fix-report.md`）。
 - **M2 G1–G7 回归复跑：`EXIT=0`、`INTEGRATION PASS`、`GATES: G1 G2 G7 G3 G4 G6 G5`**（口径同 §2）。
 - **G8 交叉编译门：`DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0`**（rustc 1.96.1；OrbStack 起 docker 后跑）。
 - **G9** = workspace 测试，与 lan_e2e 步骤①同源，不重复跑。
