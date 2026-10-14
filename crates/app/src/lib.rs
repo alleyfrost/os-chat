@@ -57,7 +57,7 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
 
-    // —— 数据目录与 AppState（M3a spec §3.1）。桌面分支一字未动 ——
+    // —— 数据目录与 AppState（M3a spec §3.1）。桌面语句文本逐字保留，只是各贴了一条 cfg 属性（C-7 的语法代价）——
     // 数据目录拿不到就直接退出：回落 cwd 会把 oschat.toml 写进「碰巧的当前目录」，
     // 用户下次换目录启动就变成「我明明建过圈子怎么没了」。这属于不可恢复的启动前提。
     #[cfg(not(target_os = "android"))]
@@ -189,6 +189,8 @@ pub fn run() {
             #[cfg(not(target_os = "android"))]
             let s = exit_state.clone();
             // Android：setup 没走完（槽空）就没有装配可收尾——直接 return，不许拿空句柄跑 shutdown。
+            // 槽为空只可能是 setup 在写槽之前就 exit(1) 或 panic，所以这条 return 是防御不是竞态出口：
+            // 真走到这里，进程要么已经死了，要么压根没有 plane 可收。
             #[cfg(target_os = "android")]
             let s = {
                 let slot = slot_for_run.lock().unwrap_or_else(|e| e.into_inner());
