@@ -200,8 +200,10 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   权限那条读数也按新脚本的取法复核过：`merged_manifest/`（`intermediates/merged_manifest/universalDebug/processUniversalDebugMainManifest/AndroidManifest.xml`）
   与 `merged_manifests/`（`…/universalDebug/processUniversalDebugManifest/AndroidManifest.xml`）两份 manifest 的 `<uses-permission>` 集合
   **同为上面那两条**，所以钉单数目录不改变这条结论。
-  ⇒ 这组读数**打在最新源码上**：到本轮行号对齐为止，`983eb3e` 之后 HEAD 只推进了文档（`832b446` 登记本台账与清单、`adc4a4a`/`b9430bc` 做对齐），没有源码提交；
-  门脚本再起 fix 轮的话，本节行号与指纹读数都要按那一轮的新归档重数。
+  ⇒ 这组读数**打在门脚本 `983eb3e` 版 + 当时的源码树上**。其后的 `046b13d`（Task 6 复评 Minor）只改门脚本里两条断言的写法
+  （`echo|grep -q` 换 here-string 防 SIGPIPE 假红）与注释，**没动 ①-③ 的构建命令、也没动桌面码**（`git diff 983eb3e 046b13d` 实证单文件、
+  构建命令行逐字未变）⇒ 归档 75 行仍是 `983eb3e` 那轮的产物，本节的归档读数与指纹照旧对得上，只有脚本自身的行号引用不跟着漂（见上）。
+  门脚本若起新一轮改动**动了构建或断言输出**，装机前照清单 §0 第 1 步重跑，本节整节按新归档重对。
 - debug APK：`crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`，
   gate.txt:65 的 `ls -lh` = **1.2G**（gate.txt:71 的 `stat` 逐字 = 1,268,719,458 B），apksigner verify 过签。
   **尺寸比 Task 2 那轮的 ≈638 MB 翻了一倍**——不是新构建变胖：中央目录记到的内容合计 638,422,935 B
