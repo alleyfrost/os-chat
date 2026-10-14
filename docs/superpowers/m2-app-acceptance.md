@@ -168,6 +168,7 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
 
 - `scripts/m3/android_apk.sh`：四步全绿 @ HEAD `983eb3e`（2026-10-14；APK 构建 18:14:23，归档 `gate.txt` 落盘 18:15:16 = 该脚本入仓的同一时刻；
   归档里「三条断言 :66-70 → 指纹 :71-73 → 末行 PASS :75」这个行序本身就是 `983eb3e` 版脚本的形状）。
+  本节出现的 `android_apk.sh:NN` **都按这一版（= 产出这份归档的那版）脚本数**；脚本若再被改，行号要按新一轮归档重数。
   归档在 `docs/superpowers/capture/m3-2026-10-14/gate.txt`（**75 行**），下面的读数**逐字抄该文件**（冒号后是 gate.txt 的行号）：
   ① 预检 `openjdk version "17.0.20.1" 2026-08-18`（:3）、`compileSdk=37 apksigner=…/build-tools/37.0.0/apksigner`（:4）；
   ② vite `vite v8.3.4` / 27 modules / `✓ built in 57ms`（:11 / :13 / :20）；
@@ -198,7 +199,8 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   权限那条读数也按新脚本的取法复核过：`merged_manifest/`（`intermediates/merged_manifest/universalDebug/processUniversalDebugMainManifest/AndroidManifest.xml`）
   与 `merged_manifests/`（`…/universalDebug/processUniversalDebugManifest/AndroidManifest.xml`）两份 manifest 的 `<uses-permission>` 集合
   **同为上面那两条**，所以钉单数目录不改变这条结论。
-  ⇒ 这组读数**打在最新源码上**：`983eb3e` 之后 HEAD 只推进了文档（`832b446` 登记本台账与清单、本轮做行号对齐），没有源码提交。
+  ⇒ 这组读数**打在最新源码上**：到本轮行号对齐为止，`983eb3e` 之后 HEAD 只推进了文档（`832b446` 登记本台账与清单、`adc4a4a`/`b9430bc` 做对齐），没有源码提交；
+  门脚本再起 fix 轮的话，本节行号与指纹读数都要按那一轮的新归档重数。
 - debug APK：`crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`，
   gate.txt:65 的 `ls -lh` = **1.2G**（gate.txt:71 的 `stat` 逐字 = 1,268,719,458 B），apksigner verify 过签。
   **尺寸比 Task 2 那轮的 ≈638 MB 翻了一倍**——不是新构建变胖：中央目录记到的内容合计 638,422,935 B
@@ -229,10 +231,11 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   Task 6 的 `cargo tauri android build --apk --debug --target aarch64 --features custom-protocol` 绿，
   且链接期证据在案：tauri-cli 逐条打印 `libapp.so requires shared lib`，其中含 **`liblog.so`**（gate.txt:46 / :56）——
   Task 3 那条「cargo check 只编译不链接」的 ⚠️ 由此销案，`crates/app/build.rs` 无需改动。不存在「check 过了跑不起来」的中间态。
-- 桌面回归（Task 6 交付时实跑，编排者又在 `832c953` 上复跑一次）：`bash scripts/m5/lan_e2e.sh` → **`M5 LAN_E2E PASS`**
-  （五步全绿，含 `GZIP_TOTAL=41277 < 204800B`；留痕 `.superpowers/sdd/2026-10-14-m3-android/progress.md`）。
-  本轮门跑在 `983eb3e`，而这三个提交都不动桌面行为——`832c953` 只改 `dto.rs` 的一条注释、
-  `aa5523d` 与 `983eb3e` 只改/移动门脚本本体，故这轮没有重跑它，上面那条 PASS 照旧成立。
+- 桌面回归：`bash scripts/m5/lan_e2e.sh` → **`M5 LAN_E2E PASS`**（五步全绿，含 `GZIP_TOTAL=41277 < 204800B`）。
+  留痕在 `.superpowers/sdd/2026-10-14-m3-android/progress.md`：`832c953` 上单独复跑过一次，
+  「判据 1 的四道离线门（HEAD `983eb3e`，编排者亲跑，一次记全）」那一节又把它与本轮门一起记为同一时点的 PASS。
+  两种读法结论一样——覆盖面够：`832c953` 只改 `dto.rs` 的一条注释（`git show --stat` 实证单文件）、
+  `aa5523d` 与 `983eb3e` 只改/移动门脚本本体，三个提交都不动桌面行为。
 - **真机清单 U48–U55：`docs/superpowers/m3-acceptance.md`——已成文、尚未跑**。
   本清单要 **Mac×1 + 手机×1 两台真实设备**、同一 Wi-Fi，跑前 `bash scripts/m3/android_apk.sh` 全绿才算基线；
   用户 2026-10-14 关闭了手机 USB 调试，**装机（`adb install`）与 U48–U55 的判定栏回填顺延到重连之后**。
