@@ -59,11 +59,14 @@ body {
 .shell[data-platform='macos'] { --inset: 84px; }
 .shell[data-platform='windows'],
 .shell[data-platform='linux'],
+.shell[data-platform='android'],
 .shell[data-platform='unknown'] { --inset: 14px; }
 
-/* Linux / 未知：没有系统毛玻璃，自己给一块深灰渐变底（spec §7 退化路径）。
+/* Linux / Android / 未知：没有系统毛玻璃，自己给一块深灰渐变底（spec §7 退化路径）。
+   Android 也在这条里（M3a spec §3.3）：data-platform 串来自 std::env::consts::OS，手机上就是 "android"。
    Windows 不在这条里：acrylic 已经在 Rust 侧贴过底，再盖一层就把毛玻璃糊死了。 */
 .shell[data-platform='linux'],
+.shell[data-platform='android'],
 .shell[data-platform='unknown'] {
   background: linear-gradient(160deg, #1b1f26 0%, #12151a 46%, #0d0f13 100%);
 }

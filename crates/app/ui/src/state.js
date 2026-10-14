@@ -27,6 +27,8 @@ export function initialState() {
       errorCopy: null,
       // F-4（spec §9）：局域网面降级人话（表驱动一句，非上游原文）。null = 局域网可用。
       lanError: null,
+      // M3a（spec §4）：Android 另存灰掉的成品句（Rust saveBlocked 下发，有无即入口态）。null = 桌面。
+      saveBlocked: null,
     },
     peers: [],
     inbox: [],

@@ -38,6 +38,11 @@ const SAVE_WRITE_FAILED: &str = "没能保存到这个位置，目标位置写�
 // M5 局域网面两句：邀请门（未入圈 ≠ 无匹配码，出路不同）与直发文件源校验。
 const NEED_CIRCLE_FIRST: &str = "你还没加入圈子——先创建或加入一个圈子，才能邀请别人进来";
 const NO_FILE_TO_SEND: &str = "要发送的文件不存在或已被移动，请重新选择";
+// M3a（spec §4 勘误后）：Android 没有「另存到公开目录」的出口（MediaStore 归 M3b）。
+// 前端入口由 circle_status.saveBlocked 灰掉；这条常量是兜底门（绕过 UI 直调 IPC 也是同一句人话），
+// 经 dto.rs 的 save_blocked_for 上屏——不进 ShareToken 协议表（那是分享线协议，UI 门不塞协议枚举）。
+pub(crate) const SAVE_NOT_ON_ANDROID: &str =
+    "本机不支持另存到公共目录——文件保留在收件箱（应用私有目录）里，导出到系统目录要等后续版本";
 
 /// `ShareError` → 人话：只用 token，`detail`（上游原文）进日志（spec §9）。
 fn share_msg(ctx: &str, e: &ShareError) -> String {
@@ -358,6 +363,10 @@ pub async fn outbox_retry(
 /// 检查两道：`blob_source`（纯函数）+ `outside_data_dir`（解析后再比，要读文件系统，见其注释）；Step 1 各有表。
 #[tauri::command]
 pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Result<(), String> {
+    // M3a spec §4：Android 上另存无出口。UI 入口已灰，这里兜底——绕过界面的调用拿同一句话。
+    if std::env::consts::OS == "android" {
+        return Err(SAVE_NOT_ON_ANDROID.to_string());
+    }
     let hub = state.hub()?;
     let row = hub
         .store

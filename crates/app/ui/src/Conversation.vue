@@ -48,6 +48,12 @@ function snippet(raw) {
 }
 
 async function saveAs(row) {
+  // M3a spec §4：入口态由 Rust 下发的 saveBlocked 决定——前端不判平台、不写文案（裁决 3）。
+  // 在场就只出 notice 不弹系统选择器（「不弹选择器」是 spec 明写口径）。
+  if (state.circle.saveBlocked) {
+    store.setNoticeText(state.circle.saveBlocked)
+    return
+  }
   const dest = await host.chooseDest(row.fileName || row.id)
   if (dest) await store.saveTo(row.id, dest)
 }
