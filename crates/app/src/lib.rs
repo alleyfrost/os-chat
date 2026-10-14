@@ -7,6 +7,7 @@
 
 pub mod commands;
 pub mod dto;
+pub mod lan;
 pub mod state;
 pub mod supervisor;
 

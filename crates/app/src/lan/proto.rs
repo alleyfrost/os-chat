@@ -1,0 +1,149 @@
+//! LAN 帧：UDP（裸 JSON，数据报即边界）与 TCP（u16 BE 长度前缀 + JSON）共用一个枚举。
+//! 解析失败绝不 panic：UDP 侧回 None（丢弃 + debug 留痕，payload 不进日志），
+//! TCP 侧回 io::Error(InvalidData)——直连会话随即终止，坏帧不许当半条消息往下走。
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+pub const PROTO_V1: u8 = 1;
+/// TCP 单帧上限。长度前缀是 u16，65535 本就是天花板——这条常量钉的是「协议意图」，
+/// 校验分支因此恒等于 `len == 0` 拒绝（0 是心跳/空帧的暗号，我们不用）。
+const MAX_FRAME: usize = 64 * 1024;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum LanFrame {
+    Ping { v: u8, host: String, disp: String },
+    Pong { v: u8, host: String, disp: String, ip: String, tcp: u16 },
+    Bye { v: u8, host: String },
+    Hello { v: u8, host: String, disp: String },
+    /// kind: "text"（body 必 Some）| "file"（name/size 必给，body 为 None，字节随后走裸流）
+    Msg {
+        v: u8,
+        id: String,
+        kind: String,
+        body: Option<String>,
+        name: Option<String>,
+        size: i64,
+    },
+    Ack { v: u8, id: String, ok: bool },
+    Invite { v: u8, host: String, disp: String, network_name: String, code: String },
+}
+
+pub fn udp_encode(f: &LanFrame) -> Vec<u8> {
+    serde_json::to_vec(f).expect("LanFrame 恒可序列化")
+}
+
+pub fn udp_decode(bytes: &[u8]) -> Option<LanFrame> {
+    match serde_json::from_slice::<LanFrame>(bytes) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            tracing::debug!("lan udp 帧丢弃: {e}");
+            None
+        }
+    }
+}
+
+pub async fn write_frame<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    f: &LanFrame,
+) -> std::io::Result<()> {
+    let body = serde_json::to_vec(f)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let len = u16::try_from(body.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "frame too big"))?;
+    w.write_all(&len.to_be_bytes()).await?;
+    w.write_all(&body).await?;
+    w.flush().await
+}
+
+pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<Option<LanFrame>> {
+    // read_exact 而非 read：半截头（1 字节）自己凑不齐，UnexpectedEof 即「对端没了」，
+    // 与「帧坏了一半」在下文分两档归因——头缺是 EOF，体缺是 InvalidData。
+    let mut head = [0u8; 2];
+    match r.read_exact(&mut head).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u16::from_be_bytes(head) as usize;
+    if len == 0 || len > MAX_FRAME {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "frame length illegal",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body).await.map_err(|e| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "frame truncated")
+        }
+        other => other.into(),
+    })?;
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("frame json: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn udp_roundtrip_and_bad_frames_none() {
+        let f = LanFrame::Ping { v: PROTO_V1, host: "dev-1".into(), disp: "MBA".into() };
+        assert_eq!(udp_decode(&udp_encode(&f)), Some(f));
+        assert_eq!(udp_decode(b"not json"), None);
+        assert_eq!(udp_decode(b"{}"), None, "缺字段");
+        assert_eq!(
+            udp_decode(br#"{"t":"ping","v":1,"host":"a","disp":"b","extra":1}"#)
+                .map(|x| matches!(x, LanFrame::Ping { .. })),
+            Some(true),
+            "多余字段要能容忍"
+        );
+    }
+
+    #[tokio::test]
+    async fn tcp_frame_len_prefix_roundtrip_and_eof() {
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        let frame = LanFrame::Ack { v: PROTO_V1, id: "x1".into(), ok: true };
+        write_frame(&mut client, &frame).await.unwrap();
+        assert_eq!(read_frame(&mut server).await.unwrap(), Some(frame));
+        drop(client);
+        assert_eq!(read_frame(&mut server).await.unwrap(), None, "EOF 干净返回 None");
+    }
+
+    #[tokio::test]
+    async fn tcp_garbage_tag_is_invalid_data() {
+        use tokio::io::AsyncWriteExt;
+        let (mut client, mut server) = tokio::io::duplex(64);
+        client.write_all(&(2u16).to_be_bytes()).await.unwrap();
+        client.write_all(b"{}").await.unwrap();
+        drop(client);
+        let e = read_frame(&mut server).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn tcp_zero_length_is_invalid_data() {
+        use tokio::io::AsyncWriteExt;
+        let (mut client, mut server) = tokio::io::duplex(64);
+        client.write_all(&0u16.to_be_bytes()).await.unwrap();
+        drop(client);
+        let e = read_frame(&mut server).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "长度 0 必须被拒");
+    }
+
+    #[tokio::test]
+    async fn tcp_truncated_body_is_invalid_data() {
+        use tokio::io::AsyncWriteExt;
+        let (mut client, mut server) = tokio::io::duplex(64);
+        // 声明 10 字节却只喂 3 就关闭：read_exact 的 UnexpectedEof 必须归一成 InvalidData，
+        // 而不是把半截流当成干净 EOF（那会让直连服务端悄悄丢一条其实损坏的消息）。
+        client.write_all(&10u16.to_be_bytes()).await.unwrap();
+        client.write_all(b"abc").await.unwrap();
+        drop(client);
+        let e = read_frame(&mut server).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "截断体要报错不是吞掉");
+    }
+}
