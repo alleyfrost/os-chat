@@ -8,6 +8,10 @@ export const EV_INBOX = 'inbox:new'
 export const EV_OUTBOX = 'outbox:state'
 export const EV_RECOVERED = 'store:recovered'
 export const EV_CIRCLE = 'circle:changed'
+// M5：局域网面三条（与 supervisor 的 EV_LAN* 常量逐字同）。
+export const EV_LAN = 'lan:device'
+export const EV_LAN_PENDING = 'lan:pending'
+export const EV_LAN_INVITE = 'lan:invite'
 
 // spec §7 的分页口径。与 Rust 侧 `commands::PAGE` 同值——两边各自单源会漂移，
 // 所以这条常量只被 ipc.js 导出一次，测试逐字钉住（ipc.test.js 第二条）。
@@ -30,6 +34,16 @@ export function makeIpc({ invoke, listen }) {
     outboxList: () => invoke('outbox_list', {}),
     outboxRetry: (id, target) => invoke('outbox_retry', { id, target }),
     saveTo: (id, dest) => invoke('save_to', { id, dest }),
+    // M5 九条（参数键 = Rust 命令形参的 camelCase 映射，ipc.test.js 逐字钉）
+    lanScan: () => invoke('lan_scan', {}),
+    lanPeers: () => invoke('lan_peers', {}),
+    lanInterconnect: (host) => invoke('lan_interconnect', { host }),
+    lanUnfriend: (host) => invoke('lan_unfriend', { host }),
+    lanSendText: (host, body) => invoke('lan_send_text', { host, body }),
+    lanSendFile: (host, path) => invoke('lan_send_file', { host, path }),
+    lanAcceptPending: (id) => invoke('lan_accept_pending', { id }),
+    lanRejectPending: (id) => invoke('lan_reject_pending', { id }),
+    lanInvite: (host) => invoke('lan_invite', { host }),
     on: (event, handler) => listen(event, ({ payload }) => handler(payload)),
   }
 }

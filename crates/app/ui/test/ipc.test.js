@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, PAGE } from '../src/ipc.js'
+import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, PAGE } from '../src/ipc.js'
 
 // Task 5 那张表的前端镜像：命令名 + JS 键逐字钉死。
 // 这条测试是整个前端的契约门——键名拼错在运行期只会变成「参数缺失」，
@@ -90,4 +90,36 @@ test('on 解包 payload，五个事件名与 Task 4 的 Rust 常量逐字相同'
     [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE],
     ['peers:changed', 'inbox:new', 'outbox:state', 'store:recovered', 'circle:changed'],
   )
+})
+
+// M5 T8：九条局域网命令的名字与参数键逐字钉（镜像 Rust commands.rs 的 snake_case 参数名）。
+test('9 条 lan_* 命令的命令名与入参键逐字对齐 Task 7', async () => {
+  const calls = []
+  const ipc = makeIpc({
+    invoke: (cmd, args) => { calls.push([cmd, args]); return Promise.resolve([]) },
+    listen: () => Promise.resolve(() => {}),
+  })
+  await ipc.lanScan()
+  await ipc.lanPeers()
+  await ipc.lanInterconnect('lan-1')
+  await ipc.lanUnfriend('lan-1')
+  await ipc.lanSendText('lan-1', 'hi')
+  await ipc.lanSendFile('lan-1', '/tmp/a.bin')
+  await ipc.lanAcceptPending('lt-1')
+  await ipc.lanRejectPending('lt-1')
+  await ipc.lanInvite('lan-1')
+  assert.deepEqual(calls.map(([c]) => c), [
+    'lan_scan', 'lan_peers', 'lan_interconnect', 'lan_unfriend',
+    'lan_send_text', 'lan_send_file', 'lan_accept_pending', 'lan_reject_pending', 'lan_invite',
+  ])
+  assert.deepEqual(calls.map(([, a]) => a), [
+    {}, {}, { host: 'lan-1' }, { host: 'lan-1' },
+    { host: 'lan-1', body: 'hi' }, { host: 'lan-1', path: '/tmp/a.bin' },
+    { id: 'lt-1' }, { id: 'lt-1' }, { host: 'lan-1' },
+  ])
+})
+
+// 三条局域网事件名与 supervisor 的 EV_LAN* 常量逐字同。
+test('LAN 三事件名逐字对齐 supervisor', () => {
+  assert.deepEqual([EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE], ['lan:device', 'lan:pending', 'lan:invite'])
 })

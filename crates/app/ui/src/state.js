@@ -27,6 +27,14 @@ export function initialState() {
     peers: [],
     inbox: [],
     outbox: [],
+    // —— M5 局域网面切片（LanPeerDto 原样 camelCase）
+    lan: { devices: [], scanning: false },
+    pending: [],           // PendingDto 队列（弹窗串行消费）
+    invite: null,          // InviteDto | null
+    directs: [],           // 一次性直发卡片：{id,target,kind,text?,fileName?,state,via:'lan',errorCopy?,ts}
+    fx: {},                // hostname | '__self' -> {kind:'ripple'|'flash'|'fail', seq}
+    activeSource: 'circle', // 'circle' | 'lan'——Composer 的发送路由就认这一个位
+    onboardName: '',       // Scene 浮层与入圈邀请共用（顶栏输入搬进来）
   }
 }
 
@@ -149,6 +157,68 @@ export function setActive(s, peer) {
   s.active = peer
 }
 
+// —— M5：局域网面 reducer（口径注释与 Rust 侧一一对应）
+
+// 快照整体换 devices——`scanning` 位不动：清位是 scan promise 落定（store 侧 finally）的职责。
+export function setLanSnapshot(s, list) {
+  s.lan = { devices: list, scanning: s.lan.scanning }
+}
+
+export function setLanScanning(s, b) {
+  s.lan = { ...s.lan, scanning: !!b }
+}
+
+// 事件驱动的单机更新：同 hostname **原位替换**（顺序变了用户会以为设备跳动），新设备追加尾部。
+export function upsertLanDevice(s, d) {
+  const i = s.lan.devices.findIndex((x) => x.hostname === d.hostname)
+  if (i >= 0) s.lan.devices[i] = d
+  else s.lan.devices.push(d)
+}
+
+// fx 是纯视觉脉冲：同键重放 seq 自增（Vue 按 :key 重挂才重播动画）。
+export function setFx(s, key, kind) {
+  const prev = s.fx[key]
+  s.fx[key] = { kind, seq: prev ? prev.seq + 1 : 1 }
+}
+
+export function clearFx(s, key) {
+  delete s.fx[key]
+}
+
+// pending 队列：同 id 覆盖（重发的帧带新 size），不重复入队。
+export function pushPending(s, p) {
+  const i = s.pending.findIndex((x) => x.id === p.id)
+  if (i >= 0) s.pending[i] = p
+  else s.pending.push(p)
+}
+
+// 按 id 移除并返回移除项；不在队里返回 undefined（超时清理与用户点击会赛跑，谁先到谁拿走）。
+export function popPending(s, id) {
+  const i = s.pending.findIndex((x) => x.id === id)
+  if (i < 0) return undefined
+  return s.pending.splice(i, 1)[0]
+}
+
+export function setInvite(s, p) {
+  s.invite = p ?? null
+}
+
+// 直发卡片：`via:'lan'` 由 reducer 盖章（会话流渲染靠它画「局域网直连」chip），调用方不手写。
+export function addDirect(s, r) {
+  s.directs.push({ ...r, via: 'lan' })
+}
+
+export function updateDirect(s, id, patch) {
+  const i = s.directs.findIndex((r) => r.id === id)
+  if (i >= 0) Object.assign(s.directs[i], patch)
+}
+
+// 面板双写：目标 + 来源面。Composer 只看 activeSource 这一个位路由发送。
+export function setActivePeer(s, host, source) {
+  s.active = host
+  s.activeSource = source
+}
+
 export function setNotice(s, msg) {
   s.notice = msg ?? null
 }
@@ -165,6 +235,12 @@ export function timeline(s, peer = s.active) {
   for (const r of s.outbox) {
     if (peer !== ALL && r.target !== peer) continue
     items.push({ key: `out:${r.id}:${r.target}`, dir: 'out', ts: r.sentAt ?? MAX_TS, row: r })
+  }
+  // M5：一次性直发也进会话流（右栏语义「你和这台设备的往来」不分面）。
+  // ts 是本地发送时刻——直发没有服务端送达回执的时间戳可给。
+  for (const r of s.directs) {
+    if (peer !== ALL && r.target !== peer) continue
+    items.push({ key: `direct:${r.id}`, dir: 'direct', ts: r.ts ?? MAX_TS, row: r })
   }
   items.sort((a, b) => a.ts - b.ts)
   return items
