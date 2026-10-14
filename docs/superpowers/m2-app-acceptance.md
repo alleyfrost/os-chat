@@ -150,8 +150,8 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   4 Important（boot 扫描 UI 不可见、Device 事件抹 unread、`lan_peers` 孤儿无自愈、`lan_error` 缺字段）
   + 5 Minor（自我波纹 seq 重挂、扫描轮原子捕获、死代码清、超长文本专属文案、重复 id 孤儿 blob 即清）全部 ADDRESSED；
   2 Minor 裁决接受不修（pong ip 回显语义偏差无行为后果、注册表无上限受实际网络约束）。
-  复评残余的 Vue 重复 key 警告另补 `2088b05`。评审/修复/复评三件套在
-  `.superpowers/sdd/2026-10-14-m5-lan-radial-ui/`（`final-review.md`、`final-fix-report.md`）。
+  复评残余的 Vue 重复 key 警告另补 `2088b05`。评审/修复/复评的原文是当时的 SDD 草稿（`.superpowers/` 被 git-ignored、不入仓），
+  仓内可查的锚只有上面这三个哈希——要读结论就看这行本身，别去仓里翻那些文件。
 - **M2 G1–G7 回归复跑：`EXIT=0`、`INTEGRATION PASS`、`GATES: G1 G2 G7 G3 G4 G6 G5`**（口径同 §2）。
 - **G8 交叉编译门：`DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0`**（rustc 1.96.1；OrbStack 起 docker 后跑）。
 - **G9** = workspace 测试，与 lan_e2e 步骤①同源，不重复跑。
@@ -166,7 +166,8 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
 
 ## 9. M3a（Android）门读数与 M0 条件 (a) 闭环
 
-- `scripts/m3/android_apk.sh`：四步全绿 @ HEAD `99ebac0`，跑的是**出厂那版脚本**（`046b13d`，101 行；整轮输出落盘 2026-10-14 18:38:12）。
+- `scripts/m3/android_apk.sh`：四步全绿 @ HEAD `99ebac0`，跑的是**出厂那版脚本**（`046b13d`，101 行）。
+  整轮输出的落盘时刻（18:38:12）只有编排者的操作记录，**档里查不到**——归档内唯一可核的时间是 :72 里 SO 的 mtime `Oct 14 18:38:04 2026`。
   归档里「三条断言 :66-70 → 指纹 :71-73 → 末行 PASS :75」这个行序，与出厂脚本逐一对得上：JNI 计数在脚本 `:66`、
   打印在它下一行的 echo（`:67`），指纹两条命令在 `:97`（stat）/ `:98`（shasum）。
   本节出现的 `android_apk.sh:NN` **都按出厂这一版数**——归档与引用同源，不再有「归档出自旧版、行号按新版数」的两套口径；
@@ -250,7 +251,7 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   **41277 与 §8 的 41249 的对账**：§8 那个 `GZIP_TOTAL=41249` 出自 M5 轮的归档 `docs/superpowers/capture/m5-2026-10-14/lan-e2e.txt`
   （`lan-e2e.txt:543` 就是它的 GZIP_TOTAL 行，不是 gate.txt 的行号），本节的 `41277` 是 M3a 这轮重跑的读数——**两个时点、同一条 <204800B 门、都过**，
   后者不修正前者；两数之差本轮没有核过的成因，不编。
-- 离线四门同轮读数（HEAD `99ebac0`，编排者亲跑，2026-10-14 18:38 之后一次记全）：
+- 离线四门同轮读数（HEAD `99ebac0`，编排者亲跑，一次记全）：
   `bash scripts/m3/android_apk.sh` 末行 PASS（见上）· `bash scripts/m5/lan_e2e.sh` 五步 PASS（见上）·
   `cargo test --workspace` **215 passed / 0 failed、0 warning**（其中 `cargo test -p app --lib` 那 60 条是 Android 装配面的门）·
   `node --test`（`crates/app/ui`）**79 pass / 0 fail**。
