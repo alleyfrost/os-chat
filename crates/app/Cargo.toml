@@ -10,7 +10,10 @@ edition = "2021"
 
 [lib]
 name = "app"
-crate-type = ["lib"]
+# cdylib 是 Android 的唯一出口：tauri-cli 打包时找 target/<triple>/debug/libapp.so 给 gradle 塞进
+# jniLibs，纯 ["lib"] 只出 .rlib，构建就在「Library artifact not found」上停住（M3a Task 2 实证）。
+# lib 必须留着——桌面 bin 与 `cargo test -p app --lib` 靠它链接；staticlib 是 tauri 移动模板的同源配方。
+crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 # 生产构建必须显式开这条：tauri-macros 里 `dev = cfg!(not(feature = "custom-protocol"))`，
