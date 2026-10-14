@@ -183,8 +183,8 @@ async function leave() {
       <div class="core-wrap">
         <div class="ripple" :class="{ scanning: state.lan.scanning }">
           <template v-if="rippleOn">
-            <i class="ripple-layer" :key="selfSeq"></i>
-            <i class="ripple-layer delay" :key="selfSeq" @animationend="selfRippleEnd"></i>
+            <i class="ripple-layer" :key="'a' + selfSeq"></i>
+            <i class="ripple-layer delay" :key="'b' + selfSeq" @animationend="selfRippleEnd"></i>
           </template>
         </div>
         <button class="core" :class="{ on: state.circle.ready }" @click="settings = !settings">
