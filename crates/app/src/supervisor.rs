@@ -111,10 +111,15 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
         }
         LoadOutcome::Ok(c) => c,
     };
+    // M5 Task 1：库由启动点先开（Task 6 的 launch 安装）；plane 只收注入的 Arc，绝不再开第二次。
+    // 取库放在起网之前：中间态（尚无安装点）报错时没有任何已起资源要收尾。
+    let store = state
+        .store()
+        .ok_or_else(|| "本机记录库未能打开，请先修复数据目录后重试".to_string())?;
     let osnet = start_osnet(&cfg, HeartbeatConfig::from_env())
         .await
         .map_err(|e| friendly_osnet(&e, &cfg.hostname))?;
-    let plane = match SharePlane::attach(&osnet, &cfg, &dir).await {
+    let plane = match SharePlane::attach_with_store(&osnet, &cfg, store.clone()).await {
         Ok(p) => p,
         Err(msg) => {
             // 已起的 osnet 必须收掉（上面那段注释）。Arc<Osnet> 在这里还没进 Hub，直接交出唯一一份。
@@ -128,8 +133,8 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
         }
     };
     // 泵只拿内层 Arc（裁决 A）：engine/store/outbox 都是 Hub 字段的克隆，不是 Arc<Osnet> 的克隆。
+    // store 是启动点注入的那一份（M5 Task 1）——恢复事实也在那个点报，这里不再读 plane.recovered。
     let engine = osnet.engine.clone();
-    let store = plane.store.clone();
     // 三个接收器**各取一份**，然后按值交给泵。`peer_events()` 每次调用返回一个新订阅者
     // （`ControlEngine::events()` 内部就是 `subscribe()`），不要再 `resubscribe` 一次；
     // `plane.inbox_rx`/`out_rx` 还要留在 SharePlane 槽里（Task 3 的 store 单源钉测依赖 plane 活着），
@@ -138,11 +143,6 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     let inbox_rx = plane.inbox_rx.resubscribe();
     let out_rx = plane.out_rx.resubscribe();
 
-    state.set_recovered(plane.recovered);
-    if plane.recovered {
-        // 裁决 C：事件 + circle_status.recovered 字段同时给，取或。
-        emit_event(handle, EV_RECOVERED, ());
-    }
     let hub = Arc::new(Hub {
         cfg,
         osnet,

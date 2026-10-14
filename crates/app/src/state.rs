@@ -27,6 +27,9 @@ pub struct Inner {
     pub hub: Mutex<Option<Arc<Hub>>>,
     /// 分享面活体：收尾必须走 `SharePlane::stop` 的 outbox→server→prune 固定次序（Task 4 接线）。
     pub plane: Mutex<Option<osshare::plane::SharePlane>>,
+    /// Task 1（M5）：App 启动即开的单例库（LAN pending 落收件箱不依赖已入圈）。
+    /// 与 `Hub.store` 是同一 Arc——plane 通过 `attach_with_store` 收的就是这一份（不变式 1 的宿主面）。
+    pub store: Mutex<Option<Arc<osshare::store::Store>>>,
     /// bootstrap 进行中：连点「加入圈子」不得起重复的 Osnet::start。
     pub booting: AtomicBool,
     /// 收尾已开跑：置真后 `bootstrap` 永久拒入（收尾与装配互斥）。
@@ -49,6 +52,7 @@ impl AppState {
                 dir,
                 hub: Mutex::new(None),
                 plane: Mutex::new(None),
+                store: Mutex::new(None),
                 booting: AtomicBool::new(false),
                 shutting_down: AtomicBool::new(false),
                 recovered: AtomicBool::new(false),
@@ -103,6 +107,21 @@ impl AppState {
 
     pub fn has_hub(&self) -> bool {
         lock(&self.inner.hub).is_some()
+    }
+
+    /// 启动点开库后即调（Task 6 的 launch）：恢复事实顺带落 recovered 门。
+    /// 之后 plane 经 `attach_with_store` 收同一份 Arc，命令侧与泵侧读的都是它。
+    pub fn install_store(&self, store: Arc<osshare::store::Store>, recovered: bool) {
+        *lock(&self.inner.store) = Some(store);
+        self.set_recovered(recovered);
+    }
+
+    pub fn store(&self) -> Option<Arc<osshare::store::Store>> {
+        lock(&self.inner.store).clone()
+    }
+
+    pub fn has_store(&self) -> bool {
+        lock(&self.inner.store).is_some()
     }
 
     /// 装配成功：Hub 进状态，plane 的拥有权进 plane 槽（它按值被 `stop`，不能被克隆）。
@@ -160,5 +179,26 @@ mod tests {
         assert_eq!(state.error().as_deref(), Some("x"));
         state.set_error(None);
         assert_eq!(state.error(), None);
+    }
+
+    /// M5 Task 1：store 槽的安装/读回。钉三件事——启动前空、install 后读得到同一实例
+    /// （命令侧与泵侧不能各自拿副本，那是 Arc<Store> 单例不变式的宿主面）、
+    /// 恢复事实随 install 落进 recovered 门（Task 6 的启动点开库后靠它发事件）。
+    #[tokio::test]
+    async fn store_slot_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("oschat-app-store-slot-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let s = AppState::new(dir.clone());
+        assert!(!s.has_store(), "没装就是没装——bootstrap 不许猜");
+
+        let osshare::store::Opened { store, recovered } =
+            osshare::store::Store::open(&dir).await.unwrap();
+        s.install_store(Arc::new(store), recovered);
+        assert!(s.has_store());
+        assert!(!s.recovered(), "干净目录的安装事实里 recovered 是 false");
+        let a = s.store().unwrap();
+        let b = s.store().unwrap();
+        assert!(Arc::ptr_eq(&a, &b), "store() 两次拿到的必须是同一个 Arc");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

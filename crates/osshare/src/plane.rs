@@ -5,13 +5,15 @@
 //!
 //! 三条不变式（改这个文件前先读完）：
 //! 1. **只有一个 Arc<Store>**：`Store::open` 的「损坏即重命名重建」在一个目录上只该执行一次。
-//!    `SharePlane::store` 是公开的，宿主拿它读库，绝不自己再 open。
+//!    `SharePlane::store` 是公开的，宿主拿它读库，绝不自己再 open。M5 的注入路径
+//!    （`attach_with_store`）是同一不变式的另一面：宿主先开、plane 只收 Arc，绝不再开。
 //! 2. **bind 确认先于就绪宣告**：`wait_ready(WAIT_BIND)` 为真才返回 Ok；调用方（osctl 打 `SHARE ready`、
 //!    app 置 `ready=true`）依赖这个次序。反例见 Plan A Task 10 注意 1。
 //! 3. **收尾次序 outbox → server → prune**：三者都持 `Arc<dyn Transport>` 指向 osnet 的 easytier 实例，
 //!    先拆数据面会让在飞任务对着已销毁实例刷错误。调换次序 = Plan A Task 13 的 pgrep 核验变红。
 //!
-//! `attach_with` 是 `attach` 的可测缝：transport/resolver/port 注入后，装配语义不依赖 easytier 也能验。
+//! `attach_with` / `attach_with_store_transport` 是 `attach` / `attach_with_store` 的可测缝：
+//! transport/resolver/port 注入后，装配语义不依赖 easytier 也能验。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -126,7 +128,8 @@ pub struct SharePlane {
     /// 单源库句柄（不变式 1）：app 的 inbox/outbox 命令一律走它，绝不第二次 `Store::open`。
     pub store: Arc<Store>,
     pub outbox: Arc<Outbox>,
-    /// Plan A Task 3 `Store::open` 的恢复事实：true → osctl 打 `STORE recovered`、app 发 `store:recovered`。
+    /// Plan A Task 3 `Store::open` 的恢复事实：true → osctl 打 `STORE recovered`。
+    /// app 不走这条——它用 `attach_with_store`，此字段恒 false，恢复事实由宿主自己的开库点报（M5 Task 1）。
     pub recovered: bool,
     pub inbox_rx: broadcast::Receiver<InboxNew>,
     pub out_rx: broadcast::Receiver<StateEvent>,
@@ -145,19 +148,42 @@ impl std::fmt::Debug for SharePlane {
 
 impl SharePlane {
     /// 挂在**已起好的** Osnet 上：不新建数据面，只借 `osnet.transport`（Plan A Task 8 出口）。
+    /// 自己开库并把恢复事实带在身上——osctl 路径用这条；app 走 `attach_with_store`。
     pub async fn attach(osnet: &Arc<Osnet>, cfg: &SavedConfig, dir: &Path) -> Result<Self, String> {
+        let Opened { store, recovered } =
+            Store::open(dir).await.map_err(|e| user_copy(e.token).to_string())?;
+        Self::attach_opened(osnet, cfg, Arc::new(store), recovered).await
+    }
+
+    /// Store 由宿主先开（M5：app 启动即持库，LAN pending 落收件箱不依赖已入圈）。
+    /// **恢复事实归宿主的打开点**，这里的 `plane.recovered` 恒 false。
+    pub async fn attach_with_store(
+        osnet: &Arc<Osnet>,
+        cfg: &SavedConfig,
+        store: Arc<Store>,
+    ) -> Result<Self, String> {
+        Self::attach_opened(osnet, cfg, store, false).await
+    }
+
+    async fn attach_opened(
+        osnet: &Arc<Osnet>,
+        cfg: &SavedConfig,
+        store: Arc<Store>,
+        recovered: bool,
+    ) -> Result<Self, String> {
         let resolver: Arc<dyn PeerResolver> = Arc::new(RosterResolver::new(osnet.roster.clone()));
-        Self::attach_with(
+        Self::attach_inner(
             osnet.transport.clone(),
             resolver,
             share_local_info(cfg),
-            dir,
+            store,
+            recovered,
             SHARE_PORT,
         )
         .await
     }
 
-    /// 顺序即语义：Store::open → ShareServer bind 确认 → Outbox 冲刷环 → 调用方才可宣告就绪。
+    /// `attach` 的可测缝：transport/resolver/port 注入，开库动作留在壳里（tests/plane.rs 依赖原签名）。
     pub async fn attach_with(
         transport: Arc<dyn Transport>,
         resolver: Arc<dyn PeerResolver>,
@@ -167,8 +193,30 @@ impl SharePlane {
     ) -> Result<Self, String> {
         let Opened { store, recovered } =
             Store::open(dir).await.map_err(|e| user_copy(e.token).to_string())?;
-        // Opened.store 是 Store 本体（Plan A Task 3 的签名），这里唯一一次包 Arc。
-        let store = Arc::new(store);
+        Self::attach_inner(transport, resolver, local, Arc::new(store), recovered, port).await
+    }
+
+    /// `attach_with_store` 的可测缝：注入库恒 recovered=false，与生产壳同语义。
+    pub async fn attach_with_store_transport(
+        transport: Arc<dyn Transport>,
+        resolver: Arc<dyn PeerResolver>,
+        local: LocalInfo,
+        store: Arc<Store>,
+        port: u16,
+    ) -> Result<Self, String> {
+        Self::attach_inner(transport, resolver, local, store, false, port).await
+    }
+
+    /// 装配本体。顺序即语义：ShareServer bind 确认 → Outbox 冲刷环 → 调用方才可宣告就绪。
+    /// 不变式 1 由位置保证：**本体绝不开库**，`Store::open` 只存在于上面两个自开壳里。
+    async fn attach_inner(
+        transport: Arc<dyn Transport>,
+        resolver: Arc<dyn PeerResolver>,
+        local: LocalInfo,
+        store: Arc<Store>,
+        recovered: bool,
+        port: u16,
+    ) -> Result<Self, String> {
         let to = Timeouts::from_env();
         let server = ShareServer::start_with(transport.clone(), store.clone(), port, to);
         if !server.wait_ready(WAIT_BIND).await {
