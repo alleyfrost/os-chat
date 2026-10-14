@@ -56,9 +56,6 @@ step "④ APK 存在 + 签名验证 + 三条产物断言"
 APK=$(find crates/app/gen/android/app/build/outputs/apk -name '*.apk' | head -1 || true)
 test -n "$APK" || { echo "找不到任何 APK 产物"; exit 1; }
 ls -lh "$APK"
-# 产物指纹：断言跑在字节上、不负责新鲜度（顶注），陈旧至少看得见。
-stat -f '%N %z B mtime=%Sm' "$APK" "$SO"
-shasum -a 256 "$SO"
 "$APKSIGNER" verify "$APK"
 
 # 断言 1：Android JNI 入口必须在被编进 cdylib 的 lib 里出生（Task 2 round 1 的堵点，round 2 的修法）。
@@ -88,6 +85,11 @@ echo "$PERMS" | grep -qx 'android.permission.INTERNET' \
   || { echo "merged manifest 里没有 android.permission.INTERNET——网络面直接瘫，spec §4 红线"; exit 1; }
 BAD=$(echo "$PERMS" | grep -vE '^(android\.permission\.INTERNET|com\.oschat\.app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
 test -z "$BAD" || { echo "多出未申请过的权限（spec §4 红线）：$BAD"; exit 1; }
+
+# 产物指纹放在三条断言**之后**：断言的人话必须先于诊断出（SO 缺失时 stat 自身报错就是红，别抢在门前）。
+# 断言跑在字节上、不负责新鲜度（顶注），陈旧至少在这儿看得见。
+stat -f '%N %z B mtime=%Sm' "$APK" "$SO"
+shasum -a 256 "$SO"
 
 echo
 echo "M3a APK GATE PASS: 四步全绿（真机验收 U48–U55 归 m3-acceptance.md）"
