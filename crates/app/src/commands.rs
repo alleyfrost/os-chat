@@ -140,6 +140,8 @@ pub(crate) async fn circle_status_of(state: &AppState) -> CircleDto {
         state.has_hub(),
         state.recovered(),
         state.error(),
+        // F-4（spec §9）：LAN 面降级人话与圈状态同一条出界通道——前端顶栏状态区一次读齐。
+        state.lan_error(),
     )
 }
 
@@ -665,6 +667,24 @@ mod tests {
         r.blob_path = Some(here.to_string_lossy().to_string());
         assert_eq!(blob_source(&r).unwrap(), here);
         std::fs::remove_file(&here).ok();
+    }
+
+    /// F-4 接线钉：LanService 起不来的降级人话必须经 AppState 进 `circle_status` 的
+    /// `lanError` 字段（spec §9）——launch 的 Err 分支写槽，circle_status_of 是唯一的读路径，
+    /// 事件 `circle:changed` 与命令返回体因此同形。未写槽时恒 None（局域网正常）。
+    #[tokio::test]
+    async fn lan_error_flows_into_circle_status() {
+        let d = std::env::temp_dir().join(format!("oschat-f4-{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(&d).unwrap();
+        let s = AppState::new(d.clone());
+        assert_eq!(circle_status_of(&s).await.lan_error, None, "没降级就是 None");
+        s.set_lan_error(Some(LAN_NOT_READY.to_string()));
+        let dto = circle_status_of(&s).await;
+        assert_eq!(dto.lan_error.as_deref(), Some(LAN_NOT_READY), "降级人话进圈状态");
+        let j = serde_json::to_string(&dto).unwrap();
+        assert!(j.contains("\"lanError\":"), "{j}");
+        std::fs::remove_dir_all(&d).ok();
     }
 
     /// M5 T7 邀请门（表驱动，照 onboarding_guard 的钉法）：

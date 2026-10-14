@@ -151,7 +151,7 @@ impl LanService {
         let identity = Arc::new(Mutex::new(friends.identity()));
         let (tx, _) = broadcast::channel(64);
         let (direct, tcp_port) =
-            DirectServer::start(store, tx.clone(), identity.clone(), tcp_bind, confirm_wait()).await?;
+            DirectServer::start(store, tx.clone(), tcp_bind, confirm_wait()).await?;
         let disc =
             Discovery::start_for(friends.clone(), udp_bind, tcp_port, wait, identity.clone(), tx.clone())
                 .await?;
@@ -179,11 +179,6 @@ impl LanService {
 
     fn ident(&self) -> (String, String) {
         lock(&self.identity).clone()
-    }
-
-    pub fn ip_of(&self, host: &str) -> Option<(String, u16)> {
-        let d = self.disc.registry_get(host)?;
-        Some((d.ip, d.tcp))
     }
 
     /// 互联 = 常驻直连好友：写好友表（add 内部即持久化）→ 登记表刷 friend 旗标 → 发一条 Device 事件。
@@ -310,7 +305,6 @@ mod tests {
         let (_srv, port) = direct::DirectServer::start(
             Arc::new(store),
             tx.clone(),
-            Arc::new(std::sync::Mutex::new(("lan-r".into(), "R".into()))),
             "127.0.0.1:0".parse().unwrap(),
             Duration::from_secs(5),
         )

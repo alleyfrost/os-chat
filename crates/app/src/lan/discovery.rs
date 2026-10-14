@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,27 +39,39 @@ pub struct Device {
 
 /// hostname → Device 的登记表。所有写路径都返回「是否有对外可见的变化」：
 /// 首次得见或 offline→online 的翻转才值得推事件，常态 pong 刷新不刷屏。
+///
+/// F-6：轮次住在**同一把锁的临界区里**（`RegInner.round`），不再由调用方读外部计数器再传入——
+/// 「先 load 轮次、后处理帧」的中途 fetch_add 会让突发帧带上旧轮次，被本轮收口误标离线。
+/// 写入自身原子捕获轮次：begin_round 与 upsert 互斥排队，帧只会带上它落表那一刻的轮次。
 #[derive(Default)]
-pub struct Registry(Mutex<HashMap<String, Device>>);
+pub struct Registry(Mutex<RegInner>);
+
+#[derive(Default)]
+struct RegInner {
+    /// 已开启的扫描轮号（spec §5 规则 6：离线判定的唯一时钟）。
+    round: u64,
+    devices: HashMap<String, Device>,
+}
 
 impl Registry {
-    fn with<R>(&self, f: impl FnOnce(&mut HashMap<String, Device>) -> R) -> R {
+    fn with<R>(&self, f: impl FnOnce(&mut RegInner) -> R) -> R {
         // 中毒不 panic（state.rs lock() 同款纪律：这张表读路径比写路径更重要，不能因一次 panic 锁死）
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut m)
     }
 
-    /// 插入或刷成在线。`tcp=None` 表示「这条帧没播报端口」——保留已有值，缺省用公认口。
-    pub fn upsert(
-        &self,
-        host: &str,
-        disp: &str,
-        ip: &str,
-        tcp: Option<u16>,
-        round: u64,
-        friend: bool,
-    ) -> Option<Device> {
-        self.with(|m| match m.get_mut(host) {
+    /// 开一轮新扫描：轮次 +1 并返回新值（与登记表写入同一把锁——收口用的令牌就取自这里）。
+    pub fn begin_round(&self) -> u64 {
+        self.with(|i| {
+            i.round += 1;
+            i.round
+        })
+    }
+
+    /// 插入或刷成在线，轮次由本写入在临界区内自取。`tcp=None` 表示「这条帧没播报端口」
+    /// ——保留已有值，缺省用公认口。
+    pub fn upsert(&self, host: &str, disp: &str, ip: &str, tcp: Option<u16>, friend: bool) -> Option<Device> {
+        self.with(|m| match m.devices.get_mut(host) {
             None => {
                 let d = Device {
                     hostname: host.to_string(),
@@ -69,15 +80,15 @@ impl Registry {
                     tcp: tcp.unwrap_or_else(lan_tcp_port),
                     online: true,
                     friend,
-                    last_seen_round: round,
+                    last_seen_round: m.round,
                 };
-                m.insert(host.to_string(), d.clone());
+                m.devices.insert(host.to_string(), d.clone());
                 Some(d)
             }
             Some(d) => {
                 let flip = !d.online;
                 d.online = true;
-                d.last_seen_round = round;
+                d.last_seen_round = m.round;
                 d.ip = ip.to_string();
                 if let Some(t) = tcp {
                     d.tcp = t;
@@ -92,7 +103,7 @@ impl Registry {
     /// 存在且曾在线才翻转；返回翻出来的设备供推事件。
     pub fn mark_offline(&self, host: &str) -> Option<Device> {
         self.with(|m| {
-            let d = m.get_mut(host)?;
+            let d = m.devices.get_mut(host)?;
             if !d.online {
                 return None;
             }
@@ -102,10 +113,11 @@ impl Registry {
     }
 
     /// 扫描收口：在线且本轮未应答（`last_seen_round != round`）→ 落线。返回全部翻出来的设备。
+    /// `round` 必须是本轮 `begin_round` 的返回值——帧的轮次由写入自取，这里只做比较。
     pub fn close_round(&self, round: u64) -> Vec<Device> {
         self.with(|m| {
             let mut flipped = Vec::new();
-            for d in m.values_mut() {
+            for d in m.devices.values_mut() {
                 if d.online && d.last_seen_round != round {
                     d.online = false;
                     flipped.push(d.clone());
@@ -117,7 +129,7 @@ impl Registry {
 
     /// 在线优先、再 hostname——与 `peers_dto` 同一条排序规则，圈内外列表观感一致。
     pub fn snapshot(&self) -> Vec<Device> {
-        let mut v = self.with(|m| m.values().cloned().collect::<Vec<_>>());
+        let mut v = self.with(|m| m.devices.values().cloned().collect::<Vec<_>>());
         v.sort_by(|a, b| {
             b.online.cmp(&a.online).then_with(|| a.hostname.cmp(&b.hostname))
         });
@@ -125,11 +137,11 @@ impl Registry {
     }
 
     pub fn get(&self, host: &str) -> Option<Device> {
-        self.with(|m| m.get(host).cloned())
+        self.with(|m| m.devices.get(host).cloned())
     }
 
     pub fn knows(&self, host: &str) -> bool {
-        self.with(|m| m.contains_key(host))
+        self.with(|m| m.devices.contains_key(host))
     }
 
     /// 好友补表：不在表里的以 online=false 挂进来（在线与否交给扫描裁决），
@@ -137,7 +149,7 @@ impl Registry {
     pub fn sync_friends(&self, friends: &[Friend]) {
         self.with(|m| {
             for f in friends {
-                m.entry(f.hostname.clone()).or_insert_with(|| Device {
+                m.devices.entry(f.hostname.clone()).or_insert_with(|| Device {
                     hostname: f.hostname.clone(),
                     display_name: f.display_name.clone(),
                     ip: f.ip.clone(),
@@ -147,7 +159,7 @@ impl Registry {
                     last_seen_round: 0,
                 });
             }
-            for (h, d) in m.iter_mut() {
+            for (h, d) in m.devices.iter_mut() {
                 d.friend = friends.iter().any(|f| &f.hostname == h);
             }
         })
@@ -160,7 +172,6 @@ pub struct Discovery {
     friends: Arc<FriendStore>,
     /// 与 DirectServer 共享的同一份 Arc（LanService 创建，T6）：身份只有一个真源。
     identity: Arc<Mutex<(String, String)>>,
-    round: AtomicU64,
     /// pong 里播报的直连服务口（本实例实际绑定的那个）。
     tcp_port: u16,
     scan_wait: Duration,
@@ -168,25 +179,6 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// 生产入口：bind `0.0.0.0:lan_udp_port()`。错误原样 String 返回——LAN 面整体降级由
-    /// 调用方（LanService）负责，圈子平面不受它牵连（spec §9）。
-    pub async fn start(
-        friends: Arc<FriendStore>,
-        tcp_port: u16,
-        identity: Arc<Mutex<(String, String)>>,
-        tx: broadcast::Sender<LanEvent>,
-    ) -> Result<Arc<Self>, String> {
-        Self::start_for(
-            friends,
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, lan_udp_port())),
-            tcp_port,
-            super::scan_wait(),
-            identity,
-            tx,
-        )
-        .await
-    }
-
     pub async fn start_for(
         friends: Arc<FriendStore>,
         bind: SocketAddr,
@@ -205,7 +197,6 @@ impl Discovery {
             registry: Arc::default(),
             friends,
             identity,
-            round: AtomicU64::new(0),
             tcp_port,
             scan_wait,
             tx,
@@ -219,7 +210,7 @@ impl Discovery {
     /// 一轮完整扫描：好友补表 → 广播 + 好友单播 ping → 收集窗 → 收口 → 终态快照。
     /// 命令侧（lan_scan）await 到这条返回即「扫描结束」，前端 scanning 标志随 promise 落地清除。
     pub async fn scan(&self) -> Vec<Device> {
-        let r = self.round.fetch_add(1, Ordering::AcqRel) + 1;
+        let r = self.registry.begin_round();
         self.registry.sync_friends(&self.friends.list());
         self.ping_all().await;
         tokio::time::sleep(self.scan_wait).await;
@@ -230,7 +221,7 @@ impl Discovery {
     /// 只走「收口 + 快照」不发帧的缝：回环测试里 :0 端口收不到按公认口发出的广播，
     /// 扫描的收集-截止语义要能单独验。
     pub async fn scan_local(&self) -> Vec<Device> {
-        let r = self.round.fetch_add(1, Ordering::AcqRel) + 1;
+        let r = self.registry.begin_round();
         tokio::time::sleep(self.scan_wait).await;
         self.close_round_emit(r);
         self.registry.snapshot()
@@ -312,9 +303,8 @@ impl Discovery {
     /// 测试缝：按 pong 视角预置一台设备（disp/ip/tcp 全给定）——聚合层测试借此构造对端。
     #[cfg(test)]
     pub fn upsert_test(&self, host: &str, disp: &str, ip: &str, tcp: u16) {
-        let r = self.round.load(Ordering::Acquire);
         let friend = self.friends.is_friend(host);
-        self.registry.upsert(host, disp, ip, Some(tcp), r, friend);
+        self.registry.upsert(host, disp, ip, Some(tcp), friend);
     }
 }
 
@@ -330,7 +320,6 @@ async fn listen(this: Arc<Discovery>) {
             }
         };
         let Some(frame) = proto::udp_decode(&buf[..n]) else { continue };
-        let r = this.round.load(Ordering::Acquire);
         match frame {
             LanFrame::Ping { v, host, disp } => {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
@@ -341,7 +330,7 @@ async fn listen(this: Arc<Discovery>) {
                 let friend = this.friends.is_friend(&host);
                 // 先登记再决定回探：回探只发给「此前不认识」的 host，登记在前保证即使
                 // 对端的 pong 与我们的回探交错在路上，也不会形成二次回探。
-                let d = this.registry.upsert(&host, &disp, &ip, None, r, friend);
+                let d = this.registry.upsert(&host, &disp, &ip, None, friend);
                 if let Some(d) = d {
                     this.emit_devices(vec![d]);
                 }
@@ -374,7 +363,7 @@ async fn listen(this: Arc<Discovery>) {
                 // ip 一律以观测源为准：自报字段在 NAT/多网卡下会说谎，源地址不会（spec 已知风险 3）。
                 let ip = src.ip().to_string();
                 let friend = this.friends.is_friend(&host);
-                if let Some(d) = this.registry.upsert(&host, &disp, &ip, Some(tcp), r, friend) {
+                if let Some(d) = this.registry.upsert(&host, &disp, &ip, Some(tcp), friend) {
                     this.emit_devices(vec![d]);
                 }
             }
@@ -422,6 +411,29 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    /// F-6 钉（M-3 竞态）：扫描轮次必须由登记表写入**自身**在同一临界区内捕获——
+    /// 调用方再也带不进旧轮次。旧形态：listen 先 `round.load()` 再处理帧，scan 的
+    /// fetch_add 插在中间，突发帧落表时被打上旧轮 → 本轮收口把「刚被见过」的设备误标离线。
+    #[test]
+    fn upsert_stamps_the_round_captured_atomically_with_the_write() {
+        let reg = Registry::default();
+        assert_eq!(reg.begin_round(), 1, "扫描轮从 1 起开");
+        let d = reg
+            .upsert("h", "H", "1.2.3.4", None, false)
+            .expect("首次得见=可见变化");
+        assert_eq!(d.last_seen_round, 1, "本轮开闸后写入的帧带本轮");
+        assert_eq!(reg.begin_round(), 2);
+        reg.mark_offline("h");
+        let d = reg
+            .upsert("h", "H", "1.2.3.4", None, false)
+            .expect("翻在线=可见变化");
+        assert_eq!(d.last_seen_round, 2, "轮次在读锁临界区里取——外面递不进旧值");
+        assert!(
+            reg.close_round(2).iter().all(|x| x.hostname != "h"),
+            "本轮见过的设备不许被本轮收口误标离线",
+        );
     }
 
     #[tokio::test]

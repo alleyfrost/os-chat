@@ -113,6 +113,29 @@ mod tests {
         assert_eq!(read_frame(&mut server).await.unwrap(), None, "EOF 干净返回 None");
     }
 
+    /// F-8 钉（codec 侧不变式）：超帧在本地 write_frame 就拒不发出（InvalidInput，
+    /// 「frame too big」），一个字节都不许进流——这是直连侧专属文案的唯一归因来源。
+    #[tokio::test]
+    async fn tcp_write_frame_rejects_oversized_with_invalid_input() {
+        let (mut client, mut server) = tokio::io::duplex(64);
+        let big = LanFrame::Msg {
+            v: PROTO_V1,
+            id: "x".into(),
+            kind: "text".into(),
+            body: Some("a".repeat(70 * 1024)),
+            name: None,
+            size: 0,
+        };
+        let e = write_frame(&mut client, &big).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "超帧=本地前置校验不过");
+        drop(client);
+        let mut sink = Vec::new();
+        let n = tokio::io::AsyncReadExt::read_to_end(&mut server, &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "拒发即一个字节都不许进流");
+    }
+
     #[tokio::test]
     async fn tcp_garbage_tag_is_invalid_data() {
         use tokio::io::AsyncWriteExt;

@@ -32,6 +32,9 @@ pub struct CircleDto {
     pub recovered: bool,
     /// 最近一次装配失败的人话（None = 没有）。
     pub error_copy: Option<String>,
+    /// F-4（spec §9）：LAN 面 bind 失败的降级人话——表驱动文案（LAN_NOT_READY 一句），
+    /// **绝不是**上游原文。None = 局域网面正常。随 `circle_status`/`circle:changed` 出界。
+    pub lan_error: Option<String>,
 }
 
 /// 左栏设备行。`last_error` 故意没有（裁决 D）。
@@ -76,6 +79,7 @@ pub fn circle_dto(
     ready: bool,
     recovered: bool,
     error_copy: Option<String>,
+    lan_error: Option<String>,
 ) -> CircleDto {
     // 未入网返回空串而不是 null：前端不需要对五个身份字段各写一次 null 检查。
     let (network_name, display_name, hostname, virtual_ipv4, current_code) = match cfg {
@@ -108,6 +112,7 @@ pub fn circle_dto(
         current_code,
         recovered,
         error_copy,
+        lan_error,
     }
 }
 
@@ -271,8 +276,9 @@ pub struct LanPeerDto {
     pub ip: String,
     pub online: bool,
     pub friend: bool,
-    /// 该来源的未读收件数。快照命令（lan_scan/lan_peers/lan_interconnect）才合真值；
-    /// 泵的 Device 事件合空表（全 0）——逐设备合计数太频，角标随 peers 快照口径走。
+    /// 该来源的未读收件数。**一处口径（spec §7 + F-2）**：快照命令（lan_scan/lan_peers/
+    /// lan_interconnect）与泵的 Device 事件都现读同一 store 的 `inbox_unread_counts`——
+    /// 事件帧绝不带空表合成的假 0（那会把真相快照刚挂上的角标清零）。
     pub unread: i64,
 }
 
@@ -414,6 +420,28 @@ mod tests {
         assert_eq!(v.len(), 2, "名单里没有的 hostname（ghost）不得凭空多出一行");
     }
 
+    /// F-4（spec §9）：CircleDto 必须携带 `lan_error`——局域网面 bind 降级的表驱动人话。
+    /// None 出 null（前端 `??` 免检），Some 出逐字文案；这两态就是「局域网不可用」唯一的出界通道。
+    #[test]
+    fn circle_dto_carries_lan_error_as_table_copy_or_null() {
+        let d = circle_dto(None, false, true, false, None, None);
+        let j = serde_json::to_string(&d).unwrap();
+        assert!(j.contains("\"lanError\":null"), "{j}");
+        let d = circle_dto(
+            None,
+            false,
+            true,
+            false,
+            None,
+            Some(crate::lan::LAN_NOT_READY.to_string()),
+        );
+        assert_eq!(d.lan_error.as_deref(), Some(crate::lan::LAN_NOT_READY));
+        let j = serde_json::to_string(&d).unwrap();
+        assert!(j.contains("\"lanError\":\"局域网服务没能起来"), "{j}");
+        // 红线复核：降级人话里没有上游原文的位置（bind 错误串绝不从这条字段出界）
+        assert!(!j.contains("PermissionDenied") && !j.contains("Address"), "{j}");
+    }
+
     /// 裁决 3 + 泄露钉测的雏形：CircleDto 里没有 secret / device_token / intro_url / bootstrap_peers。
     #[test]
     fn circle_dto_drops_every_credential() {
@@ -429,7 +457,7 @@ mod tests {
             bootstrap_peers: vec!["tcp://127.0.0.1:11010".into()],
             current_code: Some("123456".into()),
         };
-        let d = circle_dto(Some(&cfg), true, true, false, None);
+        let d = circle_dto(Some(&cfg), true, true, false, None, None);
         let j = serde_json::to_string(&d).unwrap();
         for leak in ["SUPERSECRETFORMEONLY", "DEVTOKENFORMEONLY", "intro.example", "11010", "bootstrapPeers"] {
             assert!(!j.contains(leak), "{leak} 泄进 circle_status: {j}");
@@ -447,7 +475,7 @@ mod tests {
     /// `[data-platform=…]` CSS 分支从未入网的第一屏就需要它选底色。
     #[test]
     fn circle_dto_without_config_is_empty_not_null() {
-        let d = circle_dto(None, false, false, false, None);
+        let d = circle_dto(None, false, false, false, None, None);
         assert!(!d.joined && !d.ready);
         assert_eq!(d.network_name, "");
         assert_eq!(d.current_code, None);

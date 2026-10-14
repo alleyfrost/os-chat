@@ -24,7 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tauri::{AppHandle, Emitter};
 
 use crate::dto::{entry, invite_dto, lan_peer_dto, out_event, peers_dto, pending_dto};
-use crate::lan::{LanEvent, LanService};
+use crate::lan::{LanEvent, LanService, LAN_NOT_READY};
 use crate::state::{AppState, Hub};
 
 /// 装配失败后的重试周期。15s 的来源：比 easytier 的重连退避（1→30s）短，
@@ -75,7 +75,8 @@ pub fn retry_needed(has_hub: bool, error: &Option<String>) -> bool {
 }
 
 /// M5 启动序（main setup 只 spawn 这一条 + 重试环）：
-/// 开库（恢复事实在这里发）→ 起 LanService（失败=降级，不拦圈子装配）→ bootstrap → 首扫。
+/// 开库（恢复事实在这里发）→ 起 LanService（失败=降级，不拦圈子装配）→ bootstrap。
+/// 启动扫描不在这里：它归前端（F-1，store.js bootLanScan），后端发 scan 既没有 UI 信号又会双广播。
 /// 次序靠串行 await 保证；launch 整体没有 AppHandle 造不出单测（ledger 裁决），T10 e2e 兜。
 pub async fn launch(state: AppState, handle: AppHandle) {
     let dir = state.dir();
@@ -86,17 +87,22 @@ pub async fn launch(state: AppState, handle: AppHandle) {
             if recovered {
                 emit_event(&handle, EV_RECOVERED, ());
             }
-            match LanService::start(&dir, store).await {
+            match LanService::start(&dir, store.clone()).await {
                 Ok(lan) => {
                     state.install_lan(lan.clone());
-                    spawn_lan_pump(handle.clone(), lan.subscribe());
+                    // F-2：泵持有 store——Device 事件的 unread 与快照命令同一份读法（spec §7 一处口径）。
+                    spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
                     // 已入圈的设备重启即以自己的身份进局域网面（未入圈时配置缺席，静默跳过）。
                     if let LoadOutcome::Ok(c) = load_config(&dir).await {
                         lan.set_identity(&c.hostname, &c.display_name);
                     }
                 }
-                // LAN 起不来只降级局域网面：圈子照装（spec §9），人话留给命令侧 LAN_NOT_READY。
-                Err(e) => tracing::warn!("局域网发现未就绪: {e}"),
+                // LAN 起不来只降级局域网面：圈子照装（spec §9）。上游原文（e）只进日志；
+                // F-4：降级人话落 state.lan_error，随 circle_status/circle:changed 出界（表驱动一句）。
+                Err(e) => {
+                    tracing::warn!("局域网发现未就绪: {e}");
+                    state.set_lan_error(Some(LAN_NOT_READY.to_string()));
+                }
             }
         }
         Err(e) => {
@@ -106,12 +112,9 @@ pub async fn launch(state: AppState, handle: AppHandle) {
         }
     }
     bootstrap(state.clone(), handle.clone()).await;
-    if let Some(lan) = state.lan() {
-        // 首扫（用户要求「打开程序就扫」）：结果随 Device 事件进界面，返回值这里不消费。
-        tokio::spawn(async move {
-            let _ = lan.scan().await;
-        });
-    }
+    // F-1：这里不再有「首扫」。启动扫描归前端 start()（store.js bootLanScan）——
+    // spec §7 明写「不设独立扫描事件」，scanning 位只能由前端自己的 lan_scan promise 驱动；
+    // 后端这条既看不见（无 UI 信号）又会与前端那条叠加成双广播。
 }
 
 /// 装配三步（严格顺序）：读配置 → start_osnet → SharePlane::attach → 装 Hub + 起三条泵。
@@ -327,15 +330,27 @@ fn spawn_pumps(
     }
 }
 
-/// LAN 单流的四路出口：Device→`lan:device`（unread 合空表——真值只在快照命令里合，
-/// 逐设备合 store 计数太频，见 `lan_peer_dto` 文档）；Pending/Invite→两张弹窗事件；
+/// Device 事件的 unread 单点读法（F-2 的可测半区：emit 需要 AppHandle，测试给不了，
+/// 泵的同一条臂就调它）。spec §7「unread 一处口径」：与 `peers_snapshot`、commands.rs 的
+/// `unread()` 同一份 store 读法——真相快照挂上的角标不再被后续设备事件清零
+/// （旧版合空表 = 每条事件把 unread 打回 0）。
+pub async fn lan_device_dto(
+    store: &Arc<Store>,
+    d: &crate::lan::discovery::Device,
+) -> crate::dto::LanPeerDto {
+    let unread = store.inbox_unread_counts().await.unwrap_or_default();
+    lan_peer_dto(d, &unread)
+}
+
+/// LAN 单流的四路出口：Device→`lan:device`（unread 现读 store，见 `lan_device_dto`）；
+/// Pending/Invite→两张弹窗事件；
 /// InboxRow→复用 `inbox:new`（与圈子收件同形，前端把两个面合成一条会话流）。
-fn spawn_lan_pump(handle: AppHandle, mut rx: broadcast::Receiver<LanEvent>) {
+fn spawn_lan_pump(handle: AppHandle, mut rx: broadcast::Receiver<LanEvent>, store: Arc<Store>) {
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok(ev) => match ev {
-                    LanEvent::Device(d) => emit_event(&handle, EV_LAN, lan_peer_dto(&d, &[])),
+                    LanEvent::Device(d) => emit_event(&handle, EV_LAN, lan_device_dto(&store, &d).await),
                     LanEvent::Pending(p) => emit_event(&handle, EV_LAN_PENDING, pending_dto(&p)),
                     LanEvent::Invite(i) => emit_event(&handle, EV_LAN_INVITE, invite_dto(&i)),
                     LanEvent::InboxRow(r) => emit_event(&handle, EV_INBOX, entry(&r)),
@@ -477,6 +492,41 @@ mod tests {
         ] {
             assert!(emittable(name), "事件名 {name} 会被 Tauri 拒收（IllegalEventName）");
         }
+    }
+
+    /// F-2 门（spec §7「unread 一处口径」）：Device 事件的 unread 必须由泵从同一份 store 的
+    /// `inbox_unread_counts` 现读——该 hostname 有收件行时，设备帧就带 unread>0；
+    /// 真相快照（lan_scan/lan_peers）刚挂上的角标绝不被下一帧设备事件清零。
+    #[tokio::test]
+    async fn lan_device_dto_carries_real_inbox_unread() {
+        let d = dir("lan-unread");
+        let osshare::store::Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let row = osshare::store::InboxRow {
+            id: "lt-1".into(),
+            kind: "text".into(),
+            from_hostname: "lan-1".into(),
+            from_display: "One".into(),
+            meta_json: r#"{"kind":"text","body":"hi"}"#.into(),
+            blob_path: None,
+            size: 2,
+            received_at: osshare::store::now_ms(),
+            read: false,
+            deleted: false,
+        };
+        store.inbox_insert(&row).await.unwrap();
+        let dev = |h: &str| crate::lan::discovery::Device {
+            hostname: h.into(),
+            display_name: h.into(),
+            ip: "10.0.0.5".into(),
+            tcp: 7445,
+            online: true,
+            friend: false,
+            last_seen_round: 0,
+        };
+        assert_eq!(lan_device_dto(&store, &dev("lan-1")).await.unread, 1, "有未读行即带真值");
+        assert_eq!(lan_device_dto(&store, &dev("lan-2")).await.unread, 0, "挂不到就是 0");
+        std::fs::remove_dir_all(&d).ok();
     }
 
     /// 重试环不许并发：booting 旗标是 swap 而不是 load+store。

@@ -30,6 +30,9 @@ pub const DIRECT_DECLINED: &str = "对方拒绝接收，或在确认等待里超
 pub const DIRECT_PROTO: &str = "对方程序版本过旧，谈不拢局域网直连协议";
 pub const DIRECT_BAD_ID: &str = "消息标识不合法，未能发送";
 pub const DIRECT_NO_FILE: &str = "源文件读不到（已被删除或没有权限），请重新选择后再试";
+/// F-8：超帧文本（编码后 ≥64KiB，u16 长度前缀装不下）在本地写帧就被拒。
+/// 这不能算「对方不可达」——连接还活着，是我们的内容发不出去（spec §5.2 四类固定文案之外补这一面）。
+pub const DIRECT_TOO_LONG: &str = "消息过长，发不出去——请缩短内容或改发文件";
 
 /// 文件字节体上限 2GiB：size 在帧里是 i64，不设限累加/换算会溢出（计划 Task 5 钉）。
 const MAX_BODY: i64 = 2 * 1024 * 1024 * 1024;
@@ -44,8 +47,6 @@ const DIAL: Duration = Duration::from_secs(5);
 pub struct DirectServer {
     store: Arc<Store>,
     tx: broadcast::Sender<LanEvent>,
-    /// 与 Discovery 共享的同一份 Arc（LanService 注入，T6）：身份只有一个真源。
-    identity: Arc<Mutex<(String, String)>>,
     /// id → 决策通道。内存表，App 重启即失效，tmp 由既有 prune 清理（spec §5.2 尾注）。
     pending: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     confirm: Duration,
@@ -53,22 +54,16 @@ pub struct DirectServer {
 
 impl DirectServer {
     /// 绑定直连口并起 accept 环。返回的 u16 是实际端口（`:0` 场景下由 pong 播报给对端）。
+    /// 身份不存这里：出站帧的 ident 由命令侧作参数传入，入站连接根本不需要本机身份。
     pub async fn start(
         store: Arc<Store>,
         tx: broadcast::Sender<LanEvent>,
-        identity: Arc<Mutex<(String, String)>>,
         bind: SocketAddr,
         confirm: Duration,
     ) -> Result<(Arc<Self>, u16), String> {
         let l = TcpListener::bind(bind).await.map_err(|e| e.to_string())?;
         let port = l.local_addr().map_err(|e| e.to_string())?.port();
-        let srv = Arc::new(Self {
-            store,
-            tx,
-            identity,
-            pending: Mutex::new(HashMap::new()),
-            confirm,
-        });
+        let srv = Arc::new(Self { store, tx, pending: Mutex::new(HashMap::new()), confirm });
         // accept 环持自己的 Arc：每连接 clone；调用方拿到的 srv 与它是同一条生命的两个把手
         let loop_srv = srv.clone();
         tokio::spawn(async move {
@@ -93,10 +88,6 @@ impl DirectServer {
             .remove(id)
             .and_then(|s| s.send(accept).ok())
             .is_some()
-    }
-
-    pub fn identity(&self) -> (String, String) {
-        lock(&self.identity).clone()
     }
 
     // —— 客户端三式（测试按 `DirectServer::send_text` 路径调，故挂在同名 impl 上）
@@ -353,8 +344,26 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         deleted: false,
     };
     match srv.store.inbox_insert(&row).await {
-        // Ok(false) = 重复 id（对端重发同一行）：行已在收件箱，算接受，但不推第二条事件
+        // Ok(false) = 重复 id（对端重发同一行）：行已在收件箱，算接受，但不推第二条事件。
+        // F-9：重发的文件已 rename 进 blobs 却没被入库认领——孤儿即刻清；
+        // 唯一例外是同名重发（rename 覆写的正是现行行指向的路径，删了=毁掉原消息的文件）。
+        // 清必须在写 ack **之前**：ack 一出口发送侧就落地，测试/调用方不许看见没扫完的现场。
         Ok(inserted) => {
+            if !inserted {
+                if let Some(new_blob) = &row.blob_path {
+                    let shared_with_live = srv
+                        .store
+                        .inbox_get(&row.id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|old| old.blob_path)
+                        .is_some_and(|old_p| old_p == *new_blob);
+                    if !shared_with_live {
+                        let _ = std::fs::remove_file(new_blob);
+                    }
+                }
+            }
             let _ = timeout(FRAME_IO, proto::write_frame(w, &ack(&id, true))).await;
             if inserted {
                 let _ = srv.tx.send(LanEvent::InboxRow(row));
@@ -388,8 +397,18 @@ async fn client_send(
     let hello = LanFrame::Hello { v: PROTO_V1, host, disp };
     for f in [hello, msg] {
         let wr = timeout(FRAME_IO, proto::write_frame(&mut w, &f)).await;
-        if !matches!(wr, Ok(Ok(()))) {
-            return Err(DIRECT_UNREACHABLE.to_string());
+        match wr {
+            Ok(Ok(())) => {}
+            // F-8：本地前置校验不过（InvalidInput=超帧）≠ 网络死了——归专属文案。
+            // 上游原文（e.to_string()）只进 tracing，绝不上界面。
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                tracing::debug!("局域网直连帧被本地拒发: {e}");
+                return Err(DIRECT_TOO_LONG.to_string());
+            }
+            other => {
+                tracing::debug!("局域网直连写帧未成: {other:?}");
+                return Err(DIRECT_UNREACHABLE.to_string());
+            }
         }
     }
     if let Some(p) = body_path {
@@ -430,7 +449,7 @@ mod tests {
     use crate::lan::{LanEvent, PendingMeta};
     use osshare::store::{InboxRow, Opened, Store};
     use osshare_proto::{KnownShareItem, ShareItem};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::broadcast;
 
@@ -439,10 +458,6 @@ mod tests {
         std::fs::remove_dir_all(&p).ok();
         std::fs::create_dir_all(&p).unwrap();
         p
-    }
-
-    fn ident(host: &str, disp: &str) -> Arc<Mutex<(String, String)>> {
-        Arc::new(Mutex::new((host.into(), disp.into())))
     }
 
     async fn recv_pending(rx: &mut broadcast::Receiver<LanEvent>) -> PendingMeta {
@@ -484,7 +499,6 @@ mod tests {
         let (srv, port) = DirectServer::start(
             store.clone(),
             tx.clone(),
-            ident("srv", "S"),
             "127.0.0.1:0".parse().unwrap(),
             Duration::from_secs(5),
         )
@@ -571,7 +585,6 @@ mod tests {
         let (srv, port) = DirectServer::start(
             store.clone(),
             tx.clone(),
-            ident("srv", "S"),
             "127.0.0.1:0".parse().unwrap(),
             Duration::from_secs(5),
         )
@@ -626,6 +639,156 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    /// F-8 钉：超帧文本（≥64KiB 编码后）在本地写帧就被拒（InvalidInput），
+    /// 归因必须是专属人话——「对方不在局域网」是撒谎：连接明明还活着，是我们的内容太长。
+    #[tokio::test]
+    async fn oversized_text_maps_to_its_own_copy_not_unreachable() {
+        let d = tmp_dir("toolong");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, _rx) = broadcast::channel(16);
+        let (_srv, port) = DirectServer::start(
+            store.clone(),
+            tx,
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let body = "长".repeat(40 * 1024); // UTF-8 每字 3 字节，编码后稳超 u16 帧长上限
+        let e = DirectServer::send_text(
+            "127.0.0.1",
+            port,
+            ("cli".into(), "C".into()),
+            "big1".into(),
+            body,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e, super::DIRECT_TOO_LONG, "超帧要有自己的文案，不许冒充不可达");
+        assert!(store.inbox_get("big1").await.unwrap().is_none(), "没发出去就不许落库");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// F-9 钉：重复 id 的重发——rename 进 blobs 成功、inbox_insert 幂等拒收（Ok(false)）后，
+    /// 刚落的孤儿 blob 必须清掉；但现行消息的 blob（同路径覆写情形）一颗都不许伤。
+    #[tokio::test]
+    async fn duplicate_id_file_frame_leaves_no_orphan_blob() {
+        let d = tmp_dir("dupid");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, mut rx) = broadcast::channel(16);
+        let (srv, port) = DirectServer::start(
+            store.clone(),
+            tx.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let bytes: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let src = d.join("v1.bin");
+        std::fs::write(&src, &bytes).unwrap();
+
+        // 第一颗：id=dup1 / a.bin → 接受入库，blob 落在 a.bin 路径
+        let send = tokio::spawn({
+            let store = store.clone();
+            async move {
+                DirectServer::send_file(
+                    "127.0.0.1",
+                    port,
+                    ("cli".into(), "C".into()),
+                    "dup1".into(),
+                    src,
+                    "a.bin".into(),
+                    Duration::from_secs(10),
+                )
+                .await
+                .map(|_| store)
+            }
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        assert!(srv.decide("dup1", true));
+        let store = send.await.unwrap().unwrap();
+        let row1 = tokio::time::timeout(Duration::from_secs(2), recv_inbox(&mut rx))
+            .await
+            .unwrap();
+        let live_blob = std::path::PathBuf::from(row1.blob_path.clone().unwrap());
+        assert_eq!(live_blob, store.blob_path("dup1", "a.bin").unwrap());
+
+        // 第二颗：同 id、**不同名**（b.bin）→ 幂等拒收，ack 仍是接受
+        let src2 = d.join("v2.bin");
+        std::fs::write(&src2, &bytes).unwrap();
+        let send2 = tokio::spawn(async move {
+            DirectServer::send_file(
+                "127.0.0.1",
+                port,
+                ("cli".into(), "C".into()),
+                "dup1".into(),
+                src2,
+                "b.bin".into(),
+                Duration::from_secs(10),
+            )
+            .await
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        assert!(srv.decide("dup1", true), "重复 id 仍走确认门，决策照给");
+        send2.await.unwrap().unwrap();
+
+        let orphan = store.blob_path("dup1", "b.bin").unwrap();
+        assert!(
+            std::fs::metadata(&orphan).is_err(),
+            "重复 id 刚 rename 的孤儿 blob 不许留在 disks 里"
+        );
+        // 且不许误伤：现行行的 blob 原样在、行内容没被覆盖
+        let cur = store.inbox_get("dup1").await.unwrap().expect("dup1 一直在库");
+        assert_eq!(cur.blob_path.as_deref(), Some(live_blob.to_str().unwrap()));
+        assert!(std::fs::metadata(&live_blob).is_ok(), "原消息的文件一颗不许动");
+
+        // 同名重发：rename 覆写的就是现行路径——shared 判定必须护住它（不许删成空文件引用）
+        let src3 = d.join("v3.bin");
+        std::fs::write(&src3, &bytes).unwrap();
+        let send3 = tokio::spawn(async move {
+            DirectServer::send_file(
+                "127.0.0.1",
+                port,
+                ("cli".into(), "C".into()),
+                "dup1".into(),
+                src3,
+                "a.bin".into(),
+                Duration::from_secs(10),
+            )
+            .await
+        });
+        let _ = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        assert!(srv.decide("dup1", true));
+        send3.await.unwrap().unwrap();
+        assert!(std::fs::metadata(&live_blob).is_ok(), "同名重发后现行 blob 仍在原位");
+        // 第二颗不许推重复事件（既有裁决）：此刻通道里不该再有 InboxRow
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), async {
+                loop {
+                    if let LanEvent::InboxRow(_) = rx.recv().await.unwrap() {
+                        return true;
+                    }
+                }
+            })
+            .await
+            .is_err(),
+            "重复 id 不推第二条 InboxRow",
+        );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
     #[tokio::test]
     async fn confirm_window_expires_as_reject() {
         let d = tmp_dir("expire");
@@ -635,7 +798,6 @@ mod tests {
         let (srv, port) = DirectServer::start(
             store.clone(),
             tx.clone(),
-            ident("srv", "S"),
             "127.0.0.1:0".parse().unwrap(),
             Duration::from_millis(50),
         )

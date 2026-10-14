@@ -40,6 +40,9 @@ pub struct Inner {
     pub recovered: AtomicBool,
     /// 最近一次 bootstrap 失败的人话（P4：只有 user_copy/friendly_error 出来的中文）。
     pub last_error: Mutex<Option<String>>,
+    /// F-4（spec §9）：局域网面降级的表驱动人话（LAN_NOT_READY 一句；bind 上游原文只进日志）。
+    /// launch 的 Err 分支写一次，`circle_status` 随读随带——「本机局域网不可用」的唯一出界通道。
+    pub lan_error: Mutex<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -60,6 +63,7 @@ impl AppState {
                 shutting_down: AtomicBool::new(false),
                 recovered: AtomicBool::new(false),
                 last_error: Mutex::new(None),
+                lan_error: Mutex::new(None),
             }),
         }
     }
@@ -77,6 +81,15 @@ impl AppState {
 
     pub fn error(&self) -> Option<String> {
         lock(&self.inner.last_error).clone()
+    }
+
+    /// F-4：LAN 降级人话的写读（同 `set_error` 口径：只允许表驱动中文进这只槽）。
+    pub fn set_lan_error(&self, msg: Option<String>) {
+        *lock(&self.inner.lan_error) = msg;
+    }
+
+    pub fn lan_error(&self) -> Option<String> {
+        lock(&self.inner.lan_error).clone()
     }
 
     pub fn mark_booting(&self) -> bool {
