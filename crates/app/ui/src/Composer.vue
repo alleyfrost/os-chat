@@ -1,6 +1,5 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ALL } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -10,42 +9,61 @@ const body = ref('')
 const dropping = ref(false)
 let unlisten = null
 
+// 面板永远开在某一台设备上（M5：ALL 视图随径向场景废除），发送路由只认 activeSource 这一个位。
+const isLan = computed(() => state.activeSource === 'lan')
+const lanDev = computed(() => state.lan.devices.find((d) => d.hostname === state.active))
+const circleReady = computed(() => state.circle.ready)
+
+// 局域网直连的发送条件是「对方在」——离线时 dial 必然失败，与其收一条错误人话，
+// 不如让按钮灰着：灰色就是「现在够不着它」，与 circle 面「没入网就灰」同一个语言。
+const linkReady = computed(() => (isLan.value ? !!lanDev.value?.online : circleReady.value))
+
 const targetLabel = computed(() => {
-  if (state.active === ALL) return '全部设备'
-  const p = state.peers.find((x) => x.hostname === state.active)
-  return p ? p.displayName || p.hostname : state.active
+  const src = isLan.value ? lanDev.value : state.peers.find((p) => p.hostname === state.active)
+  return src && (src.displayName || src.hostname) || state.active
 })
 
-// 未 ready 时禁用发送而不是让它「排队」：Plan A 的离线排队是**对端**离线（outbox 由在跑的
-// ShareServer/Outbox 驱动），本机没入网时那个驱动根本不存在，排进去的行只会等到下次装配才被冲。
-const canSend = computed(() => state.circle.ready && body.value.trim().length > 0)
+const canSend = computed(() => linkReady.value && body.value.trim().length > 0)
 
 async function send() {
   if (!canSend.value) return
   const text = body.value
-  const ok = await store.sendText(state.active, text)
-  // 只在发成功时清草稿：sendText 走 attempt 咽掉 reject（人话已进 notice，组件不拼第二处文案，裁决 3），
-  // 失败若照清就是丢用户输入——修复轮 1 的 Important。失败时光标/文本留在原地。
+  // 只在发成功时清草稿：失败若照清就是丢用户输入（修复轮 1 的 Important）。
+  // 人话已由 attempt 进 notice（裁决 3），组件不拼第二处文案。
+  const ok = isLan.value
+    ? await store.lanSendText(state.active, text)
+    : await store.sendText(state.active, text)
   if (ok) body.value = ''
 }
 
 async function attach() {
-  if (!state.circle.ready) return
+  if (!linkReady.value) return
   const path = await host.pickPath()
-  if (path) await store.sendFile(state.active, path)
+  if (!path) return
+  if (isLan.value) await store.lanSendFile(state.active, path)
+  else await store.sendFile(state.active, path)
 }
+
+const hintText = computed(() => {
+  if (isLan.value) return linkReady.value ? '局域网直连：对方需要确认' : '对方不在局域网里'
+  if (!circleReady.value) return '还没连上圈子'
+  return '⌘/Ctrl + Enter 发送，文件可直接拖进窗口'
+})
 
 onMounted(async () => {
   unlisten = await host.onDrop(async (e) => {
     if (e.phase === 'drop') {
       dropping.value = false
-      if (!state.circle.ready || e.paths.length === 0) return
-      // 串行：每个 sendFile 的回包就是那几张卡（裁决 F），一次一个，upsert 顺序可控。
-      for (const p of e.paths) await store.sendFile(state.active, p)
+      if (!linkReady.value || e.paths.length === 0) return
+      // 串行：每个回包就是那一张卡（裁决 F），一次一个，upsert 顺序可控。
+      for (const p of e.paths) {
+        if (isLan.value) await store.lanSendFile(state.active, p)
+        else await store.sendFile(state.active, p)
+      }
       return
     }
     // enter / over 只在发得出去时才亮遮罩；leave 一定收。
-    dropping.value = e.phase !== 'leave' && state.circle.ready
+    dropping.value = e.phase !== 'leave' && linkReady.value
   })
 })
 
@@ -58,15 +76,15 @@ onBeforeUnmount(() => {
   <div class="composer">
     <textarea
       v-model="body"
-      :disabled="!state.circle.ready"
+      :disabled="!linkReady"
       :placeholder="`发给 ${targetLabel}`"
       @keydown.meta.enter.prevent="send"
       @keydown.ctrl.enter.prevent="send"
     ></textarea>
     <div class="row">
-      <button :disabled="!state.circle.ready" @click="attach">附件…</button>
+      <button :disabled="!linkReady" @click="attach">附件…</button>
       <button class="primary" :disabled="!canSend" @click="send">发送</button>
-      <span class="hint">{{ state.circle.ready ? '⌘/Ctrl + Enter 发送，文件可直接拖进窗口' : '还没连上圈子' }}</span>
+      <span class="hint">{{ hintText }}</span>
     </div>
   </div>
 

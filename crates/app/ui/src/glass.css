@@ -3,8 +3,9 @@
    1. 叠层是「半透明面板 + 1px 高光内描边 + 柔阴影」（spec §7），**不做 backdrop-filter**：
       webview 本体是透明的，它身后没有 DOM 可糊，模糊由系统 vibrancy（macOS）/ acrylic（Windows）/
       深灰渐变（Linux 退化）负责。加 backdrop-filter 只会白烧 GPU（硬指标：性能）。
-   2. 类名是 Task 7 的契约表，组件不写 <style>：全局一份视觉，避免 scoped 的属性选择器加权打架。
-   3. 固定深色主题。没有主题开关、没有字体设置、没有图片与图标字体资源（零配置 P0 + gzip 预算）。 */
+   2. 类名是契约表，组件不写 <style>：全局一份视觉，避免 scoped 的属性选择器加权打架。
+   3. 固定深色主题。没有主题开关、没有字体设置、没有图片与图标字体资源（零配置 P0 + gzip 预算）。
+   M5：三栏退役。径向场景是主视图，会话进滑入抽屉；顶栏搬进 Scene（底部工具条 + 中心浮层）。 */
 
 html,
 body,
@@ -26,6 +27,8 @@ body,
   /* F-6 可读性：0.46 在浅色壁纸上会把模糊后的亮底透进面板，白字对比不足（真机「灰蒙蒙」）。
      配方不变（半透明面板 + 高光内描边 + 柔阴影，spec §7），只把 alpha 提深。 */
   --panel: rgba(18, 20, 26, 0.66);
+  /* 抽屉压在径向场景的节点/波纹上，比通用面板再深一档才不「透底」；仍是半透明，毛玻璃配方不变。 */
+  --panel-deep: rgba(16, 18, 24, 0.78);
   --panel-solid: rgba(14, 16, 20, 0.86);
   --stroke: rgba(255, 255, 255, 0.14);
   --line: rgba(255, 255, 255, 0.08);
@@ -43,7 +46,7 @@ body {
 
 /* —— 外壳 ——
    竖排用 flex：banner / notice / status 都是 v-if，grid-template-rows 少一个子元素会把 1fr 行
-   分配错位（grid 按文档顺序铺行）。.cols 里用 named areas 且三个子元素恒在，所以那里用 grid 安全。 */
+   分配错位（grid 按文档顺序铺行）。抽屉是 fixed 悬浮层，不参与这列。 */
 .shell {
   --inset: 84px;
   height: 100%;
@@ -70,24 +73,6 @@ body {
   border: 1px solid var(--stroke);
   border-radius: 14px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--shadow);
-}
-
-/* —— 顶栏 —— */
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 52px;
-  flex: none;
-  padding: 0 14px 0 var(--inset);
-}
-
-/* 空白才拖着走。drag.js 的语义（源码事实：tauri-2.12.x/src/window/scripts/drag.js）：
-   裸 data-tauri-drag-region 只在「按下的目标就是这个元素」时触发拖拽，INPUT/BUTTON/LABEL 会阻断——
-   所以给一个专用元素，比整条 topbar 上挂属性更可预测。 */
-.dragfill {
-  flex: 1;
-  align-self: stretch;
 }
 
 .brand {
@@ -176,59 +161,6 @@ button.primary {
 .muted { color: var(--muted); }
 .empty { color: var(--muted); font-size: 12px; padding: 10px 8px; }
 
-/* —— 三栏 —— */
-.cols {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
-  grid-template-areas:
-    'left main'
-    'left composer';
-  gap: 12px;
-  padding: 12px;
-}
-
-.col-left { grid-area: left; }
-.col-main { grid-area: main; }
-.col-composer { grid-area: composer; }
-
-.col-left,
-.col-main,
-.col-composer {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
-/* —— 左栏设备行（Task 8 DeviceList） —— */
-.devs {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.dev {
-  display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border-radius: 9px;
-  cursor: pointer;
-}
-
-.dev:hover { background: var(--glass); }
-.dev.active { background: rgba(125, 211, 192, 0.14); }
-.dev-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dev-rtt { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #5b6273; }
 .dot.on { background: var(--ok); box-shadow: 0 0 6px rgba(129, 201, 149, 0.55); }
 
@@ -243,7 +175,347 @@ button.primary {
   text-align: center;
 }
 
-/* —— 会话流（Task 8 Conversation） —— */
+/* —— M5 径向场景 ——
+   scene 铺满 shell 剩余高度；stage 是居中正方形（72vmin 边长），环与节点的百分比都相对它的边长，
+   这样横竖比例与窗口形状无关（900×620 的现窗里环直径约 32vmin，视觉重心在中心球）。 */
+.scene {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+}
+
+/* 顶边拖拽条：macOS 让出红绿灯（--inset），其余平台留一条窄缝。 */
+.dragstrip {
+  position: absolute;
+  top: 0;
+  left: var(--inset);
+  right: 0;
+  height: 34px;
+  z-index: 5;
+}
+
+/* top 44%（计划写 47%）：真窗 900×620 下 6 点方向的圈外节点（R_OUT）会压进工具条，
+   上移 3 个百分位把底部净空留出来——肉眼门截图实锤。 */
+.stage {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 72vmin;
+  height: 72vmin;
+  transform: translate(-50%, -50%);
+}
+
+/* 环 = 圈子的边界，固定画在 44% 半径上。圈友节点在 34%（环内侧，留 10% 空隙，
+   环不再穿过任何设备球）；互联局域网 22% 更内圈、临时局域网 54% 环外——内外一眼分明。
+   虚线 + 240s 慢转：圈子的边界自己也在流动（装饰层，pointer-events 已关）。 */
+.ring {
+  position: absolute;
+  inset: 6%;
+  border: 1px dashed var(--stroke);
+  border-radius: 50%;
+  box-shadow: inset 0 0 30px rgba(125, 211, 192, 0.05);
+  pointer-events: none;
+  animation: orbit-spin 240s linear infinite;
+}
+
+/* —— 漂移轨道层（Scene.vue 文件头有整套相位/重启设计说明） —— */
+.orbit { position: absolute; inset: 0; animation: orbit-spin 150s linear infinite; }
+
+@keyframes orbit-spin { to { transform: rotate(360deg); } }
+@keyframes orbit-counter { to { transform: rotate(-360deg); } }
+
+/* arm 只管落位（left/top 由 Scene.vue 的 pos(i) 给），旋转全交给 orbit/upright 两层。 */
+.node-arm { position: absolute; width: 0; height: 0; }
+
+.node-upright {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  animation: orbit-counter 150s linear infinite;
+}
+
+/* 悬停任一设备 = 全场停转（:has 向父层广播；两层同一规则，暂停即同相冻结）。
+   不支持 :has 的旧内核只是停不下来，布局不受影响。 */
+.stage:has(.dev-node:hover) .orbit,
+.stage:has(.dev-node:hover) .node-upright,
+.stage:has(.dev-node:hover) .ring { animation-play-state: paused; }
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit, .node-upright, .ring { animation: none; }
+}
+
+/* —— 中心本机球 —— */
+.core-wrap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.core {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.04) 58%), var(--panel-solid);
+  border: 1px solid var(--stroke);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--shadow);
+}
+
+.core.on {
+  border-color: rgba(125, 211, 192, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 22px rgba(125, 211, 192, 0.28), var(--shadow);
+}
+
+.core-name {
+  font-weight: 600;
+  font-size: 12px;
+  max-width: 74px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.core-sub { color: var(--muted); font-size: 10px; }
+
+/* —— 波纹：扫描中无限双层，直发单次 ——
+   infinite 的动画永远不会发 animationend，所以 scanning 位一清自然收口，不需要定时器补刀。
+   两层错开 1.2s 就是「一圈追着一圈」。 */
+.ripple {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.ripple-layer {
+  position: absolute;
+  left: -42px;
+  top: -42px;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  border: 2px solid rgba(125, 211, 192, 0.8);
+  opacity: 0;
+  animation: ripple 2.4s ease-out;
+}
+
+.ripple-layer.delay { animation-delay: 1.2s; }
+
+.ripple.scanning .ripple-layer { animation-iteration-count: infinite; }
+
+@keyframes ripple {
+  from { transform: scale(0.4); opacity: 0.8; }
+  to { transform: scale(3); opacity: 0; }
+}
+
+/* —— 周向设备节点 —— */
+.dev-node {
+  position: absolute;
+  width: 92px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  z-index: 2;
+}
+
+.node-ball {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.03) 60%), var(--panel-solid);
+  border: 1px solid var(--stroke);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* 局域网设备画方棱球：与圈友的圆球一眼可辨（面不同，关系也不同）。 */
+.dev-node.lan .node-ball { border-radius: 14px; }
+.dev-node.friend .node-ball { border-color: rgba(125, 211, 192, 0.45); }
+.dev-node.active .node-ball { box-shadow: 0 0 0 2px rgba(125, 211, 192, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+
+/* 离线不是「坏了」，是「此刻够不着」：灰下去但保留位置（顺序变了用户会以为设备跳动）。 */
+.dev-node.offline { opacity: 0.35; filter: grayscale(1); }
+
+.node-label {
+  font-size: 11px;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.dev-node.active .node-label { color: var(--text); }
+
+/* 在线慢呼吸：只在亮的时候呼吸，离线节点被 .offline 整支灰掉，不跑动画。 */
+.node-ball.breath { animation: breath 3.6s ease-in-out infinite; }
+
+@keyframes breath {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.35); }
+  50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 20px rgba(129, 201, 149, 0.4); }
+}
+
+/* —— fx 脉冲层：flash（新消息）亮灭两次，fail（发送失败）红晕带两下抖动 ——
+   重播放靠 :key 重挂（state.js 的 seq），animationend 即清位（store.clearFx）。 */
+.fx-slot { position: absolute; top: -6px; left: 23px; width: 46px; height: 46px; pointer-events: none; }
+
+.fx {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.fx.flash { animation: flash 1.1s ease-out; }
+
+@keyframes flash {
+  0%, 50%, 100% { opacity: 0; box-shadow: none; }
+  25%, 75% { opacity: 1; box-shadow: 0 0 22px rgba(125, 211, 192, 0.85); }
+}
+
+.fx.fail { animation: failpulse 0.9s ease-out; }
+
+@keyframes failpulse {
+  0%, 100% { opacity: 0; box-shadow: none; transform: translateX(0); }
+  20% { opacity: 1; box-shadow: 0 0 20px rgba(242, 139, 130, 0.9); transform: translateX(-3px); }
+  40% { opacity: 1; transform: translateX(3px); }
+  60% { opacity: 1; box-shadow: 0 0 20px rgba(242, 139, 130, 0.9); transform: translateX(-3px); }
+  80% { opacity: 1; transform: translateX(3px); }
+}
+
+/* LAN 节点的动作条：选中即浮出（互联/取消互联/邀请入圈）。 */
+.node-acts {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.node-acts button { padding: 2px 8px; font-size: 11px; border-radius: 8px; }
+
+/* —— 底部工具条 —— */
+.toolbar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  z-index: 4;
+}
+
+.toolbar .dragfill { flex: 1; align-self: stretch; }
+
+/* 窄窗里 CJK 按钮文字不许折行成两截（宁可溢出也不「刷/新/名/单」）。 */
+.toolbar button,
+.toolbar .meta,
+.toolbar .brand { white-space: nowrap; flex: none; }
+
+/* —— 中心浮层：入网 / 设置 —— */
+.overlay {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(330px, 86vw);
+  max-height: 78vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--panel-solid);
+  z-index: 8;
+}
+
+.overlay header { display: flex; align-items: center; justify-content: space-between; }
+
+.join-row { display: flex; gap: 8px; }
+
+.kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+/* —— 会话抽屉：右侧滑入 —— */
+.panel-drawer {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  /* 停在底部工具条上方：toolbar 占 bottom 12 + 约 54 高，抽屉再留 12 的缝。 */
+  bottom: 78px;
+  width: min(430px, 62vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 10;
+  animation: slide-in 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes slide-in {
+  from { transform: translateX(calc(100% + 24px)); }
+  to { transform: translateX(0); }
+}
+
+.drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel-solid);
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--shadow);
+}
+
+/* 头部即下拉：不关抽屉直接切在线终端。appearance:none 收掉系统箭头，
+   color-scheme:dark 让原生弹层跟玻璃深色一致。 */
+.drawer-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  max-width: 55%;
+  padding: 2px 20px 2px 4px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23aab2bf'/%3E%3C/svg%3E") no-repeat right 4px center;
+  border: none;
+  color-scheme: dark;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.drawer-head .close { margin-left: auto; }
+
+.lan-tag { color: var(--accent); border-color: rgba(125, 211, 192, 0.4); flex: none; }
+
+.drawer-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.drawer-foot { flex: none; }
+
+/* 会话流与输入区比通用 .panel 深一档（--panel-deep），底下的设备节点不再透进字里。 */
+.drawer-body,
+.drawer-foot { background: var(--panel-deep); }
+
+/* —— 会话流 —— */
 .stream {
   flex: 1;
   min-height: 0;
@@ -255,7 +527,7 @@ button.primary {
 }
 
 .bubble {
-  max-width: 68%;
+  max-width: 82%;
   padding: 8px 11px;
   border-radius: 13px;
   border: 1px solid var(--line);
@@ -272,13 +544,21 @@ button.primary {
   border-color: rgba(125, 211, 192, 0.34);
 }
 
+/* 直发卡片是我发出的——排在右侧；边框换虚线与圈子的实心气泡区分「这条没走服务器」。 */
+.bubble.direct {
+  align-self: flex-end;
+  background: rgba(125, 211, 192, 0.1);
+  border-style: dashed;
+  border-color: rgba(125, 211, 192, 0.4);
+}
+
 .stamp { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
 
 /* M4-2：文本气泡的发件状态 chip——与文件卡片共用 .chip 样式，
    这里只补一个「chip 紧跟正文末尾」的行内排列。 */
 .text-body { display: block; }
-.bubble.out > .chip { margin-top: 4px; font-size: 10px; }
-.bubble.out > .act { margin-top: 4px; }
+.bubble.out > .chip, .bubble.direct > .chip { margin-top: 4px; font-size: 10px; }
+.bubble.out > .act, .bubble.direct > .act { margin-top: 4px; }
 
 /* M4-3：收件气泡的删除按钮——紧跟时间戳，低对比度，不抢内容。 */
 .act.delete {
@@ -292,11 +572,10 @@ button.primary {
 }
 .act.delete:hover { color: var(--danger); }
 
-/* 设备改名 + 退出圈子 */
 .rename-target { cursor: pointer; user-select: text; }
 .rename-target:hover { color: var(--text); }
 .name-edit {
-  width: 100px;
+  width: 130px;
   font-size: 12px;
   padding: 1px 4px;
   border: 1px solid var(--line);
@@ -304,7 +583,7 @@ button.primary {
   background: var(--panel-solid);
   color: var(--text);
 }
-.act.leave { color: var(--muted); }
+.act.leave { color: var(--muted); align-self: flex-start; }
 .act.leave:hover { color: var(--danger); }
 
 .filecard {
@@ -355,7 +634,7 @@ button.primary {
   user-select: text;
 }
 
-/* —— 发送框（Task 8 Composer） —— */
+/* —— 发送框 —— */
 .composer { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
 .composer textarea { min-height: 58px; max-height: 160px; resize: none; line-height: 1.45; }
 .composer .row { display: flex; align-items: center; gap: 8px; }
@@ -385,15 +664,11 @@ button.primary {
   background-clip: padding-box;
 }
 
-/* —— Task 8 追加 ——
-   .filecard 的六个格子全部显式定列：某格缺席（文本条目没有 chip、收件没有重试按钮）
-   时，auto-flow 不会把后面的格子往前挪一列。 */
+/* —— 会话流格子 ——
+   .filecard 的六个格子全部显式定列：某格缺席（文本条目没有 chip、收件没有重试按钮、
+   直发没有 size）时，auto-flow 不会把后面的格子往前挪一列。 */
 .who { display: block; margin-bottom: 3px; color: var(--muted); font-size: 11px; }
 .filecard .file-name { grid-column: 1; }
 .filecard .file-size { grid-column: 2; justify-self: end; }
 .filecard .chip { grid-column: 1; }
 .filecard .act { grid-column: 2; justify-self: end; }
-
-/* 左栏用真 <button class="dev">，所以在这里把全局 button 的底色与边框退回一条列表行。 */
-.devs .dev { padding: 7px 8px; background: transparent; border: none; text-align: left; }
-.devs .dev.active { background: rgba(125, 211, 192, 0.14); }

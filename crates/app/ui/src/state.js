@@ -11,7 +11,9 @@ export function initialState() {
     booted: false,
     notice: null,
     banner: false,
-    active: ALL,
+    // M5：径向场景本身就是「全部」视图。active 是**面板的目标**，起态 null = 抽屉关着；
+    // ALL 常量只剩 timeline(ALL) 的显式调用方（测试与旧分支），没有任何界面起于它。
+    active: null,
     circle: {
       joined: false,
       ready: false,

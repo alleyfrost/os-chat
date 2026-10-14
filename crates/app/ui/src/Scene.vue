@@ -1,0 +1,239 @@
+<script setup>
+// 径向场景：中心是本机，圈子在环内侧、局域网设备按关系远近落在更内圈或环外。
+// 几何（Task 9 钉）：stage 边长 72vmin、中心在 44% 高（计划 47% 会把 6 点方向圈外节点压进工具条）；
+// 半径按 stage 边长的百分比——环（圈子的边界）固定在 44%，谁在哪一侧一眼可辨：
+// 互联局域网设备 R1=22%（内圈，比圈友更近），圈友 R=34%（环内侧，与环留 10% 空隙不被穿过），
+// 临时局域网设备 R2=54%（环外）。
+// angle_i = i*360/max(n,8)（12 点方向起头顺时针，最少按 8 个槽位铺开，节点少也不挤成一坨）。
+// 漂移：整层 .orbit 以 150s/圈慢转（纯 CSS，无定时器）；每个节点挂一层反向同速的 .node-upright
+// 把标签转回水平。反相层的负 animation-delay = orbit 自己的动画时钟（getAnimations().currentTime，
+// 唯一真相，不用模块时间戳去猜它的起点），每个节点只在首渲染对表一次，之后不再改（见下）。
+// 悬停任一节点时 :has() 把两层同时 paused——全场停转方便点选。
+import { computed, inject, ref } from 'vue'
+
+const store = inject('store')
+const host = inject('host')
+const state = store.state
+
+const STAGE = 72 // vmin
+const R_IN = 22
+const R_RING = 34
+const R_OUT = 54
+const ORBIT_S = 150 // 一圈的秒数——够慢，是「漂移」不是「旋转木马」
+
+const orbitEl = ref(null)
+
+const settings = ref(false)
+const codeDraft = ref('')
+const editingName = ref(false)
+const nameDraft = ref('')
+const busy = ref(false)
+
+// 同 hostname 以圈子面为准：入圈是比「局域网里见过」更强的事实，一个设备只画一个节点。
+// LAN 动作（互联/邀请）只对圈外设备有意义，去重不丢任何出口。
+const nodes = computed(() => {
+  const seen = new Set()
+  const list = []
+  for (const p of state.peers) {
+    seen.add(p.hostname)
+    list.push({
+      key: p.hostname, source: 'circle', hostname: p.hostname,
+      label: p.displayName || p.hostname, online: p.online, unread: p.unread || 0, friend: false,
+    })
+  }
+  for (const d of state.lan.devices) {
+    if (seen.has(d.hostname)) continue
+    list.push({
+      key: d.hostname, source: 'lan', hostname: d.hostname,
+      label: d.displayName || d.hostname, online: d.online, unread: d.unread || 0, friend: d.friend,
+    })
+  }
+  return list
+})
+
+const radiusOf = (n) => (n.source === 'circle' ? R_RING : n.friend ? R_IN : R_OUT)
+
+const slotDeg = (i) => (i * 360) / Math.max(nodes.value.length, 8)
+
+// 静态落位：cos/sin 把槽位角化成 stage 内的 left/top（不带 rotate——旋转只留给两层动画，
+// 反相层的负延迟就只需抵消全局漂移这一件事，节点自己的槽位角与相位无关）。
+function pos(i) {
+  const n = nodes.value[i]
+  const a = ((-90 + slotDeg(i)) * Math.PI) / 180
+  const r = ((radiusOf(n) / 100) * STAGE).toFixed(2)
+  return {
+    left: `calc(50% + ${(Math.cos(a) * Number(r)).toFixed(2)}vmin)`,
+    top: `calc(50% + ${(Math.sin(a) * Number(r)).toFixed(2)}vmin)`,
+  }
+}
+
+// 反相层（.node-upright）与 .orbit 同速反向；负延迟 = orbit 已转的秒数（只从它自己的
+// Animation 对象读，模块时间戳猜不到它的真实起点）。
+// 关键不变式：每个 key 的延迟只在首渲染算一次并缓存。CSS 里改运行中动画的 animation-delay
+// 会立刻重定相位（progress = t - start + delay）——每次渲染重算会把已挂载节点整体歪掉，
+// 所以已缓存的 key 永不重算，只有新节点从当前相位对表。初挂载时 orbitEl 还没 ref，
+// 取 0 恰好正确：orbit 与节点在同一帧启动。
+const counterDelays = new Map()
+function counterDelay(key) {
+  const cached = counterDelays.get(key)
+  if (cached !== undefined) return cached
+  const anim = orbitEl.value && orbitEl.value.getAnimations()[0]
+  const drift = anim ? (anim.currentTime / 1000) % ORBIT_S : 0
+  const delay = `-${drift.toFixed(2)}s`
+  counterDelays.set(key, delay)
+  return delay
+}
+
+function pick(n) {
+  store.selectPeer(n.hostname, n.source)
+}
+
+const selfLabel = computed(() => {
+  if (state.circle.joined) return state.circle.displayName || state.circle.hostname
+  return state.onboardName.trim() || 'oschat'
+})
+const online = computed(() => state.peers.filter((p) => p.online).length)
+const unreadTotal = computed(() => state.peers.reduce((n, p) => n + (p.unread || 0), 0))
+// 波纹只在「扫描中」或「刚按了直发」时存在；scanning 的 infinite 动画永远不会发 animationend，
+// 所以扫描位一清、动画自然收——不需要任何定时器来补刀。
+const rippleOn = computed(() => state.lan.scanning || state.fx.__self?.kind === 'ripple')
+
+function startRename() {
+  nameDraft.value = state.circle.displayName
+  editingName.value = true
+}
+async function commitRename() {
+  editingName.value = false
+  const draft = nameDraft.value.trim()
+  if (draft && draft !== state.circle.displayName) {
+    busy.value = true
+    await store.renameDevice(draft)
+    busy.value = false
+  }
+}
+async function create() {
+  busy.value = true
+  await store.createCircle(state.onboardName)
+  busy.value = false
+  if (state.circle.joined) settings.value = false
+}
+async function join() {
+  busy.value = true
+  await store.joinCircle(codeDraft.value, state.onboardName)
+  busy.value = false
+  if (state.circle.joined) settings.value = false
+}
+async function leave() {
+  const ok = await host.confirm('确定退出圈子？退出后本机不再收发消息，可重新创建或加入圈子。')
+  if (!ok) return
+  busy.value = true
+  await store.leaveCircle()
+  busy.value = false
+}
+</script>
+
+<template>
+  <section class="scene">
+    <div class="dragstrip" data-tauri-drag-region></div>
+
+    <div class="stage">
+      <div class="ring"></div>
+
+      <div ref="orbitEl" class="orbit" :style="{ animationDuration: ORBIT_S + 's' }">
+        <div v-for="(n, i) in nodes" :key="n.key" class="node-arm" :style="pos(i)">
+          <div class="node-upright" :style="{ animationDuration: ORBIT_S + 's', animationDelay: counterDelay(n.key) }">
+            <div
+              class="dev-node"
+              :class="[n.source, { offline: !n.online, friend: n.friend, active: state.active === n.key }]"
+              @click="pick(n)"
+            >
+              <span class="fx-slot">
+                <span
+                  v-if="state.fx[n.key]"
+                  :key="state.fx[n.key].seq"
+                  class="fx"
+                  :class="state.fx[n.key].kind"
+                  @animationend="store.clearFx(n.key)"
+                ></span>
+              </span>
+              <span class="node-ball" :class="{ breath: n.online }"></span>
+              <span class="node-label">{{ n.label }}</span>
+              <span v-if="n.unread > 0" class="badge">{{ n.unread }}</span>
+
+              <div v-if="n.source === 'lan' && state.active === n.key && state.activeSource === 'lan'" class="node-acts" @click.stop>
+                <button v-if="!n.friend" :disabled="busy" @click="store.lanInterconnect(n.hostname)">互联</button>
+                <button v-else :disabled="busy" @click="store.lanUnfriend(n.hostname)">取消互联</button>
+                <button :disabled="busy" @click="store.lanInvite(n.hostname)">邀请入圈</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="core-wrap">
+        <div class="ripple" :class="{ scanning: state.lan.scanning }">
+          <template v-if="rippleOn">
+            <i class="ripple-layer"></i>
+            <i class="ripple-layer delay"></i>
+          </template>
+        </div>
+        <button class="core" :class="{ on: state.circle.ready }" @click="settings = !settings">
+          <span class="core-name">{{ selfLabel }}</span>
+          <span class="core-sub">{{ state.circle.joined ? (state.circle.ready ? '圈子在线' : '连接中…') : '未加入圈子' }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="toolbar panel">
+      <span class="brand">oschat</span>
+      <template v-if="state.circle.joined">
+        <span class="meta">
+          <span class="dot" :class="{ on: state.circle.ready }"></span>
+          <span>{{ state.circle.networkName }}</span>
+          <span>在线 {{ online }}/{{ state.peers.length }}</span>
+          <span v-if="unreadTotal > 0" class="badge">{{ unreadTotal }}</span>
+          <span v-if="state.circle.currentCode" class="code">{{ state.circle.currentCode }}</span>
+        </span>
+      </template>
+      <div class="dragfill" data-tauri-drag-region></div>
+      <button :disabled="!state.circle.ready || busy" @click="store.refreshPeers()">刷新名单</button>
+      <button class="primary" :disabled="state.lan.scanning" @click="store.lanScan()">
+        {{ state.lan.scanning ? '扫描中…' : '扫描局域网' }}
+      </button>
+    </div>
+
+    <div v-if="settings" class="overlay panel">
+      <header>
+        <span class="brand">{{ state.circle.joined ? state.circle.networkName : 'oschat' }}</span>
+        <button class="act" @click="settings = false">收起</button>
+      </header>
+
+      <template v-if="!state.circle.joined">
+        <p class="muted">给这台设备起个名字，然后创建自己的圈子，或凭另一台设备给的 6 位匹配码加入它的圈子。</p>
+        <input v-model="state.onboardName" class="name-input" placeholder="这台设备的名字" :disabled="busy" />
+        <button class="primary" :disabled="busy || !state.onboardName.trim()" @click="create">创建圈子</button>
+        <div class="join-row">
+          <input v-model="codeDraft" class="code-input" placeholder="6 位匹配码" :disabled="busy || !state.onboardName.trim()" @keyup.enter="join" />
+          <button :disabled="busy || !state.onboardName.trim() || !codeDraft.trim()" @click="join">加入圈子</button>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="kv">
+          <span class="muted">显示名</span>
+          <template v-if="!editingName">
+            <span class="rename-target" @click="startRename">{{ state.circle.displayName }}</span>
+          </template>
+          <input v-else v-model="nameDraft" class="name-edit" @keyup.enter="commitRename" @keyup.esc="editingName = false" @blur="commitRename" autofocus />
+        </div>
+        <div class="kv"><span class="muted">主机名</span><span>{{ state.circle.hostname }}</span></div>
+        <div class="kv"><span class="muted">虚 IP</span><span>{{ state.circle.virtualIpv4 }}</span></div>
+        <div v-if="state.circle.currentCode" class="kv"><span class="muted">匹配码</span><span class="code">{{ state.circle.currentCode }}</span></div>
+        <p class="muted">局域网设备不在圈子里也能直传：点外圈的设备开面板，那里有「互联」和「邀请入圈」。</p>
+        <button class="act leave" :disabled="busy" @click="leave">退出圈子</button>
+      </template>
+
+      <p v-if="state.circle.errorCopy" class="status">{{ state.circle.errorCopy }}</p>
+    </div>
+  </section>
+</template>

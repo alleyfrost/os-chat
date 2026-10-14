@@ -3,7 +3,10 @@
 // ipc 从外面注入：测试给假实现，main.js 给真实现（裁决 I）。
 
 import { reactive, watch } from 'vue'
-import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE } from './ipc.js'
+import {
+  EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE,
+  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE,
+} from './ipc.js'
 import * as S from './state.js'
 
 export function createStore(ipc) {
@@ -12,15 +15,27 @@ export function createStore(ipc) {
   // 绑成功的事件名才进集合，于是下一次 start() 只补没绑成的那几条（注意 5：start 可重复）。
   const boundEvents = new Set()
 
-  // 五个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
+  // 八个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
   const listeners = [
     [EV_PEERS, (p) => S.applyPeers(state, p)],
-    [EV_INBOX, (p) => S.upsertInbox(state, p)],
-    [EV_OUTBOX, (p) => S.applyOutEvent(state, p)],
+    [EV_INBOX, (p) => {
+      // M5：只有**新行**闪一下来源节点（U39 的「落收件箱 + 闪烁」）。
+      // upsertInbox 返回 false 就是重播——角标不跳、动画也不许重播，同一个「是不是一条新消息」的口径。
+      if (S.upsertInbox(state, p)) S.setFx(state, p.fromHostname, 'flash')
+    }],
+    [EV_OUTBOX, (p) => {
+      S.applyOutEvent(state, p)
+      // 圈子面失败：目标节点红脉冲。直发面不经 outbox——lanSend* 的失败分支自己脉冲（U40 两面都有画面）。
+      if (p.state === 'failed') S.setFx(state, p.target, 'fail')
+    }],
     [EV_RECOVERED, () => S.applyRecovered(state)],
     // F-7：boot 那次 circle_status 拉在异步装配之前，ready 缓存成 false 就没人再改——
     // 装配每轮收口都重推同形 DTO，applyCircle 是覆盖合并，重复推送无害。
     [EV_CIRCLE, (p) => S.applyCircle(state, p)],
+    // —— M5 局域网三路。EV_LAN 不动 fx：心跳类快照帧太密，把每帧都当「新消息」闪一遍就是频闪灯。
+    [EV_LAN, (p) => S.upsertLanDevice(state, p)],
+    [EV_LAN_PENDING, (p) => S.pushPending(state, p)],
+    [EV_LAN_INVITE, (p) => S.setInvite(state, p)],
   ]
 
   // 每条监听独立 try/catch：ipc.on 是跨界调用，任何一条都可能 reject。
@@ -50,7 +65,9 @@ export function createStore(ipc) {
       return { ok: true, value }
     } catch (e) {
       S.setNotice(state, String(e))
-      return { ok: false, value: null }
+      // M5：error 一并带出——直发卡片要把同一句人话贴在失败气泡上（errorCopy）。
+      // notice 仍然只在这里写这一次：消费方拿字符串补卡片，不许再 setNotice 第二遍（裁决 3）。
+      return { ok: false, value: null, error: String(e) }
     }
   }
 
@@ -82,7 +99,8 @@ export function createStore(ipc) {
 
   // spec §7 的未读角标要能自己收掉：进入某个会话 = 读完它。
   // 三条口径：
-  // 1. `all` 视图不翻已读——那里的角标是「几个会话有新鲜事」的汇总，自动清零等于抹掉左栏唯一的信息。
+  // 1. 面板关着（active=null，M5 起态）不翻已读——角标是「哪个会话有新鲜事」的汇总，自动清零等于抹掉它。
+  //    ALL 视图已随径向场景废除：null 不等于任何 hostname，条件天然把「关着」筛掉。
   // 2. 后台动作，失败静默（用户什么都没做，红字是噪音）。
   // 3. marked 防同一会话内的重复请求；失败不退回——退回后 M4-1 的 select→pull→setInbox
   //    会在同一个 tick 里再触发一次 watch，等于立刻重试，不是测试意图的「下次状态变化再试」。
@@ -100,7 +118,7 @@ export function createStore(ipc) {
   // watch 建在组件作用域之外，所以不会自动停——但它只引用本 store 自己的 state，
   // store 不可达时整张图一起回收，测试里反复 createStore 不会攒下全局监听。
   watch(
-    () => state.inbox.filter((r) => !r.read && state.active !== S.ALL && r.fromHostname === state.active),
+    () => state.inbox.filter((r) => !r.read && r.fromHostname === state.active),
     (rows) => {
       for (const r of rows) {
         if (marked.has(r.id)) continue
@@ -118,6 +136,35 @@ export function createStore(ipc) {
     S.applyCircle(state, r.value)
     await pull()
     return !!r.value.ready
+  }
+
+  // —— M5：局域网动作。attempt 纪律不变：错误的人话只由它写进 notice 一次，
+  // 下面的 errorCopy 补卡片、fx 脉冲都是「另一个视图」，不是第二处文案（裁决 3）。
+
+  // 直发卡片 id 的计数源：同一次会话里连点两次发送是两个独立的操作，
+  // 若 id 撞车，updateDirect 会把两条都改掉。
+  let directSeq = 0
+
+  function directSend(id, base, call) {
+    S.addDirect(state, { ...base, id, state: 'sending', ts: Date.now() })
+    S.setFx(state, '__self', 'ripple') // 按下发送就从中心球起一次波纹（发出去了，看得见）
+    return attempt(call).then((r) => {
+      if (r.ok) S.updateDirect(state, id, { state: 'sent' })
+      else {
+        S.updateDirect(state, id, { state: 'failed', errorCopy: r.error })
+        S.setFx(state, base.target, 'fail') // U40：对方拒绝/超时，发送方看目标节点红脉冲
+      }
+      return r.ok
+    })
+  }
+
+  // 队列先出、ipc 后走：弹窗的真相是「用户已经答过了」，回包失败（超时清理赛跑）
+  // 不该让一个已答的弹窗再弹第二次。accept 的行经 LanEvent::InboxRow→EV_INBOX 单通道进会话，
+  // 这里不另拉列表（计划裁决）。
+  async function decidePending(id, ok) {
+    S.popPending(state, id)
+    const r = await attempt(() => (ok ? ipc.lanAcceptPending(id) : ipc.lanRejectPending(id)))
+    return r.ok
   }
 
   return {
@@ -139,7 +186,7 @@ export function createStore(ipc) {
         S.applyPeers(state, [])
         state.inbox = []
         state.outbox = []
-        S.setActive(state, S.ALL)
+        S.setActive(state, null) // 圈子会话的面板随之关掉（LAN 设备表与 directs 留着：U46 退圈后局域网仍可用）
       }
       return r.ok
     },
@@ -147,8 +194,10 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.rosterRefresh())
       if (r.ok && r.value) S.applyPeers(state, r.value)
     },
-    select: (peer) => {
-      S.setActive(state, peer)
+    // M5：开面板 = 双写「目标 + 来源面」。两面统一都 pull——LAN 会话的收件行虽由
+    // accept 事件与共泵维护，Lagged 的兜底口径不分面（一次静默重取换两面同一条规则）。
+    selectPeer: (host, source) => {
+      S.setActivePeer(state, host, source)
       // M4-1：切会话时重取列表——事件泵丢一帧（Lagged）后没有别的纠正出口。
       // setTimeout(0) 延后到宏任务：让 markRead 的 watch 先在同一 tick 跑完，
       // pull 的 setInbox 不会与它抢着触发 watch（时序冲突会让 markRead 多调一次）。
@@ -157,6 +206,8 @@ export function createStore(ipc) {
       marked.clear()
       setTimeout(() => void pull(), 0)
     },
+    // 关面板：径向场景本身就是「全部」视图，抽屉只需要关掉，不需要退回伪会话。
+    closePanel: () => S.setActive(state, null),
     // spec §7：恢复事实是「一次性横幅」，不是弹窗、也不是每次读取都重提的常驻状态。
     // 关掉就地写 banner=false；重启后又从 circle_status.recovered 读到 true 是 Plan A 的语义
     // （Task 4 的 recovered 是 AtomicBool，进程活着期间不回落），横幅只在首帧出现一次即可。
@@ -192,5 +243,48 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.saveTo(id, dest))
       return r.ok
     },
+    // —— M5 局域网面动作（九个命令的前端对手；文案单源仍在 Rust 表里）
+    async lanScan() {
+      S.setLanScanning(state, true)
+      const r = await attempt(() => ipc.lanScan())
+      if (r.ok && r.value) S.setLanSnapshot(state, r.value)
+      S.setLanScanning(state, false) // 失败也要清位：波纹不能因为一条命令失败就转个不停
+      return r.ok
+    },
+    async lanInterconnect(hostName) {
+      const r = await attempt(() => ipc.lanInterconnect(hostName))
+      if (r.ok && r.value) S.upsertLanDevice(state, r.value) // 回包即真相：friend/unread 位就地翻转
+      return r.ok
+    },
+    async lanUnfriend(hostName) {
+      const r = await attempt(() => ipc.lanUnfriend(hostName))
+      if (r.ok) {
+        const d = state.lan.devices.find((x) => x.hostname === hostName)
+        if (d) S.upsertLanDevice(state, { ...d, friend: false }) // 命令回 ()：前端就地只改这一位，不重拉快照
+      }
+      return r.ok
+    },
+    lanSendText: (hostName, body) =>
+      directSend(`d${++directSeq}`, { target: hostName, kind: 'text', text: body }, () => ipc.lanSendText(hostName, body)),
+    // fileName 取路径尾段：会话流的文件卡片要个名字，而路径本身不过卡片（Rust 侧同样只留名字）。
+    lanSendFile: (hostName, path) =>
+      directSend(
+        `d${++directSeq}`,
+        { target: hostName, kind: 'file', fileName: path.split(/[\\/]/).pop() || path },
+        () => ipc.lanSendFile(hostName, path),
+      ),
+    acceptPending: (id) => decidePending(id, true),
+    rejectPending: (id) => decidePending(id, false),
+    resolvePending: (id, ok) => decidePending(id, ok),
+    // 邀请的 ack 只代表「对方弹窗弹出来了」（计划裁决）：被邀端拒或超时的人话由 Rust 给，
+    // 这里成功也不补一句「已送达」——notice 清空本身就是「操作被接受」的画面语言。
+    async lanInvite(hostName) {
+      const r = await attempt(() => ipc.lanInvite(hostName))
+      return r.ok
+    },
+    clearFx: (key) => S.clearFx(state, key),
+    dismissInvite: () => S.setInvite(state, null),
+    // App 的邀请拦截（未填名/已在圈）写同一根 notice 通道，不另造文案位。
+    setNoticeText: (msg) => S.setNotice(state, msg),
   }
 }

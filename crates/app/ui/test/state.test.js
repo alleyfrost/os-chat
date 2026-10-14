@@ -12,7 +12,7 @@ test('initialState：未入网设备的第一帧不欠任何字段', () => {
   assert.equal(s.booted, false)
   assert.equal(s.notice, null)
   assert.equal(s.banner, false)
-  assert.equal(s.active, ALL)
+  assert.equal(s.active, null, 'M5：径向场景就是「全部」视图，起态不造伪会话——null 即面板关着')
   assert.equal(s.circle.joined, false)
   assert.equal(s.circle.networkName, '')
   assert.deepEqual([s.peers, s.inbox, s.outbox], [[], [], []])

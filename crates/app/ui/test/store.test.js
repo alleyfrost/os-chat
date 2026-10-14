@@ -1,9 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '../src/store.js'
-import { EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE } from '../src/ipc.js'
-import { ALL } from '../src/state.js'
-import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
+import {
+  EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE,
+  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE,
+} from '../src/ipc.js'
+import { CIRCLE, PEER, IN, OUT, EV, LANPEER, PENDING, INVITE } from './fixtures.js'
+
+const ALL_EVENTS = [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE]
 
 function fakeIpc(over = {}) {
   const handlers = {}
@@ -21,6 +25,16 @@ function fakeIpc(over = {}) {
     outboxList: () => Promise.resolve([OUT('o9', 'dev-9')]),
     outboxRetry: () => Promise.resolve(null),
     saveTo: () => Promise.resolve(null),
+    // —— M5：lan_* 的静默默认成功回包。返回形状逐字对齐 commands.rs 的 lan_* 签名。
+    lanScan: () => Promise.resolve([]),
+    lanPeers: () => Promise.resolve([]),
+    lanInterconnect: (host) => Promise.resolve(LANPEER(host, { friend: true })),
+    lanUnfriend: () => Promise.resolve(null),
+    lanSendText: () => Promise.resolve(null),
+    lanSendFile: () => Promise.resolve(null),
+    lanAcceptPending: () => Promise.resolve(null),
+    lanRejectPending: () => Promise.resolve(null),
+    lanInvite: () => Promise.resolve(null),
     on: (name, handler) => {
       handlers[name] = handler
       return Promise.resolve(() => {})
@@ -29,7 +43,7 @@ function fakeIpc(over = {}) {
   return { ipc: Object.assign(ipc, over), handlers }
 }
 
-test('start()：一次拉齐四张表并绑定五个事件名', async () => {
+test('start()：一次拉齐四张表并绑定八个事件名', async () => {
   const { ipc, handlers } = fakeIpc()
   const s = createStore(ipc)
   await s.start()
@@ -39,7 +53,7 @@ test('start()：一次拉齐四张表并绑定五个事件名', async () => {
   assert.equal(s.state.inbox.length, 1)
   assert.equal(s.state.outbox.length, 1)
   assert.equal(s.state.notice, null)
-  assert.deepEqual(Object.keys(handlers).sort(), [EV_INBOX, EV_OUTBOX, EV_PEERS, EV_RECOVERED, EV_CIRCLE].sort())
+  assert.deepEqual(Object.keys(handlers).sort(), [...ALL_EVENTS].sort())
 })
 
 // F-7 的复位通道。后端事实：circle_status 的 ready 读的是 state.has_hub()（commands.rs circle_status_of），
@@ -156,23 +170,23 @@ test('createCircle 成功后补拉三张表，事件监听只注册一次', asyn
   })
   const s = createStore(ipc)
   await s.start()
-  assert.equal(onCalls, 5)
+  assert.equal(onCalls, 8)
   await s.createCircle('阿桃')
-  assert.equal(onCalls, 5, '重新 start 只补拉，不重复绑监听')
+  assert.equal(onCalls, 8, '重新 start 只补拉，不重复绑监听')
   assert.equal(s.state.circle.joined, true)
   assert.equal(s.state.inbox.length, 1)
   assert.equal(s.state.outbox.length, 1)
   await s.joinCircle('ABCDEF', '阿桃')
-  assert.equal(onCalls, 5)
+  assert.equal(onCalls, 8)
   handlers[EV_INBOX](IN('i5', 'dev-9', 500))
   assert.equal(s.state.inbox.length, 2)
 })
 
-// 五条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
+// 八条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
 // 若第一条的 reject 把整个绑定块打断：后面的监听永远绑不上、booted 永远不为真
 // （App.vue 就永久停在「加载中…」）、而下一次 start() 也不会再补绑——跳过判断只认「进过这个块」，
 // 不认「那一条到底绑成了没有」。
-// 这一条钉住三件事：start() 不 reject；五条里绑成了后面四条；booted 只取决于 circle_status。
+// 这一条钉住三件事：start() 不 reject；八条里绑成了后面七条；booted 只取决于 circle_status。
 // 第二次 start() 只补那失败的一条，已绑成的不许绑第二次（注意 5：start 可重复，且监听不重播）。
 // 绑定失败不写 notice——裁决 K 同一条口径：后台路径不出错误框，重试留给下一次 start。
 test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在下一次 start 补绑', async () => {
@@ -191,11 +205,11 @@ test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在
   const s = createStore(ipc)
   await s.start()
   assert.equal(s.state.booted, true, 'booted 只认 circle_status 成功，不认监听绑定')
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE], '第一条失败不许把后面四条一起带走')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE], '第一条失败不许把后面七条一起带走')
   assert.equal(s.state.notice, null, '绑定失败是后台路径，不糊错误框（裁决 K）')
 
   await s.start()
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的四条不许出现第二次')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的七条不许出现第二次')
 })
 
 test('send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新', async () => {
@@ -252,8 +266,9 @@ test('dismissBanner 只关横幅，不碰别的状态', async () => {
 })
 
 // M4-1：切会话/切设备时自动 pull()——事件泵丢一帧（Lagged）后，界面停在旧值直到下次 pull。
-// boot/join/retry 之外没有别的 pull() 出口，所以切会话该走一次。
-test('select 后自动 pull()：切会话触发一次列表重取（M4-1）', async () => {
+// M5：select 改名 selectPeer（双写 host+source），且**两面统一都 pull**：
+// LAN 会话的收件行虽由 accept 事件泵维护，Lagged 兜底口径不该分面。
+test('selectPeer 后自动 pull()：切会话触发一次列表重取，并双写来源面（M4-1/M5）', async () => {
   let pullCount = 0
   const inboxRows = [IN('i1', 'dev-2', 100), IN('i2', 'dev-2', 200)]
   const { ipc } = fakeIpc({
@@ -262,26 +277,40 @@ test('select 后自动 pull()：切会话触发一次列表重取（M4-1）', as
   const s = createStore(ipc)
   await s.start()
   const initial = pullCount
-  s.select('dev-2')
+  s.selectPeer('dev-2', 'circle')
   await tick()
   assert.equal(pullCount, initial + 1, '切会话触发了一次 pull')
   assert.equal(s.state.active, 'dev-2')
+  assert.equal(s.state.activeSource, 'circle')
+  s.selectPeer('lan-a', 'lan')
+  assert.equal(s.state.active, 'lan-a')
+  assert.equal(s.state.activeSource, 'lan', 'Composer 的发送路由只认 activeSource 这一个位')
+})
+
+// M5：面板的关态。径向场景本身就是「全部」，active 从 null 起——关面板不造 'all' 伪会话。
+test('closePanel 回 null：会话流不是「全部设备视图」，是关掉抽屉', async () => {
+  const { ipc } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.active, null, '起态就是关面板')
+  s.selectPeer('dev-2', 'circle')
+  s.closePanel()
+  assert.equal(s.state.active, null)
 })
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
-test('进入会话即读完它：all 视图不翻已读，重播不重发', async () => {
+test('进入会话即读完它：面板关着不翻已读，重播不重发', async () => {
   const ids = []
   const { ipc, handlers } = fakeIpc({
     inboxMarkRead: (id) => { ids.push(id); return Promise.resolve(IN(id, 'dev-2', 100, { read: true })) },
   })
   const s = createStore(ipc)
-  await s.start()                       // inbox 里有一条未读的 i1（dev-2）
-  s.select(ALL)
+  await s.start()                       // inbox 里有一条未读的 i1（dev-2）；面板关着（active=null）
   handlers[EV_INBOX](IN('n1', 'dev-2', 500))
   await tick()
-  assert.deepEqual(ids, [], '全部设备视图里不自动标读——角标是给用户看的')
-  s.select('dev-2')
+  assert.deepEqual(ids, [], '面板关着时不自动标读——角标是给用户看的')
+  s.selectPeer('dev-2', 'circle')
   await tick()
   assert.deepEqual(ids, ['i1', 'n1'], '进会话把它的未读一次性标掉')
   ids.length = 0
@@ -302,13 +331,13 @@ test('后台标读失败：静默吞掉并把这条退回「已试集合」，�
   })
   const s = createStore(ipc)
   await s.start()
-  s.select('dev-2')
+  s.selectPeer('dev-2', 'circle')
   await tick()
   assert.equal(calls, 1)
   assert.equal(s.state.notice, null, '用户什么都没做，不该被一条后台失败糊一脸（同裁决 K 的口径）')
   assert.equal(s.state.inbox[0].read, false)
-  s.select(ALL)
-  s.select('dev-2')
+  s.closePanel()
+  s.selectPeer('dev-2', 'circle')
   // M4-1：select 现在触发 pull()——需要等它的 Promise.all 落地后再看 watch
   await tick()
   await tick()
@@ -325,9 +354,166 @@ test('标读的回包就地翻转，角标由 Rust 补发的 peers:changed 收�
   const s = createStore(ipc)
   await s.start()
   assert.equal(s.state.peers[0].unread, 1)
-  s.select('dev-2')
+  s.selectPeer('dev-2', 'circle')
   await tick()
   assert.equal(s.state.inbox[0].read, true)
   handlers[EV_PEERS]([PEER('dev-2', { unread: 0 })])
   assert.equal(s.state.peers[0].unread, 0, '前端不减计数：角标只从快照来')
+})
+
+// —— M5 T9：store 的局域网动作与 fx 接线
+
+test('lanScan：扫描位先 true 后清、快照进位', async () => {
+  const seen = []
+  let s
+  const { ipc } = fakeIpc({
+    lanScan: () => { seen.push(s.state.lan.scanning); return Promise.resolve([LANPEER('lan-a'), LANPEER('lan-b', { online: false })]) },
+  })
+  s = createStore(ipc)
+  await s.lanScan()
+  assert.deepEqual(seen, [true], '命令在途时 scanning 必须已经是 true——波纹靠它起')
+  assert.equal(s.state.lan.scanning, false, '回包落定即清位')
+  assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-a', 'lan-b'])
+})
+
+test('lanScan 失败：扫描位照样清（失败也要停波纹），人话进 notice', async () => {
+  const { ipc } = fakeIpc({ lanScan: () => Promise.reject('局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试') })
+  const s = createStore(ipc)
+  await s.lanScan()
+  assert.equal(s.state.lan.scanning, false, 'attempt 咽错不等于可以不走到清位那一步')
+  assert.ok(s.state.notice, '失败的人话进 notice')
+  assert.deepEqual(s.state.lan.devices, [], '失败不写快照')
+})
+
+test('局域网直发文本失败：directs 卡片转 failed 带 errorCopy，notice 只由 attempt 写一次，目标节点红脉冲', async () => {
+  const { ipc } = fakeIpc({ lanSendText: () => Promise.reject('对方未在时限内确认接收') })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.lanSendText('lan-a', 'hi')
+  assert.equal(ok, false, '返回值可判定——Composer 只在成功时清草稿')
+  assert.equal(s.state.directs.length, 1)
+  const d = s.state.directs[0]
+  assert.equal(d.state, 'failed')
+  assert.equal(d.via, 'lan', 'via 由 addDirect 盖章（U40 的红脉冲与失败 chip 都认它）')
+  assert.ok(d.errorCopy, '卡片上的失败半句人话来自 errorCopy')
+  assert.equal(s.state.notice, '对方未在时限内确认接收', 'notice 恰为这一句：updateDirect 不许再拼第二处（裁决 3）')
+  assert.equal(s.state.fx['lan-a'].kind, 'fail', '发送失败即目标节点 fail 脉冲（U40）')
+  assert.equal(s.state.fx['__self'].kind, 'ripple', '按下发送就从中心球起一次波纹')
+})
+
+test('局域网直发成功：卡片转 sent，两次发送是两个 id（seq 递增，directs 不合并同行）', async () => {
+  const { ipc } = fakeIpc({ lanSendText: () => Promise.resolve(null) })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(await s.lanSendText('lan-a', '一'), true)
+  assert.equal(await s.lanSendText('lan-a', '二'), true)
+  assert.deepEqual(s.state.directs.map((d) => d.state), ['sent', 'sent'])
+  assert.notEqual(s.state.directs[0].id, s.state.directs[1].id)
+  assert.equal(s.state.notice, null, 'attempt 成功路径清 notice')
+})
+
+test('局域网直发文件：kind 是 file、fileName 取路径尾段（会话流的文件卡片靠它画）', async () => {
+  const seen = []
+  const { ipc } = fakeIpc({ lanSendFile: (host, path) => { seen.push([host, path]); return Promise.resolve(null) } })
+  const s = createStore(ipc)
+  await s.start()
+  await s.lanSendFile('lan-a', '/Users/me/Desktop/report.pdf')
+  assert.deepEqual(seen, [['lan-a', '/Users/me/Desktop/report.pdf']], '路径原样出界，与 send_file 同一口径')
+  assert.equal(s.state.directs[0].kind, 'file')
+  assert.equal(s.state.directs[0].fileName, 'report.pdf')
+})
+
+test('resolvePending(id,false)：本地先收队列，再走 lanRejectPending；accept 通道不许被碰', async () => {
+  const calls = []
+  const { ipc, handlers } = fakeIpc({
+    lanRejectPending: (id) => { calls.push(['reject', id]); return Promise.resolve(null) },
+    lanAcceptPending: (id) => { calls.push(['accept', id]); return Promise.resolve(null) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_LAN_PENDING](PENDING('p1', 'lan-a'))
+  assert.equal(s.state.pending.length, 1)
+  await s.resolvePending('p1', false)
+  assert.equal(s.state.pending.length, 0, '弹窗消费完即出队——队列是弹窗的唯一真相，不等回包')
+  assert.deepEqual(calls, [['reject', 'p1']])
+})
+
+test('resolvePending(id,true)：accept 走 ipc.lanAcceptPending（收件行进会话由 EV_INBOX 泵负责，这里不再拉列表）', async () => {
+  const calls = []
+  const { ipc, handlers } = fakeIpc({
+    lanAcceptPending: (id) => { calls.push(id); return Promise.resolve(null) },
+    inboxList: () => { calls.push('inboxList'); return Promise.resolve([]) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  calls.length = 0 // start 的 pull 会进 inboxList——只看 resolvePending 这一步的动作
+  handlers[EV_LAN_PENDING](PENDING('p2', 'lan-a', { kind: 'file', name: 'x.bin', size: 7 }))
+  await s.resolvePending('p2', true)
+  assert.deepEqual(calls, ['p2'], 'accept 只做「放行」一件事：行经 LanEvent::InboxRow→EV_INBOX 单通道出界（计划裁决）')
+  assert.equal(s.state.pending.length, 0)
+})
+
+test('LAN 三路事件各自落位：EV_LAN 上设备、EV_LAN_PENDING 入队、EV_LAN_INVITE 装邀请、dismissInvite 清', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_LAN](LANPEER('lan-a', { friend: true }))
+  assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-a'])
+  handlers[EV_LAN_PENDING](PENDING('p1', 'lan-a'))
+  assert.equal(s.state.pending.length, 1)
+  handlers[EV_LAN_INVITE](INVITE())
+  assert.equal(s.state.invite.disp, 'lan-b')
+  assert.equal(s.state.invite.networkName, 'oschat-7f3a')
+  s.dismissInvite()
+  assert.equal(s.state.invite, null)
+})
+
+test('EV_INBOX 新行闪一次目标节点，重播不重复闪；EV_OUTBOX 失败给目标红脉冲', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_INBOX](IN('n1', 'dev-7', 900))
+  assert.equal(s.state.fx['dev-7'].kind, 'flash')
+  const seq = s.state.fx['dev-7'].seq
+  handlers[EV_INBOX](IN('n1', 'dev-7', 900))
+  assert.equal(s.state.fx['dev-7'].seq, seq, '同一条重播不重播动画——upsertInbox 返回 false 就是「不是新消息」')
+  handlers[EV_OUTBOX](EV('o9', 'dev-9', { state: 'failed' }))
+  assert.equal(s.state.fx['dev-9'].kind, 'fail')
+})
+
+test('clearFx 把动画位收掉（animationend 的出口）', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_INBOX](IN('n1', 'dev-7', 900))
+  s.clearFx('dev-7')
+  assert.equal(s.state.fx['dev-7'], undefined)
+})
+
+test('lanInterconnect 的回包就地更新设备表（friend 位翻转即界面证据）', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_LAN](LANPEER('lan-a'))
+  await s.lanInterconnect('lan-a')
+  assert.equal(s.state.lan.devices[0].friend, true)
+  assert.equal(s.state.notice, null)
+})
+
+test('lanUnfriend 成功后本地翻 friend 位（命令回 ()，前端就地改这一位，不重拉快照）', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_LAN](LANPEER('lan-a', { friend: true }))
+  await s.lanUnfriend('lan-a')
+  assert.equal(s.state.lan.devices[0].friend, false)
+})
+
+test('setNoticeText：App 的邀请拦截写同一句 notice 通道（不另造文案位）', async () => {
+  const { ipc } = fakeIpc()
+  const s = createStore(ipc)
+  s.setNoticeText('接受邀请前先填设备名')
+  assert.equal(s.state.notice, '接受邀请前先填设备名')
+  s.setNoticeText(null)
+  assert.equal(s.state.notice, null)
 })

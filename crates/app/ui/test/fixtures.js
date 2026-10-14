@@ -66,3 +66,34 @@ export const EV = (id, target, extra = {}) => ({
   sentAt: null,
   ...extra,
 })
+
+// —— M5 局域网面（LanPeerDto / PendingDto / InviteDto，dto.rs 的 camelCase 出界形态）
+
+export const LANPEER = (hostname, extra = {}) => ({
+  hostname,
+  displayName: hostname,
+  ip: '192.168.1.42',
+  online: true,
+  friend: false,
+  unread: 0,
+  ...extra,
+})
+
+export const PENDING = (id, host, extra = {}) => ({
+  id,
+  host,
+  disp: host,
+  kind: 'text',
+  name: null,
+  size: 12,
+  ...extra,
+})
+
+// 6 位匹配码只进弹窗文案这唯一一条路（spec §5.4）——fixture 也只在这里出现它。
+export const INVITE = (extra = {}) => ({
+  host: 'lan-b',
+  disp: 'lan-b',
+  networkName: 'oschat-7f3a',
+  code: 'ABCDEF',
+  ...extra,
+})

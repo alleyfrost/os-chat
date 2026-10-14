@@ -13,8 +13,15 @@ const names = computed(() => new Map(state.peers.map((p) => [p.hostname, p.displ
 // 状态词是**界面标签**（spec §9 的三态），不是 ShareToken 那张错误文案表；
 // 失败那半句的人话只来自 Rust 下发的 errorCopy（裁决 3），这里不翻译 token。
 const LABEL = { queued: '排队中', sending: '发送中', delivered: '已送达', failed: '失败' }
-const chipText = (row) =>
-  row.state === 'failed' && row.errorCopy ? `失败：${row.errorCopy}` : LABEL[row.state] ?? row.state
+// M5 直发卡片（dir 'direct'）：'sent' 是对端确认门的 ack，不是 outbox 的 delivered——画面上共用绿色。
+const DLABEL = { sending: '发送中', sent: '已送达', failed: '失败' }
+const chipText = (row, dir) => {
+  if (row.state === 'failed' && row.errorCopy) return `失败：${row.errorCopy}`
+  const table = dir === 'direct' ? DLABEL : LABEL
+  return table[row.state] ?? row.state
+}
+// 绿色那档两个面都归到 .chip.delivered：CSS 不认 'sent' 这个词，界面上也不该认。
+const chipClass = (row) => (row.state === 'sent' || row.state === 'delivered' ? 'delivered' : row.state)
 
 const sizeOf = (it) => (it.dir === 'in' ? it.row.size : it.row.totalSize)
 // 百分比串只住 format.js：这里要的是 CSS 宽度，所以直接取它的产物（同一个单源）。
@@ -27,8 +34,10 @@ function who(it) {
 }
 
 // 队列里的发件项没有 sentAt（Task 6 的 timeline 把它排到最后），所以「待发送」而不是时间。
+// 直发卡片只有本地发送时刻（ts）——直发没有服务端送达回执的时间戳可给。
 function stampOf(it) {
   if (it.dir === 'in') return formatStamp(it.row.receivedAt)
+  if (it.dir === 'direct') return formatStamp(it.row.ts)
   return it.row.sentAt ? formatStamp(it.row.sentAt) : '待发送'
 }
 
@@ -64,7 +73,7 @@ async function removeOne(it) {
 
       <template v-else-if="it.row.kind === 'text'">
         <span class="text-body">{{ it.row.text }}</span>
-        <span v-if="it.dir === 'out'" :class="`chip ${it.row.state}`">{{ chipText(it.row) }}</span>
+        <span v-if="it.dir !== 'in'" :class="`chip ${chipClass(it.row)}`">{{ chipText(it.row, it.dir) }}</span>
         <button
           v-if="it.dir === 'out' && it.row.state === 'failed'"
           class="act"
@@ -75,13 +84,15 @@ async function removeOne(it) {
       <template v-else>
         <div class="filecard">
           <span class="file-name">{{ it.row.fileName || '（未命名文件）' }}</span>
-          <span class="file-size">{{ formatSize(sizeOf(it)) }}</span>
+          <!-- 直发的文件卡片没有 size 可报（前端只给了名字）：占位空 span 保住显式定列的格子序。 -->
+          <span v-if="sizeOf(it) != null" class="file-size">{{ formatSize(sizeOf(it)) }}</span>
+          <span v-else></span>
 
           <div v-if="it.dir === 'out' && progressOf(it.row) != null" class="bar">
             <i :style="{ width: barWidth(it.row) }"></i>
           </div>
 
-          <span v-if="it.dir === 'out'" :class="`chip ${it.row.state}`">{{ chipText(it.row) }}</span>
+          <span v-if="it.dir !== 'in'" :class="`chip ${chipClass(it.row)}`">{{ chipText(it.row, it.dir) }}</span>
           <button v-else-if="it.row.hasBlob" class="act" @click="saveAs(it.row)">另存到…</button>
           <span v-else></span>
 
