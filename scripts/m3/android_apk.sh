@@ -35,7 +35,10 @@ test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
 # 没有裸 tauri 可执行文件：cargo install tauri-cli 出的是 cargo-tauri，只能走 `cargo tauri`。
 cargo tauri --version | grep -qE 'tauri-cli 2\.12' \
   || { echo "tauri-cli 必须 ~2.12（与 Cargo.lock tauri 2.12.x 同源——肉眼门定版教训）"; exit 1; }
-rustup target list --installed | grep -qx aarch64-linux-android
+# here-string 而不是 `cmd | grep -q`：后者首命中即退出会让上游收 SIGPIPE(141)，pipefail 下变成假红（断言 2 已踩过一次）。
+RT=$(rustup target list --installed || true)
+grep -Fxq aarch64-linux-android <<<"$RT" \
+  || { echo "rustup 缺 aarch64-linux-android target（rustup target add aarch64-linux-android）"; exit 1; }
 CS=$(grep -oE 'compileSdk *= *[0-9]+' crates/app/gen/android/app/build.gradle.kts | grep -oE '[0-9]+' || true)
 test -n "$CS" || { echo "gen/android 的 compileSdk 读不出来——init 生成物没入仓？"; exit 1; }
 # SDK 仓库不再发布裸 `platforms;android-37`，在位目录是 android-37.0 → 前缀 glob，不钉死小版本。
@@ -72,21 +75,24 @@ echo "内嵌 assets：libapp.so 命中 /index.html 次数 = $HITS"
 test "$HITS" -gt 0 || { echo "libapp.so 里没有内嵌的 /index.html——custom-protocol 未生效，装机即白屏"; exit 1; }
 
 # 断言 3（C-4 口径）：只数 <uses-permission> **元素**——组件属性里的 android:permission="…DUMP" 是保护属性，不是申请。
-# merged manifest 只取单数目录 merged_manifest/（AGP 的 in-place 合并产物）；merged_manifests/ 是另一份描述文件树，
-# 两侧带斜杠精确匹配，否则 find 命中两份而 head -1 随机取其一。
+# merged manifest 只取**单数**目录 merged_manifest/：`intermediates/` 下 merged_manifest/ 与 merged_manifests/ 各有一份
+#   AndroidManifest.xml（实测 2026-10-14 两份字节相同、sha256 一致），旧模式两侧不带斜杠会同时命中、head -1 取哪份看运气——
+#   钉单数是为了**取份确定**，不是因为两份内容不同（两份的语义差别没有证据，不编）。
 MM=$(find crates/app/gen/android/app/build/intermediates -path '*/merged_manifest/*' -name AndroidManifest.xml | head -1 || true)
 test -n "$MM" || { echo "找不到 merged manifest，权限门无法判"; exit 1; }
 PERMS=$(grep -oE '<uses-permission android:name="[^"]+"' "$MM" | sed -E 's/.*name="([^"]+)".*/\1/' | sort -u || true)
 echo "uses-permission 申请集："
 echo "$PERMS"
 # 在位侧（F-1）：BAD 只拦「多」，删掉 INTERNET 会静默假绿——网络面是 spec §4 红线，必须拦「少」。
-# PERMS 已被 sed 剥成裸名字 + sort -u，所以整行精确匹配（grep -qx），不匹配 XML 片段。
-echo "$PERMS" | grep -qx 'android.permission.INTERNET' \
+# PERMS 已被 sed 剥成裸名字 + sort -u，所以整行精确匹配（grep -Fxq），不匹配 XML 片段；
+# 走 here-string 而非 `echo | grep -q`——后者首命中即退出会让 echo 收 SIGPIPE(141)，pipefail 下是假红
+# （bash 实测：4000 条权限名 / 182,920 B 时 `echo|grep -Fxq` rc=141 且 PIPESTATUS=[141 0]，同输入 here-string 绿）。
+grep -Fxq 'android.permission.INTERNET' <<<"$PERMS" \
   || { echo "merged manifest 里没有 android.permission.INTERNET——网络面直接瘫，spec §4 红线"; exit 1; }
 BAD=$(echo "$PERMS" | grep -vE '^(android\.permission\.INTERNET|com\.oschat\.app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
 test -z "$BAD" || { echo "多出未申请过的权限（spec §4 红线）：$BAD"; exit 1; }
 
-# 产物指纹放在三条断言**之后**：断言的人话必须先于诊断出（SO 缺失时 stat 自身报错就是红，别抢在门前）。
+# 产物指纹放在三条断言**之后**：产物缺失时先由断言给人话，`stat`/`shasum` 的工具报错不会抢在门前出结论。
 # 断言跑在字节上、不负责新鲜度（顶注），陈旧至少在这儿看得见。
 stat -f '%N %z B mtime=%Sm' "$APK" "$SO"
 shasum -a 256 "$SO"
