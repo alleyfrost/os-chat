@@ -166,46 +166,60 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
 
 ## 9. M3a（Android）门读数与 M0 条件 (a) 闭环
 
-- `scripts/m3/android_apk.sh`：四步全绿 @ HEAD `8f18f1e`（2026-10-14；APK 构建 17:35:36，归档 `gate.txt` 落盘 17:47:59）。
-  归档在 `docs/superpowers/capture/m3-2026-10-14/gate.txt`，下面的读数**逐字抄该文件**（冒号后是 gate.txt 的行号）：
+- `scripts/m3/android_apk.sh`：四步全绿 @ HEAD `983eb3e`（2026-10-14；APK 构建 18:14:23，归档 `gate.txt` 落盘 18:15:16，与脚本入仓同一时刻）。
+  归档在 `docs/superpowers/capture/m3-2026-10-14/gate.txt`（**75 行**），下面的读数**逐字抄该文件**（冒号后是 gate.txt 的行号）：
   ① 预检 `openjdk version "17.0.20.1" 2026-08-18`（:3）、`compileSdk=37 apksigner=…/build-tools/37.0.0/apksigner`（:4）；
-  ② vite `vite v8.3.4` / 27 modules / `✓ built in 56ms`（:11 / :13 / :20）；
+  ② vite `vite v8.3.4` / 27 modules / `✓ built in 57ms`（:11 / :13 / :20）；
   ③ `Using installed NDK: /Users/alleyfrost/Library/Android/sdk/ndk/27.3.13750724`（:23 与 :51）、
   `Finished 1 APK at: …/app-universal-debug.apk`（:60-61）；
   ④ `JNI 入口符号（Java_com_oschat_app_Rust*）= 22`（:66）、
   `内嵌 assets：libapp.so 命中 /index.html 次数 = 6`（:67）、`uses-permission 申请集` 恰两条
   `android.permission.INTERNET` + `com.oschat.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`（:68-70）、
-  `apksigner verify` **过签且无输出行**（gate.txt:65 与 :66 之间什么都没有；调用在脚本 `:62`，非零即整门中断）。
-  末行 `M3a APK GATE PASS: 四步全绿（真机验收 U48–U55 归 m3-acceptance.md）`（:72）。
-- **归档之后 HEAD 又推进了两个提交，而门没重跑**（如实登记，别把台账当成打在最新码上）：
-  `832c953` 只改 `dto.rs` 的一条注释；`aa5523d`（Task 6 评审 I-1/I-2/M-3~M-6）改的是**门脚本本体**——
-  ④ 新增产物指纹两行（`stat` 尺寸/mtime + `shasum -a 256 libapp.so`）、权限断言补「在位侧」
-  （少了 `android.permission.INTERNET` 也红，不再只拦「多」）、merged manifest 只取**单数**目录 `*/merged_manifest/*`。
-  ⇒ 上面这些指纹行**不在 gate.txt 里**（归档早于它们）；这组读数的落点是「`f96412d` 的源码树 + 当时尚未入仓的
-  `8f18f1e` 版脚本」（APK 构建 17:35:36 早于脚本提交 17:50:00），
-  装机前照清单 §0 第 1 步重跑一次门，读数就会带上新脚本的指纹行。本轮受 M3a「只做文档、不重跑构建」的约束没跑。
-  权限那条读数我按新脚本的取法独立复核过：`merged_manifest/` 与 `merged_manifests/` 两份 manifest
-  的 `<uses-permission>` 集合**同为上面那两条**，所以旧归档的这条读数在新路径下不改变结论。
+  产物指纹三行（:71-73，逐字读数见下条）、
+  `apksigner verify` **过签且无输出行**（调用在脚本 `:59`，排在 `ls -lh`（:58）之后、三条断言之前，非零即整门中断；
+  归档里 :65 就是 `ls -lh` 那行、:66 已经是断言 1 的 JNI 行 ⇒ verify 成功时**在 :65 与 :66 之间不留任何行**，
+  「过签」这件事在档里只有这个「中间什么都没有」的形状，没有 PASS 字样可抄）。
+  末行 `M3a APK GATE PASS: 四步全绿（真机验收 U48–U55 归 m3-acceptance.md）`（:75）。
+- **门脚本在这份归档之前被改过两次，改完之后用这版脚本重跑了整门并全绿**（如实登记取数时点）：
+  `aa5523d`（Task 6 评审 I-1/I-2/M-3~M-6）改的是**门脚本本体**——
+  ④ 新增产物指纹（`stat` 尺寸/mtime + `shasum -a 256 libapp.so`）、权限断言补「在位侧」
+  （少了 `android.permission.INTERNET` 也红，不再只拦「多」）、merged manifest 只取**单数**目录 `*/merged_manifest/*`；
+  `983eb3e` 再把指纹那两行从三条断言**之前**移到**之后**（断言的人话必须先于诊断出）。
+  ⇒ 上面那些指纹行**现在就在 gate.txt 里**（:71-73，位置在三条断言 :66-70 之后、末行 PASS 之前，即 `983eb3e` 的新行序；
+  旧归档那 72 行、不含指纹行的版本已被这一轮替换）。逐字读数：
+  `…/app-universal-debug.apk 1268719458 B mtime=Oct 14 18:14:23 2026`（:71）、
+  `target/aarch64-linux-android/debug/libapp.so 630648384 B mtime=Oct 14 18:14:16 2026`（:72）、
+  `4553d4c5ce2e67361a85e44b8396de5e2652f5995f662b0ad09cb0c2f93431e1  target/aarch64-linux-android/debug/libapp.so`（:73）。
+  磁盘 cdylib 与 APK 内那份**仍然逐字节相等**：本轮实测 `unzip -p <APK> lib/arm64-v8a/libapp.so | shasum -a 256`
+  → 同一个 `4553d4c5…31e1`，新库真在包里（不是 jniLibs 那条符号链接的把戏）。
+  对照上一轮：SO 的字节变了（旧归档没有指纹行，旧哈希只留在台账口头、不可逐字对回），
+  而 **APK 尺寸逐字未变**（:71 的 `1268719458 B` 与上一轮 `stat` 记的 1,268,719,458 B 同值，故下条的中央目录算术照旧成立）。
+  权限那条读数也按新脚本的取法复核过：`merged_manifest/`（`intermediates/merged_manifest/universalDebug/processUniversalDebugMainManifest/AndroidManifest.xml`）
+  与 `merged_manifests/`（`…/universalDebug/processUniversalDebugManifest/AndroidManifest.xml`）两份 manifest 的 `<uses-permission>` 集合
+  **同为上面那两条**，所以钉单数目录不改变这条结论。
 - debug APK：`crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`，
-  gate.txt:65 的 `ls -lh` = **1.2G**（`stat` 逐字 = 1,268,719,458 bytes），apksigner verify 过签。
+  gate.txt:65 的 `ls -lh` = **1.2G**（gate.txt:71 的 `stat` 逐字 = 1,268,719,458 B），apksigner verify 过签。
   **尺寸比 Task 2 那轮的 ≈638 MB 翻了一倍**——不是新构建变胖：中央目录记到的内容合计 638,422,935 B
   （与 Task 2 那轮整包 638,067,510 B 同一量级，差 355,425 B），
   而 CD 起始偏移是 1,268,629,056 B、尾部间隙 22 B ⇒ 数据区里约 630 MB 是不被 CD 引用的字节
-  （本轮自己拆 EOCD 核过，装机按整文件传输计）。产物卫生归 M3b，**不是 M3a 的 FAIL**；
+  （上一轮自己拆 EOCD 核过；本轮 APK 尺寸逐字未变（:71 同值）⇒ 同一套算术照旧成立，本轮没重拆），装机按整文件传输计。
+  产物卫生归 M3b，**不是 M3a 的 FAIL**；
   清单 §0 的装机耗时预告按 1.2G 写，不再引用过时的 638MB。
 - 构建耗时：**gate.txt 里没有整轮总耗时行**（门脚本自身没有任何计时语句），能逐字抄的只有各步的原生输出——
-  ② `✓ built in 56ms`（:20）、③ 内 beforeBuildCommand 的 `✓ built in 64ms`（:40）、
-  ③ cargo `Finished dev profile [unoptimized + debuginfo] target(s) in 2.22s`（:42）与 `… in 0.24s`（:52）、
+  ② `✓ built in 57ms`（:20）、③ 内 beforeBuildCommand 的 `✓ built in 55ms`（:40）、
+  ③ cargo `Finished dev profile [unoptimized + debuginfo] target(s) in 5.56s`（:42）与 `… in 0.39s`（:52）、
   ③ gradle `Configuration cache entry reused.`（:59，不带时间）。
   ⇒ 归档的这轮是**增量轮**（cargo 两轮皆秒级、gradle 配置缓存复用）；首轮含 gradle 联网下载的耗时未留档。
   口径同 M2/M5「耗时逐轮留 stdout」，本门没留总数，这里不编一个墙钟数。
 - 工具链版本号钉数：compileSdk **37** · targetSdk **37** · minSdk **24** · build-tools **37.0.0** ·
   gradle wrapper **9.6.1** · AGP **9.3.1** · Kotlin **2.2.10** · tauri-cli **2.12.2** · NDK **27.3.13750724**。
-  来源分两类，不混着说：gate.txt 原文只带 compileSdk / build-tools / NDK 三项；
-  targetSdk / minSdk 读自 `cargo tauri android init` 的生成物（`crates/app/gen/android/app/build.gradle.kts:18,23,24`），
-  gradle wrapper / AGP / Kotlin 同理（`gradle/wrapper/gradle-wrapper.properties:3`、`build.gradle.kts:7,8`）；
+  来源分两类，不混着说：gate.txt 原文只带 compileSdk / build-tools（:4）/ NDK（:23、:51）三项；
+  targetSdk / minSdk 读自 `cargo tauri android init` 的生成物（`crates/app/gen/android/app/build.gradle.kts:23`（minSdk 24）、
+  `:24`（targetSdk 37）；同文件 `:18` 的 compileSdk 37 与 gate.txt:4 一致），
+  gradle wrapper / AGP / Kotlin 同理（`crates/app/gen/android/gradle/wrapper/gradle-wrapper.properties:3` = `gradle-9.6.1-bin.zip`、
+  `crates/app/gen/android/build.gradle.kts:7`（AGP 9.3.1）/ `:8`（Kotlin 2.2.10））；
   **tauri-cli 2.12.2 不在 gate.txt 里**——门 ① 对它只做 `grep -qE 'tauri-cli 2\.12'` 断言、不回显版本
-  （`scripts/m3/android_apk.sh:36-37`），所以这一项的取证是本轮在 Mac 上直接跑 `cargo tauri --version`
+  （`scripts/m3/android_apk.sh:36-37`），所以这一项的取证是在 Mac 上直接跑 `cargo tauri --version`
   → `tauri-cli 2.12.2`（与 Task 6 报告 ① 段的实测行同值），不是从归档里抄的。
 - **M0 条件 (a) 闭环**：easytier-core/ring 对 `aarch64-linux-android` 的编译已由上述**真实构建**兑现——
   `docs/superpowers/probes/2026-10-10-m0-dataplane-result.md:32` 的遗留验证项（矩阵行 5 的 FAIL×2，根因是缺 NDK clang）
@@ -213,8 +227,10 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   Task 6 的 `cargo tauri android build --apk --debug --target aarch64 --features custom-protocol` 绿，
   且链接期证据在案：tauri-cli 逐条打印 `libapp.so requires shared lib`，其中含 **`liblog.so`**（gate.txt:46 / :56）——
   Task 3 那条「cargo check 只编译不链接」的 ⚠️ 由此销案，`crates/app/build.rs` 无需改动。不存在「check 过了跑不起来」的中间态。
-- 桌面回归（与上述那轮门同一时点、Task 6 交付时实跑）：`bash scripts/m5/lan_e2e.sh` → **`M5 LAN_E2E PASS`**（五步全绿）。
-  其后的 `832c953`（注释）与 `aa5523d`（只改移动门脚本）都不动桌面行为，故未重跑它。
+- 桌面回归（Task 6 交付时实跑，编排者又在 `832c953` 上复跑一次）：`bash scripts/m5/lan_e2e.sh` → **`M5 LAN_E2E PASS`**
+  （五步全绿，含 `GZIP_TOTAL=41277 < 204800B`；留痕 `.superpowers/sdd/2026-10-14-m3-android/progress.md`）。
+  本轮门跑在 `983eb3e`，而这三个提交都不动桌面行为——`832c953` 只改 `dto.rs` 的一条注释、
+  `aa5523d` 与 `983eb3e` 只改/移动门脚本本体，故这轮没有重跑它，上面那条 PASS 照旧成立。
 - **真机清单 U48–U55：`docs/superpowers/m3-acceptance.md`——已成文、尚未跑**。
   本清单要 **Mac×1 + 手机×1 两台真实设备**、同一 Wi-Fi，跑前 `bash scripts/m3/android_apk.sh` 全绿才算基线；
   用户 2026-10-14 关闭了手机 USB 调试，**装机（`adb install`）与 U48–U55 的判定栏回填顺延到重连之后**。
