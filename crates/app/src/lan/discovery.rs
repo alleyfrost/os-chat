@@ -1,0 +1,521 @@
+//! UDP 发现：ping/pong/bye 三帧 + 设备登记表 + 扫描轮。
+//!
+//! 离线判定的唯一时钟是**扫描轮**（spec §5 事件规则 6）：监听环只会置 online，永不置 offline；
+//! 落线只发生在 scan() 的收口时刻（本轮未应答）。于是「没有任何周期发送」这条红线成立——
+//! 帧只在三处出场：用户/命令触发 scan()、入站 ping 的应答 pong、未知来源的一次性回探 ping。
+//!
+//! 对称发现的环：新起的设备广播 ping → 老设备回 pong 并**因为不认识它**补一发单播 ping →
+//! 新设备（它的监听环同样在收帧）登记老设备。两边互见，零轮询。回环不成旋：
+//! 补 ping 前 host 已入表（`knows` 先查后插的顺序在代码里钉死），对端的 pong 再触发不了补发。
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::net::UdpSocket;
+use tokio::sync::broadcast;
+
+use super::friends::{Friend, FriendStore};
+use super::proto::{self, LanFrame, PROTO_V1};
+use super::{lan_tcp_port, lan_udp_port, LanEvent};
+use crate::state::lock;
+
+/// host 长度上限：超帧的 ping/pong 直接丢（不进表、不回包），防恶意灌表。
+pub const KEY_MAX: usize = 120;
+
+/// 一台局域网设备。`tcp` 是对端 pong 播报的**实际**直连口（双实例降级时那是 ephemeral 口，
+/// 不是常量）；只由 Ping 登记时以公认端口猜（`lan_tcp_port`），首个 pong 到达即修正。
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub hostname: String,
+    pub display_name: String,
+    pub ip: String,
+    pub tcp: u16,
+    pub online: bool,
+    pub friend: bool,
+    pub last_seen_round: u64,
+}
+
+/// hostname → Device 的登记表。所有写路径都返回「是否有对外可见的变化」：
+/// 首次得见或 offline→online 的翻转才值得推事件，常态 pong 刷新不刷屏。
+#[derive(Default)]
+pub struct Registry(Mutex<HashMap<String, Device>>);
+
+impl Registry {
+    fn with<R>(&self, f: impl FnOnce(&mut HashMap<String, Device>) -> R) -> R {
+        // 中毒不 panic（state.rs lock() 同款纪律：这张表读路径比写路径更重要，不能因一次 panic 锁死）
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut m)
+    }
+
+    /// 插入或刷成在线。`tcp=None` 表示「这条帧没播报端口」——保留已有值，缺省用公认口。
+    pub fn upsert(
+        &self,
+        host: &str,
+        disp: &str,
+        ip: &str,
+        tcp: Option<u16>,
+        round: u64,
+        friend: bool,
+    ) -> Option<Device> {
+        self.with(|m| match m.get_mut(host) {
+            None => {
+                let d = Device {
+                    hostname: host.to_string(),
+                    display_name: disp.to_string(),
+                    ip: ip.to_string(),
+                    tcp: tcp.unwrap_or_else(lan_tcp_port),
+                    online: true,
+                    friend,
+                    last_seen_round: round,
+                };
+                m.insert(host.to_string(), d.clone());
+                Some(d)
+            }
+            Some(d) => {
+                let flip = !d.online;
+                d.online = true;
+                d.last_seen_round = round;
+                d.ip = ip.to_string();
+                if let Some(t) = tcp {
+                    d.tcp = t;
+                }
+                d.display_name = disp.to_string();
+                d.friend = friend;
+                flip.then(|| d.clone())
+            }
+        })
+    }
+
+    /// 存在且曾在线才翻转；返回翻出来的设备供推事件。
+    pub fn mark_offline(&self, host: &str) -> Option<Device> {
+        self.with(|m| {
+            let d = m.get_mut(host)?;
+            if !d.online {
+                return None;
+            }
+            d.online = false;
+            Some(d.clone())
+        })
+    }
+
+    /// 扫描收口：在线且本轮未应答（`last_seen_round != round`）→ 落线。返回全部翻出来的设备。
+    pub fn close_round(&self, round: u64) -> Vec<Device> {
+        self.with(|m| {
+            let mut flipped = Vec::new();
+            for d in m.values_mut() {
+                if d.online && d.last_seen_round != round {
+                    d.online = false;
+                    flipped.push(d.clone());
+                }
+            }
+            flipped
+        })
+    }
+
+    /// 在线优先、再 hostname——与 `peers_dto` 同一条排序规则，圈内外列表观感一致。
+    pub fn snapshot(&self) -> Vec<Device> {
+        let mut v = self.with(|m| m.values().cloned().collect::<Vec<_>>());
+        v.sort_by(|a, b| {
+            b.online.cmp(&a.online).then_with(|| a.hostname.cmp(&b.hostname))
+        });
+        v
+    }
+
+    pub fn get(&self, host: &str) -> Option<Device> {
+        self.with(|m| m.get(host).cloned())
+    }
+
+    pub fn knows(&self, host: &str) -> bool {
+        self.with(|m| m.contains_key(host))
+    }
+
+    /// 好友补表：不在表里的以 online=false 挂进来（在线与否交给扫描裁决），
+    /// 表里的一律把 friend 刷成好友表现值——两张表不许漂移（计划 Task 4 实现钉）。
+    pub fn sync_friends(&self, friends: &[Friend]) {
+        self.with(|m| {
+            for f in friends {
+                m.entry(f.hostname.clone()).or_insert_with(|| Device {
+                    hostname: f.hostname.clone(),
+                    display_name: f.display_name.clone(),
+                    ip: f.ip.clone(),
+                    tcp: lan_tcp_port(),
+                    online: false,
+                    friend: true,
+                    last_seen_round: 0,
+                });
+            }
+            for (h, d) in m.iter_mut() {
+                d.friend = friends.iter().any(|f| &f.hostname == h);
+            }
+        })
+    }
+}
+
+pub struct Discovery {
+    udp: Arc<UdpSocket>,
+    registry: Arc<Registry>,
+    friends: Arc<FriendStore>,
+    /// 与 DirectServer 共享的同一份 Arc（LanService 创建，T6）：身份只有一个真源。
+    identity: Arc<Mutex<(String, String)>>,
+    round: AtomicU64,
+    /// pong 里播报的直连服务口（本实例实际绑定的那个）。
+    tcp_port: u16,
+    scan_wait: Duration,
+    tx: broadcast::Sender<LanEvent>,
+}
+
+impl Discovery {
+    /// 生产入口：bind `0.0.0.0:lan_udp_port()`。错误原样 String 返回——LAN 面整体降级由
+    /// 调用方（LanService）负责，圈子平面不受它牵连（spec §9）。
+    pub async fn start(
+        friends: Arc<FriendStore>,
+        tcp_port: u16,
+        identity: Arc<Mutex<(String, String)>>,
+        tx: broadcast::Sender<LanEvent>,
+    ) -> Result<Arc<Self>, String> {
+        Self::start_for(
+            friends,
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, lan_udp_port())),
+            tcp_port,
+            super::scan_wait(),
+            identity,
+            tx,
+        )
+        .await
+    }
+
+    pub async fn start_for(
+        friends: Arc<FriendStore>,
+        bind: SocketAddr,
+        tcp_port: u16,
+        scan_wait: Duration,
+        identity: Arc<Mutex<(String, String)>>,
+        tx: broadcast::Sender<LanEvent>,
+    ) -> Result<Arc<Self>, String> {
+        let udp = Arc::new(UdpSocket::bind(bind).await.map_err(|e| e.to_string())?);
+        if let Err(e) = udp.set_broadcast(true) {
+            // 广播权限拿不到不是死刑：好友单播仍能刷新历史设备（spec 已知风险 1 的降级路径）。
+            tracing::warn!("局域网发现：广播不可用（{e}），扫描只能靠好友单播刷新");
+        }
+        let this = Arc::new(Self {
+            udp,
+            registry: Arc::default(),
+            friends,
+            identity,
+            round: AtomicU64::new(0),
+            tcp_port,
+            scan_wait,
+            tx,
+        });
+        // 首装即补表：重启后好友要立刻可见（离线态），不等用户第一次点扫描。
+        this.registry.sync_friends(&this.friends.list());
+        tokio::spawn(listen(this.clone()));
+        Ok(this)
+    }
+
+    /// 一轮完整扫描：好友补表 → 广播 + 好友单播 ping → 收集窗 → 收口 → 终态快照。
+    /// 命令侧（lan_scan）await 到这条返回即「扫描结束」，前端 scanning 标志随 promise 落地清除。
+    pub async fn scan(&self) -> Vec<Device> {
+        let r = self.round.fetch_add(1, Ordering::AcqRel) + 1;
+        self.registry.sync_friends(&self.friends.list());
+        self.ping_all().await;
+        tokio::time::sleep(self.scan_wait).await;
+        self.close_round_emit(r);
+        self.registry.snapshot()
+    }
+
+    /// 只走「收口 + 快照」不发帧的缝：回环测试里 :0 端口收不到按公认口发出的广播，
+    /// 扫描的收集-截止语义要能单独验。
+    pub async fn scan_local(&self) -> Vec<Device> {
+        let r = self.round.fetch_add(1, Ordering::AcqRel) + 1;
+        tokio::time::sleep(self.scan_wait).await;
+        self.close_round_emit(r);
+        self.registry.snapshot()
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        // bind 已成功，local_addr 在这颗 socket 上不可能失败（std UdpSocket 同签名都是 unwrap 口径）。
+        self.udp.local_addr().expect("已绑定的 UDP 口必有本地地址")
+    }
+
+    pub fn registry_snapshot(&self) -> Vec<Device> {
+        self.registry.snapshot()
+    }
+
+    pub fn registry_get(&self, host: &str) -> Option<Device> {
+        self.registry.get(host)
+    }
+
+    pub fn registry_sync_friends(&self, friends: &[Friend]) {
+        self.registry.sync_friends(friends);
+    }
+
+    /// 身份换人（入圈/重命名后由 LanService 调）：共享 Arc 立即生效 + 好友表持久化同一份。
+    pub fn set_identity(&self, host: &str, disp: &str) {
+        *lock(&self.identity) = (host.to_string(), disp.to_string());
+        self.friends.set_identity(host, disp);
+    }
+
+    async fn ping_all(&self) {
+        let ping = proto::udp_encode(&self.ping_frame());
+        let bcast = SocketAddr::from((Ipv4Addr::BROADCAST, lan_udp_port()));
+        if let Err(e) = self.udp.send_to(&ping, bcast).await {
+            tracing::debug!("局域网广播 ping 未成: {e}");
+        }
+        // 好友单播：广播穿不过 AP 隔离/跨网段时，历史好友靠这条腿刷新（spec 已知风险 1）。
+        for f in self.friends.list() {
+            match format!("{}:{}", f.ip, lan_udp_port()).parse::<SocketAddr>() {
+                Ok(addr) => {
+                    if let Err(e) = self.udp.send_to(&ping, addr).await {
+                        tracing::debug!("局域网好友单播 ping 未成 {}: {e}", f.hostname);
+                    }
+                }
+                Err(_) => tracing::debug!("好友 {} 的记录 ip 不可解析，跳过单播", f.hostname),
+            }
+        }
+    }
+
+    fn ping_frame(&self) -> LanFrame {
+        let (host, disp) = lock(&self.identity).clone();
+        LanFrame::Ping { v: PROTO_V1, host, disp }
+    }
+
+    fn emit_devices(&self, devs: Vec<Device>) {
+        for d in devs {
+            // 泵没订阅时 send 报错是常态（channel 满/无人），LAN 事件丢一帧由下次扫描纠正，留痕即可。
+            let _ = self.tx.send(LanEvent::Device(d));
+        }
+    }
+
+    fn close_round_emit(&self, r: u64) {
+        let flipped = self.registry.close_round(r);
+        self.emit_devices(flipped);
+    }
+
+    /// 测试缝：预置一台「曾在线」的设备（不进生产路径，cfg(test) 保证发布产物里没有它）。
+    #[cfg(test)]
+    pub fn inject_online_for_test(&self, host: String) {
+        let r = self.round.load(Ordering::Acquire);
+        let friend = self.friends.is_friend(&host);
+        self.registry.upsert(&host, &host, "127.0.0.1", None, r, friend);
+    }
+}
+
+/// 监听环：recv → 解码 → 三条规则。任何错误都不许终止这个环（一次 send 失败 ≠ 面没了）。
+async fn listen(this: Arc<Discovery>) {
+    let mut buf = [0u8; 2048];
+    loop {
+        let (n, src) = match this.udp.recv_from(&mut buf).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("局域网监听环 recv 失败: {e}");
+                continue;
+            }
+        };
+        let Some(frame) = proto::udp_decode(&buf[..n]) else { continue };
+        let r = this.round.load(Ordering::Acquire);
+        match frame {
+            LanFrame::Ping { v, host, disp } => {
+                if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
+                    continue;
+                }
+                let ip = src.ip().to_string();
+                let known = this.registry.knows(&host);
+                let friend = this.friends.is_friend(&host);
+                // 先登记再决定回探：回探只发给「此前不认识」的 host，登记在前保证即使
+                // 对端的 pong 与我们的回探交错在路上，也不会形成二次回探。
+                let d = this.registry.upsert(&host, &disp, &ip, None, r, friend);
+                if let Some(d) = d {
+                    this.emit_devices(vec![d]);
+                }
+                let (me_host, me_disp) = lock(&this.identity).clone();
+                let pong = proto::udp_encode(&LanFrame::Pong {
+                    v: PROTO_V1,
+                    host: me_host.clone(),
+                    disp: me_disp.clone(),
+                    ip,
+                    tcp: this.tcp_port,
+                });
+                if let Err(e) = this.udp.send_to(&pong, src).await {
+                    tracing::debug!("局域网 pong 应答未成: {e}");
+                }
+                if !known {
+                    let ping = proto::udp_encode(&LanFrame::Ping {
+                        v: PROTO_V1,
+                        host: me_host,
+                        disp: me_disp,
+                    });
+                    if let Err(e) = this.udp.send_to(&ping, src).await {
+                        tracing::debug!("局域网回探 ping 未成: {e}");
+                    }
+                }
+            }
+            LanFrame::Pong { v, host, disp, tcp, .. } => {
+                if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
+                    continue;
+                }
+                // ip 一律以观测源为准：自报字段在 NAT/多网卡下会说谎，源地址不会（spec 已知风险 3）。
+                let ip = src.ip().to_string();
+                let friend = this.friends.is_friend(&host);
+                if let Some(d) = this.registry.upsert(&host, &disp, &ip, Some(tcp), r, friend) {
+                    this.emit_devices(vec![d]);
+                }
+            }
+            LanFrame::Bye { v, host } => {
+                if v != PROTO_V1 || host.is_empty() {
+                    continue;
+                }
+                if let Some(d) = this.registry.mark_offline(&host) {
+                    this.emit_devices(vec![d]);
+                }
+            }
+            // 直连类帧出现在 UDP 口 = 对方发错地方（或版本错），丢弃即可。
+            _ => tracing::debug!("局域网 UDP 收到直连帧，丢弃"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lan::{friends::FriendStore, proto};
+    use std::time::Duration;
+    use tokio::net::UdpSocket;
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("os-lan-disc-{}-{tag}", std::process::id()));
+        std::fs::remove_dir_all(&p).ok();
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn test_ident() -> Arc<Mutex<(String, String)>> {
+        Arc::new(Mutex::new(("lan-a".into(), "A".into())))
+    }
+
+    async fn start_disc(dir: &std::path::Path, wait: Duration) -> Arc<Discovery> {
+        let (tx, _rx) = tokio::sync::broadcast::channel(16);
+        Discovery::start_for(
+            FriendStore::open(dir),
+            "127.0.0.1:0".parse().unwrap(),
+            7445,
+            wait,
+            test_ident(),
+            tx,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ping_pong_over_loopback_and_unknown_gets_pingback() {
+        let d = tmp_dir("a");
+        let a = start_disc(&d, Duration::from_millis(300)).await;
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        let ping = proto::udp_encode(&proto::LanFrame::Ping {
+            v: proto::PROTO_V1,
+            host: "lan-b".into(),
+            disp: "B".into(),
+        });
+        raw.send_to(&ping, a.local_addr()).await.unwrap();
+
+        // B 应收到两帧：应答 Pong + 未知回探的单播 Ping（顺序不定，两条都必须到）
+        let mut got_pong = false;
+        let mut got_ping = false;
+        let mut buf = [0u8; 2048];
+        for _ in 0..2 {
+            let (n, _) = tokio::time::timeout(Duration::from_secs(1), raw.recv_from(&mut buf))
+                .await
+                .expect("两帧应在 1s 内到齐")
+                .unwrap();
+            match proto::udp_decode(&buf[..n]) {
+                Some(proto::LanFrame::Pong { host, ip, tcp, .. }) => {
+                    assert_eq!(host, "lan-a", "pong 带的是本机身份");
+                    assert_eq!(ip, "127.0.0.1", "pong 的 ip 以观测源为准，不是自报");
+                    assert_eq!(tcp, 7445, "pong 播报的是直连服务端口");
+                    got_pong = true;
+                }
+                Some(proto::LanFrame::Ping { host, .. }) => {
+                    assert_eq!(host, "lan-a");
+                    got_ping = true;
+                }
+                other => panic!("不该收到其它帧: {other:?}"),
+            }
+        }
+        assert!(got_pong && got_ping);
+
+        // A 的 registry 里 B 已上线（收 Ping 即登记，不等它的 pong）
+        let devs = a.registry_snapshot();
+        assert!(devs.iter().any(|x| x.hostname == "lan-b" && x.online && x.ip == "127.0.0.1"));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn scan_marks_non_responders_offline() {
+        let d = tmp_dir("scan");
+        let disc = start_disc(&d, Duration::from_millis(80)).await;
+        // 预置一台「曾上线」的设备：它不应答任何 ping（scan_local 不发帧），扫描收口必须把它落线下
+        disc.inject_online_for_test("lan-ghost".into());
+        let after = disc.scan_local().await;
+        assert!(after.iter().any(|x| x.hostname == "lan-ghost" && !x.online));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn oversized_host_is_dropped_without_reply() {
+        let d = tmp_dir("keymax");
+        let a = start_disc(&d, Duration::from_millis(50)).await;
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        let ping = proto::udp_encode(&proto::LanFrame::Ping {
+            v: proto::PROTO_V1,
+            host: "x".repeat(KEY_MAX + 1),
+            disp: "灌表".into(),
+        });
+        raw.send_to(&ping, a.local_addr()).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let e = tokio::time::timeout(Duration::from_millis(200), raw.recv_from(&mut buf)).await;
+        assert!(e.is_err(), "超长 host 的 ping 不许有任何回帧（不回 pong 也不回探）");
+        assert!(a.registry_snapshot().is_empty(), "超长 host 不许进表");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn bye_flips_offline_and_emits_device_event() {
+        let d = tmp_dir("bye");
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        let disc = Discovery::start_for(
+            FriendStore::open(&d),
+            "127.0.0.1:0".parse().unwrap(),
+            7445,
+            Duration::from_millis(50),
+            test_ident(),
+            tx,
+        )
+        .await
+        .unwrap();
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        let ping = proto::udp_encode(&proto::LanFrame::Ping {
+            v: proto::PROTO_V1,
+            host: "lan-b".into(),
+            disp: "B".into(),
+        });
+        raw.send_to(&ping, disc.local_addr()).await.unwrap();
+        // 排干 ping 触发的两帧回包（pong + 回探），事件则收 Device(online) 一条
+        let mut buf = [0u8; 2048];
+        for _ in 0..2 {
+            raw.recv_from(&mut buf).await.unwrap();
+        }
+        let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(ev, LanEvent::Device(x) if x.hostname == "lan-b" && x.online));
+
+        let bye = proto::udp_encode(&proto::LanFrame::Bye { v: proto::PROTO_V1, host: "lan-b".into() });
+        raw.send_to(&bye, disc.local_addr()).await.unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(ev, LanEvent::Device(x) if x.hostname == "lan-b" && !x.online),
+            "Bye 必须即时落线并推事件，不等下一次扫描");
+        std::fs::remove_dir_all(&d).ok();
+    }
+}
