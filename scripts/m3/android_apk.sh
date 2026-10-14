@@ -6,9 +6,13 @@
 #   ④ APK 存在 + apksigner verify + 三条产物断言（JNI 符号 / 内嵌 assets / uses-permission 集合）
 # 只当移动面的自动门，不当验收：U48–U55 归 docs/superpowers/m3-acceptance.md（两台真机+肉眼）。
 # 既有门（workspace 测试/node/gzip/lan_e2e/G1–G8）不并入本脚本——spec §7「全部不动」= 各自照跑。
+# 断言（步骤④）跑在产物字节上、不负责新鲜度：源码未变时 cargo 报 Fresh、gradle 报 UP-TO-DATE，不会重写 APK/libapp.so，
+#   增量正确性是它们的依赖追踪的职责（步骤④打印尺寸/mtime/sha256，陈旧由读数看得见）；真机 U48 的第一屏就是 dist 内容。
 # 版本钉数（spec §2 决策规则，2026-10-14 Task 2 实测定）：compileSdk 37 / targetSdk 37 / minSdk 24 /
 #   build-tools 37.0.0 / gradle wrapper 9.6.1 / AGP 9.3.1 / Kotlin 2.2.10；NDK r27.x 取在位最高。
-# NDK 换版三步（本脚本按 27 系正则取最高；换主版本要一起动正则）：① 改正则 ② 删 ~/.zshenv 里 M3a 两个块 ③ 重跑 toolchain_setup.sh。
+# NDK 换版三步：本脚本不做选版，只验证 ANDROID_NDK_HOME 指向的目录在位可用（步骤①的 test -d）。
+#   取在位最高 27.x 的正则、以及两个 M3a 块的 ~/.zshenv 导出都在 scripts/m3/toolchain_setup.sh。
+#   换主版本 = ① 改 toolchain_setup.sh 里的 27 系正则 ② 删 ~/.zshenv 里 M3a 两个块 ③ 重跑 scripts/m3/toolchain_setup.sh。
 #
 # 跑法：bash scripts/m3/android_apk.sh（仓库根）。首次构建需联网，不许 --offline。
 set -euo pipefail
@@ -32,13 +36,13 @@ test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
 cargo tauri --version | grep -qE 'tauri-cli 2\.12' \
   || { echo "tauri-cli 必须 ~2.12（与 Cargo.lock tauri 2.12.x 同源——肉眼门定版教训）"; exit 1; }
 rustup target list --installed | grep -qx aarch64-linux-android
-CS=$(grep -oE 'compileSdk *= *[0-9]+' crates/app/gen/android/app/build.gradle.kts | grep -oE '[0-9]+')
+CS=$(grep -oE 'compileSdk *= *[0-9]+' crates/app/gen/android/app/build.gradle.kts | grep -oE '[0-9]+' || true)
 test -n "$CS" || { echo "gen/android 的 compileSdk 读不出来——init 生成物没入仓？"; exit 1; }
 # SDK 仓库不再发布裸 `platforms;android-37`，在位目录是 android-37.0 → 前缀 glob，不钉死小版本。
 ls -d "$ANDROID_HOME"/platforms/android-${CS}* >/dev/null 2>&1 \
   || { echo "platforms;android-$CS.* 未装（以 init 生成物为准，spec §2）"; exit 1; }
-APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
-test -n "$APKSIGNER" || { echo "build-tools 未装"; exit 1; }
+APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
+test -n "$APKSIGNER" || { echo "build-tools 未装（$ANDROID_HOME/build-tools 下没有 apksigner）"; exit 1; }
 echo "compileSdk=$CS apksigner=$APKSIGNER"
 
 step "② vite build（APK 内嵌 dist，先产）"
@@ -49,14 +53,17 @@ step "③ cargo tauri android build --apk --debug --target aarch64"
 
 step "④ APK 存在 + 签名验证 + 三条产物断言"
 # CLI 2.12.2 的产物目录是 apk/universal/debug/（--target aarch64 也归 universal 变体）——钉实测，不钉计划正文的路径。
-APK=$(find crates/app/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+APK=$(find crates/app/gen/android/app/build/outputs/apk -name '*.apk' | head -1 || true)
 test -n "$APK" || { echo "找不到任何 APK 产物"; exit 1; }
 ls -lh "$APK"
+# 产物指纹：断言跑在字节上、不负责新鲜度（顶注），陈旧至少看得见。
+stat -f '%N %z B mtime=%Sm' "$APK" "$SO"
+shasum -a 256 "$SO"
 "$APKSIGNER" verify "$APK"
 
 # 断言 1：Android JNI 入口必须在被编进 cdylib 的 lib 里出生（Task 2 round 1 的堵点，round 2 的修法）。
 # 族名来自 tao 的 android_fn!（app_tauri→com.oschat.app.Rust），不是 MainActivity——后者字面命中恒 0。
-JNI=$(nm -D "$SO" 2>/dev/null | grep -c 'Java_com_oschat_app_Rust' || true)
+JNI=$(nm -D "$SO" | grep -c 'Java_com_oschat_app_Rust' || true)
 echo "JNI 入口符号（Java_com_oschat_app_Rust*）= $JNI"
 test "$JNI" -gt 0 || { echo "libapp.so 没有 Rust JNI 入口——mobile_entry_point 没编进 cdylib，装机必白屏"; exit 1; }
 
@@ -68,11 +75,17 @@ echo "内嵌 assets：libapp.so 命中 /index.html 次数 = $HITS"
 test "$HITS" -gt 0 || { echo "libapp.so 里没有内嵌的 /index.html——custom-protocol 未生效，装机即白屏"; exit 1; }
 
 # 断言 3（C-4 口径）：只数 <uses-permission> **元素**——组件属性里的 android:permission="…DUMP" 是保护属性，不是申请。
-MM=$(find crates/app/gen/android/app/build/intermediates -path '*merged_manifest*' -name AndroidManifest.xml | head -1)
+# merged manifest 只取单数目录 merged_manifest/（AGP 的 in-place 合并产物）；merged_manifests/ 是另一份描述文件树，
+# 两侧带斜杠精确匹配，否则 find 命中两份而 head -1 随机取其一。
+MM=$(find crates/app/gen/android/app/build/intermediates -path '*/merged_manifest/*' -name AndroidManifest.xml | head -1 || true)
 test -n "$MM" || { echo "找不到 merged manifest，权限门无法判"; exit 1; }
-PERMS=$(grep -oE '<uses-permission android:name="[^"]+"' "$MM" | sed -E 's/.*name="([^"]+)".*/\1/' | sort -u)
+PERMS=$(grep -oE '<uses-permission android:name="[^"]+"' "$MM" | sed -E 's/.*name="([^"]+)".*/\1/' | sort -u || true)
 echo "uses-permission 申请集："
 echo "$PERMS"
+# 在位侧（F-1）：BAD 只拦「多」，删掉 INTERNET 会静默假绿——网络面是 spec §4 红线，必须拦「少」。
+# PERMS 已被 sed 剥成裸名字 + sort -u，所以整行精确匹配（grep -qx），不匹配 XML 片段。
+echo "$PERMS" | grep -qx 'android.permission.INTERNET' \
+  || { echo "merged manifest 里没有 android.permission.INTERNET——网络面直接瘫，spec §4 红线"; exit 1; }
 BAD=$(echo "$PERMS" | grep -vE '^(android\.permission\.INTERNET|com\.oschat\.app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
 test -z "$BAD" || { echo "多出未申请过的权限（spec §4 红线）：$BAD"; exit 1; }
 
