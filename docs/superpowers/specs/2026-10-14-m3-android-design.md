@@ -39,18 +39,22 @@
 1. **数据目录**（`crates/app/src/main.rs:24`）：`osshare::config::data_dir()` 走 `dirs::config_dir()`，
    Android 上恒为 `None` → 现状的「拿不到就退出」在手机上必炸。改法：目录解析挪进 `setup`——
    桌面分支保持 `data_dir()` 原样（含 `OSCHAT_DATA_DIR` 测试注入点，一字不动）；
-   Android 分支用 Tauri path resolver 的 `app_data_dir()`（`/data/data/com.oschat.app/files/` 下，app 私有、卸载即清）。
-   `AppState` 的创建随之入 setup，**退出收尾拿的还是同一个 Arc 内体**——main.rs 里那条
+   Android 分支用 Tauri path resolver 的 `app_data_dir()`（app 私有目录，卸载即清；
+   resolver 要 AppHandle，所以 `AppState` 的创建随之入 setup）。**退出收尾拿的还是同一个 Arc 内体**——main.rs 里那条
    「不许改成闭包里 app.state::<AppState>()」的可见性纪律原样保持（外层句柄用显式克隆链传，不用二次查表）。
    `oschat.toml` 的权限与内容口径不因换目录而变：secret/device_token 仍只在本地文件，从不出界。
 2. **日志出口**：`tracing_subscriber::fmt()` 写 stderr，Android 上等于黑洞、logcat 取不到证据。
-   Android 分支把同一 `EnvFilter` 的输出桥到 logcat（`android_logger` + tracing→log 桥，或等价方案，计划期定）。
+   Android 分支把同一 `EnvFilter` 的输出桥到 logcat（计划期已决：`extern "C"` 直连 liblog 的
+   `__android_log_write`，挂在 tracing 的 fmt Layer 上——零新依赖；`android_logger`/`tracing-android`
+   这类桥接 crate 多年不更新，不值得钉）。
    **F-3 卫生口径跨平台不变**：dev filter `warn,osnet=debug,osshare=debug,app=debug`、release 裸 `warn`、
    easytier 系永不 lift（`dev_filter_hygiene` 测试钉的字符串层与平台无关，继续有效）；
    logcat 与 stderr 都只是出口形态，EnvFilter 是唯一闸。
 3. **窗口与玻璃**：vibrancy 两块 `cfg(target_os)` 天然不进 Android；tauri.conf 的桌面窗口参数
    （transparent/titleBarStyle/…）移动端被忽略，不需要拆 conf（Tauri 按平台取子集）。
-   前端 `data-platform` 在 Android 走**既有 Linux 渐变退化分支**（glass.css 已备好），零新 CSS。
+   前端 `data-platform` 在 Android 走**渐变退化分支**：`std::env::consts::OS` 在 Android 上是
+   `"android"`，glass.css 现存两条选择器（`--inset` 与渐变底）都只列了 linux/unknown，
+   需要各补一条 `[data-platform='android']`——扩选择器，不新增规则（勘误：原文「零新 CSS」按此理解）。
 
 ## 4. 权限与 manifest
 
@@ -58,7 +62,10 @@
 - 发现面用全局广播 `255.255.255.255:7444` + 好友单播（`discovery.rs::ping_all` 现状），
   **不是 multicast** → 不需要 `CHANGE_WIFI_MULTICAST_STATE`。
 - 不申请任何存储/位置权限：收件落 app 私有目录；「另存到公开目录」在 Android 上入口灰掉，
-  点击出表驱动固定文案（复用 `user_copy` 表加一条 token，如 `save_not_on_android`），不弹系统选择器。
+  点击出表驱动固定文案，不弹系统选择器。文案走 app 侧新增常量 `SAVE_NOT_ON_ANDROID`
+  （commands.rs，与 `LAN_NOT_READY` 同一先例；勘误：原文「复用 user_copy 表加 token」不取——
+  `ShareToken` 是分享线协议的枚举，UI 门不许塞进协议表），经 `circle_status` 的新字段
+  `saveBlocked`（Option，形态同 `lanError`）下发，前端只渲染不建表。
 - 确认门与文件选择走 `tauri-plugin-dialog` 2.8（Android 实现为系统 AlertDialog / SAF 选择器），前端 `host.js` 不改。
 
 ## 5. 移动端 UI 口径
@@ -100,7 +107,8 @@
 - `secret` / `device_token` 绝不进 IPC 响应、绝不进日志（logcat 与 stderr 同闸）；
   6 位匹配码只进弹窗文案一次，不落日志不进存储。
 - `oschat.toml` 内容不入仓；归档（含 logcat 摘录、截图）按取值形态扫描零命中口径不变。
-- 原始上游错误文本永不上屏；Android 新增的用户可见文案（§4 的灰掉提示）进 `user_copy` 表。
+- 原始上游错误文本永不上屏；Android 新增的用户可见文案（§4 的灰掉提示）进 Rust 侧单源表
+  （app 常量，见 §4 勘误），前端不建第二张表。
 - 不新增运行时系统依赖；工具链是开发机依赖，已经用户显式授权。
 
 ## 9. 风险表
