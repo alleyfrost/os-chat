@@ -30,12 +30,16 @@ lic_rc=${PIPESTATUS[1]}
 set -o pipefail
 [ "$lic_rc" -eq 0 ] || { echo "sdkmanager --licenses 失败 rc=$lic_rc"; exit 1; }
 "$SM" --install "platform-tools"
+# NDK 主版本换版（spec §9 的 r26 退路）不能只改这里：④/④b 的守卫是「写过即跳过」，
+# 且导出的全是绝对路径。换版三步：① 改正则主版本 ② 删 ~/.zshenv 里 M3a 的两个块 ③ 重跑本脚本。
 NDK_VER=$("$SM" --list 2>/dev/null | grep -oE 'ndk;27\.[0-9]+\.[0-9]+' | sort -uV | tail -1)
 [ -n "$NDK_VER" ] || { echo "sdkmanager --list 里没有 ndk;27.x——人工核对列表再重跑"; exit 1; }
 "$SM" --install "$NDK_VER"
 
 echo "== ④ 环境变量落 ~/.zshenv（bash 兼容语法：门脚本要 source 它）"
-if ! grep -q '^export JAVA_HOME=' "$zshenv" 2>/dev/null; then
+# 守卫键取本脚本自己的标记注释，不取 `^export JAVA_HOME=`——别人机器上先有任何一个 JDK 的
+# JAVA_HOME 就会整块跳过，ANDROID_HOME/NDK 永不导出，脚本却照样报「就绪」（静默假绿）。
+if ! grep -qF '—— M3a Android 工具链' "$zshenv" 2>/dev/null; then
   cat >> "$zshenv" <<EOF
 
 # —— M3a Android 工具链（scripts/m3/* 依赖，勿删；bash 兼容语法） ——
@@ -55,7 +59,7 @@ sed -i '' "s|__NDK_VER__|${NDK_VER#ndk;}|" "$zshenv"
 # 与 ikcp.h 的 'stdlib.h' file not found（M0 当时只装了 rustup target，没装 NDK，故未见此错）。
 echo "== ④b 交叉编译 env（cc-rs / bindgen 走 NDK）"
 TC="$SDK/ndk/${NDK_VER#ndk;}/toolchains/llvm/prebuilt/darwin-x86_64"
-if ! grep -q '^export CC_aarch64_linux_android=' "$zshenv" 2>/dev/null; then
+if ! grep -qF '—— M3a Android 交叉编译 env' "$zshenv" 2>/dev/null; then
   cat >> "$zshenv" <<EOF
 
 # —— M3a Android 交叉编译 env（cc-rs / bindgen 走 NDK，勿删；bash 兼容语法） ——
