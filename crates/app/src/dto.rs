@@ -120,7 +120,8 @@ pub fn circle_dto(
     }
 }
 
-/// 平台串 → 另存屏蔽文案（表驱动纯函数，dto 测试逐字钉）。与 `platform` 字段同源（编译目标），
+/// 平台串 → 另存屏蔽文案（表驱动纯函数；dto 测试钉的是「android→commands 常量、其余→None」这条映射，
+/// 不是常量的字节——改文案不会掀测试，见台账 Task 5 Minor 1 的停车裁决）。与 `platform` 字段同源（编译目标），
 /// 不取 SavedConfig：未入网的第一屏也需要入口状态正确。
 fn save_blocked_for(platform: &str) -> Option<String> {
     (platform == "android").then(|| crate::commands::SAVE_NOT_ON_ANDROID.to_string())
