@@ -77,8 +77,12 @@ echo ""
 # -------- 3. 上传 intro-svc --------
 echo "▶ 上传 intro-svc..."
 ssh $SSH_OPTS "$SERVER" "mkdir -p $REMOTE_APP_DIR/bin $REMOTE_APP_DIR/src"
-scp $SSH_OPTS "$LOCAL_BIN" "$SERVER:$REMOTE_APP_DIR/bin/intro-svc"
-ssh $SSH_OPTS "$SERVER" "chmod 0755 $REMOTE_APP_DIR/bin/intro-svc"
+# 落到同目录的 .new 再 rename 就位。直接写目标会在 open() 就被拒（ETXTBSY——
+# M3b 首次重编实测 scp 死在这一步；VPS 上复量：`: >`/`cp` 均 rc=1，coreutils 9.1）；
+# install 虽然能过，但它靠「先 unlink 目标再拷」，中间有一瞬路径不存在/半截二进制，
+# rename 才是原子的，且旧 inode 被运行中的 intro 继续持有 ⇒ 不必先 stop 服务。
+scp $SSH_OPTS "$LOCAL_BIN" "$SERVER:$REMOTE_APP_DIR/bin/intro-svc.new"
+ssh $SSH_OPTS "$SERVER" "chmod 0755 $REMOTE_APP_DIR/bin/intro-svc.new && mv -f $REMOTE_APP_DIR/bin/intro-svc.new $REMOTE_APP_DIR/bin/intro-svc"
 echo "  ✓ 上传完成"
 echo ""
 
