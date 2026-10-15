@@ -7,11 +7,42 @@
 
 use tauri::AppHandle;
 
+#[cfg(target_os = "android")]
+use serde::Serialize;
+#[cfg(target_os = "android")]
+use tauri::Manager;
+
 use crate::dto::InboxDto;
 
 /// 新消息通知的正文。用户可见文案在 Rust 侧一张表里（同 `SAVE_NOT_ON_ANDROID` / `LAN_NOT_READY` 的先例），
 /// 前端与 Kotlin 都不建第二张表——所以这句随载荷发过去（裁决 R-1）。
 pub const MSG_NOTIFY_BODY: &str = "发来了一条消息";
+
+/// Kotlin 侧 `com.oschat.app.PlatformPlugin` 的 Rust 句柄。它承担两条命令与两个渠道（spec §3/§4）。
+#[cfg(target_os = "android")]
+#[derive(Clone)]
+struct Platform(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+struct KeepAliveArgs {
+    on: bool,
+}
+
+/// 插件本体：`setup` 里注册 Kotlin 类并把句柄 manage 进去——注册失败就是插件起不来，
+/// 只把 Err 交给 tauri（它记自己的日志），我们不在这里吞。
+/// 名字 `"keepalive"` 是 `PluginManager.runCommand` 的查找键，与 Kotlin 类名解耦。
+#[cfg(target_os = "android")]
+pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("keepalive")
+        .setup(|app, api| {
+            app.manage(Platform(
+                api.register_android_plugin("com.oschat.app", "PlatformPlugin")?,
+            ));
+            Ok(())
+        })
+        .build()
+}
 
 /// 服务开关的唯一判据（spec §3 调用点的表，纯函数便于钉测）：已入圈**且**上一轮装配没有错误。
 /// 「未入网」走 `error: None` 那一格——它由 `has_hub == false` 判掉，不是错误态。
@@ -24,10 +55,51 @@ pub fn notify_payload(from_display: &str) -> serde_json::Value {
     serde_json::json!({ "title": from_display, "body": MSG_NOTIFY_BODY })
 }
 
-/// 桌面侧空实现：调用点因此不写 `cfg` 噪声（Task 2 给 Android 版）。
+/// 开或关前台服务（spec §3）。**绝不**在调用线程等 Kotlin——那是条没有超时的 `rx.recv()`，
+/// 泵线程被堵住就等于那条收件路永久停。失败只留固定人话（不带异常原文，spec §8）。
+#[cfg(target_os = "android")]
+pub fn set_keep_alive(handle: &AppHandle, on: bool) {
+    let Some(platform) = handle.try_state::<Platform>() else {
+        tracing::warn!("keepalive 插件未注册");
+        return;
+    };
+    let platform = platform.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let args = KeepAliveArgs { on };
+        if let Err(_e) = platform
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>("setKeepAlive", args)
+            .await
+        {
+            tracing::warn!("前台服务未起来");
+        }
+    });
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn set_keep_alive(_handle: &AppHandle, _on: bool) {}
 
-/// 桌面侧空实现，理由同上。
+/// 新消息上通知栏（spec §4）。title = 发方显示名、body = `MSG_NOTIFY_BODY`，其余一概不发过去。
+#[cfg(target_os = "android")]
+pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
+    let Some(platform) = handle.try_state::<Platform>() else {
+        tracing::warn!("keepalive 插件未注册");
+        return;
+    };
+    let platform = platform.inner().clone();
+    let payload = notify_payload(&dto.from_display);
+    tauri::async_runtime::spawn(async move {
+        if let Err(_e) = platform
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>("notifyMessage", payload)
+            .await
+        {
+            tracing::warn!("消息通知未起来");
+        }
+    });
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn notify_new_message(_handle: &AppHandle, _dto: &InboxDto) {}
 
 #[cfg(test)]

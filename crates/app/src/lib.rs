@@ -88,12 +88,16 @@ pub fn run() {
 
     // Android 在 builder 之前没有 state 可 manage（句柄在 setup 里才出生）；桌面照旧。
     // 桌面链逐字不动；`#[cfg]` 只能这样贴在 let 语句上——方法链的一段不接受属性（rustc 实测）。
+    // M3b（spec §3）：Android 多挂一个本地插件承担前台服务与消息通知；桌面 builder 一字不动，
+    // 因为那两条命令在桌面是 no-op——挂上去只是把不存在的 Kotlin 类名塞进注册表。
     #[cfg(not(target_os = "android"))]
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state.clone());
     #[cfg(target_os = "android")]
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(crate::platform::init());
 
     let app = builder
         .setup(move |app| {
