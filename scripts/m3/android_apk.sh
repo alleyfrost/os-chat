@@ -117,8 +117,36 @@ echo "$PERMS"
 # （bash 实测：4000 条权限名 / 182,920 B 时 `echo|grep -Fxq` rc=141 且 PIPESTATUS=[141 0]，同输入 here-string 绿）。
 grep -Fxq 'android.permission.INTERNET' <<<"$PERMS" \
   || { echo "merged manifest 里没有 android.permission.INTERNET——网络面直接瘫，spec §4 红线"; exit 1; }
-BAD=$(echo "$PERMS" | grep -vE '^(android\.permission\.INTERNET|com\.oschat\.app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
+# M3b 平台面（spec §7）：三条新申请逐条断言（不拼一条正则）——漏哪条就说哪条。
+# here-string 而不是 `echo "$PERMS" | grep -q`：后者首命中即退出会让 echo 收 SIGPIPE(141)，pipefail 下是假红。
+for P in android.permission.FOREGROUND_SERVICE \
+         android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING \
+         android.permission.POST_NOTIFICATIONS; do
+  grep -Fxq "$P" <<<"$PERMS" \
+    || { echo "merged manifest 里没有 $P——前台服务/通知起不来（spec §5 那三条申请少了这一条）"; exit 1; }
+done
+BAD=$(echo "$PERMS" | grep -vE '^(android\.permission\.(INTERNET|FOREGROUND_SERVICE|FOREGROUND_SERVICE_REMOTE_MESSAGING|POST_NOTIFICATIONS)|com\.oschat\.app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
 test -z "$BAD" || { echo "多出未申请过的权限（spec §4 红线）：$BAD"; exit 1; }
+
+# M3b 平台面（spec §7）：`<service>` 必须**一个元素里**同时含服务名、exported="false"、remoteMessaging。
+# 按元素整体匹配（`<service\b[^>]*>`，[^>] 能吃换行）而不是按行——合并器可能重排属性换行，
+# 也可能把 `.KeepAliveService` 补全成 `com.oschat.app.KeepAliveService`，所以只按子串判、不假设相对形式。
+# 「恰好一条」同时钉住两件事：声明在（少一条即红），以及没人偷偷加第二条服务（多一条也即红）。
+SVC=$(node -e '
+const fs = require("fs");
+const xml = fs.readFileSync(process.argv[1], "utf8");
+const tags = xml.match(/<service\b[^>]*>/g) || [];
+const hit = tags.filter(t => t.includes("KeepAliveService")
+  && t.includes("android:exported=\"false\"")
+  && t.includes("android:foregroundServiceType=\"remoteMessaging\""));
+if (hit.length !== 1) {
+  throw new Error("KeepAliveService 的声明应为恰好一条（含 exported=false + remoteMessaging），" +
+                  "实际命中 " + hit.length + " 条 / <service> 元素共 " + tags.length + " 条");
+}
+console.log("service 声明 = " + hit[0].replace(/\s+/g, " "));
+' "$MM" || true)
+test -n "$SVC" || { echo "④ 没能确认 KeepAliveService 声明（上一条 node 的报错就是原因）"; exit 1; }
+echo "$SVC"
 
 # 产物指纹放在三条断言**之后**：产物缺失时先由断言给人话，`stat`/`shasum` 的工具报错不会抢在门前出结论。
 # 断言跑在字节上、不负责新鲜度（顶注），陈旧至少在这儿看得见。
