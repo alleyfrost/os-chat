@@ -1,0 +1,73 @@
+// M3b 平台面（spec §3）：remoteMessaging 类型的常驻前台服务。
+// 为什么不是 dataSync：那条对 targetSdk ≥ 15 有「24 小时内累计 6 小时」的硬时限，超时不调 stopSelf 就抛
+// RemoteServiceException；remoteMessaging 无时限、不需要任何 runtime 权限，官方定义就是「设备间传文本消息」。
+// 文案静态 = 零轮询：本服务不读状态、不计数、不定时刷新通知（用户的 standing rule 在这里同样成立）。
+package com.oschat.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+
+class KeepAliveService : Service() {
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    // 必须在 startForegroundService 之后 5s 内起前台，否则系统 ANR/崩——这里放在开跑第一行。
+    asForeground()
+    return START_STICKY
+  }
+
+  private fun asForeground() {
+    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      // 渠道在 service 里自建：服务可能被系统单独复活（START_STICKY），那时 load() 未必跑过。
+      nm.createNotificationChannel(
+        NotificationChannel(
+          KEEPALIVE_CHANNEL,
+          "oschat 圈子连接",
+          NotificationManager.IMPORTANCE_LOW, // 不响、不弹 heads-up（spec §9 观感那条）
+        )
+      )
+    }
+    val notification = baseBuilder()
+      .setSmallIcon(R.drawable.ic_stat_oschat)
+      .setContentTitle("oschat")
+      .setContentText("正在维持圈子连接")
+      .setOngoing(true)
+      .setContentIntent(
+        PendingIntent.getActivity(
+          this,
+          1,
+          Intent(this, MainActivity::class.java),
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+      )
+      .build()
+    // 裁决 R-4：三参重载只在 API ≥ 34 用。remoteMessaging 这个类型位是 API 34 才进 framework 枚举，
+    // 在 29–33 上 manifest 里那个值解析成 0，把常量传进去走的是「类型未声明」的校验分支——那是崩，不是忽略。
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+    } else {
+      startForeground(NOTIF_ID, notification)
+    }
+  }
+
+  // 同上：渠道形构造是 API 26 才有，minSdk 24 必须分支；注解挂函数上。
+  @Suppress("DEPRECATION")
+  private fun baseBuilder(): Notification.Builder =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, KEEPALIVE_CHANNEL)
+    else Notification.Builder(this)
+
+  companion object {
+    const val KEEPALIVE_CHANNEL = "oschat_keepalive"
+    private const val NOTIF_ID = 4_711
+  }
+}
