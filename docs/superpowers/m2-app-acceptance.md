@@ -173,7 +173,11 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   归档里「三条断言 :66-70 → 指纹 :71-73 → 末行 PASS :75」这个行序，与出厂脚本逐一对得上：JNI 计数在脚本 `:66`、
   打印在它下一行的 echo（`:67`），指纹两条命令在 `:97`（stat）/ `:98`（shasum）。
   行号口径（**别把两套混写**）：本节**不带文件名前缀**的裸 `:NN` 一律是 **gate.txt** 的行号（该文件 75 行，末行 :75 就是 PASS）；
-  引用门脚本自己时必须写成 `scripts/m3/android_apk.sh:NN`——出厂那版是 **101 行**（`wc -l` 实测，末行 :101 是空行、最后一条语句在 `:100` 的 PASS echo），
+  引用门脚本自己时必须写成 `scripts/m3/android_apk.sh:NN`——出厂那版是 **101 行**（`wc -l` 实测：
+  末三行逐字是 `:99` 空行、`:100` **裸 `echo`**（不带参数，只打印一个空行）、
+  `:101` 的 `echo "M3a APK GATE PASS: 四步全绿（真机验收 U48–U55 归 m3-acceptance.md）"`——**最后一条语句在 `:101`**；
+  `wc -l` 数到 101 是因为末行以换行符结尾，不是因为另有一个第 102 行的空行。
+  顺带提醒：想去「修 `:100` 那条最后语句」的人，动的是 `:99` 的空行与 `:100` 那条只打印一个空行的裸 echo，不是 PASS 行），
   它和归档的行数不是一回事。清单 `m3-acceptance.md` §0 沿用的就是这条约定；两边引用同源（`046b13d` 版脚本 + 它产出的这份归档），
   脚本若再被改，行号要按新一轮归档重数。
   归档在 `docs/superpowers/capture/m3-2026-10-14/gate.txt`（**75 行**），下面的读数**逐字抄该文件**（冒号后是 gate.txt 的行号）：
@@ -195,7 +199,8 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   （少了 `android.permission.INTERNET` 也红，不再只拦「多」，`android_apk.sh:90`）、merged manifest 只取**单数**目录 `*/merged_manifest/*`（`:81`）；
   `983eb3e` 再把指纹那两条命令的输出（`stat` 出两行、`shasum` 出一行，归档里是 :71-73 三行）从三条断言**之前**移到**之后**（断言的人话必须先于诊断出）；
   `046b13d`（Task 6 复评 Minor）只改两条断言的**写法**（`echo|grep -q` 换 here-string 防 SIGPIPE 假红，`:40`/`:90`）与注释，
-  **没动 ①-③ 的构建命令、也没动桌面码**（`git diff 983eb3e 046b13d` 实证单文件）。
+  **没动 ①-③ 的构建命令、也没动桌面码**（`git diff 983eb3e 046b13d` 列 4 个文件，其中**只有一个非文档文件**——就是门脚本本身；
+  另 3 个是 `docs/superpowers/` 下的归档 `gate.txt` 与台账/清单两份）。
   换归档的理由只有一个：让「归档 = 出厂 HEAD 的脚本」成立，本节与清单 §0 从此只需一套行号口径。
   ⇒ 上面那些指纹行**就在 gate.txt 里**（:71-73，位置在三条断言 :66-70 之后、末行 PASS 之前）。逐字读数：
   `…/app-universal-debug.apk 1268719458 B mtime=Oct 14 18:14:23 2026`（:71）、
@@ -268,3 +273,36 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   上面所有读数与设备无关，不因此顺延。
 - 归档：`docs/superpowers/capture/m3-2026-10-14/gate.txt` **零命中**——既按取值形态扫，也按 `m3-acceptance.md` §4 那条裸词命令扫，
   口径同 §7 末条（§8 的 M5 归档就是这么扫的）；logcat 与截图待真机 run 后入同目录，入目录前先过同一条扫描。
+- **终审登记的脚本隐患（M3b 一次重跑门时一起修）**：本轮**一行脚本没改**——改脚本就让「出厂脚本 ≠ 归档那版脚本」重新成立、
+  行号口径退回两套；真正划算的时机是下一次合法重跑门 + 重新归档 + 重装 1.2G APK。下面四条只登记，
+  行号是 `scripts/m3/` 这两个文件自己的实测行号（不带文件名的裸 `:NN` 照本节口径仍是 gate.txt）。
+  ① **门跑的是散装 cdylib，不是包里的字节**：`scripts/m3/android_apk.sh:66`（`nm -D "$SO"`）与 `android_apk.sh:73`（`strings -a "$SO"`）
+  都作用在 `android_apk.sh:26` 定义的 `SO=target/aarch64-linux-android/debug/libapp.so`，而本节的产物口径是 APK。
+  归档那一轮就把错位摆在眼前：APK mtime `Oct 14 18:14:23 2026`（:71）vs SO mtime `Oct 14 18:38:04 2026`（:72）
+  ——PASS 断言的字节在 APK 封板之后 23 分 41 秒（:71→:72 两个 mtime 相减）被重链过。
+  本轮**字节已由 `unzip -p … | shasum -a 256` 手工对平**（见本节上文），所以这一条是**未被机器守住的不变量**，不是本轮读数有问题。
+  修法：这两条断言改跑 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 的导出副本，`android_apk.sh:97-98` 的 `stat`/`shasum`
+  留作新鲜度指纹；再加一条「APK 里只有 `lib/arm64-v8a/` 一个 abi 目录」的断言（今天成立——已实测——但没有东西让它继续成立）。
+  ② **`scripts/m3/toolchain_setup.sh:35` 会在自己那句人话提示之前退出**：
+  `NDK_VER=$("$SM" --list 2>/dev/null | grep -oE 'ndk;27\.[0-9]+\.[0-9]+' | sort -uV | tail -1)`
+  在 `set -euo pipefail`（`scripts/m3/toolchain_setup.sh:4`）下是「赋值取自管道」且**没有 `|| true`**，
+  `sdkmanager` 不在、或装了但列表里没有 ndk;27.x 时 shell 死在
+  `scripts/m3/toolchain_setup.sh:35`，`scripts/m3/toolchain_setup.sh:36` 那句告诉操作者装什么的话永远不打印。
+  修法：补 `|| true`，与 `scripts/m3/android_apk.sh:42-43`、`android_apk.sh:47-48` 已有的写法同构。
+  ③ **`scripts/m3/android_apk.sh:29`、`android_apk.sh:30` 还剩两处同类 SIGPIPE 假红**：`android_apk.sh:29` 是
+  `java -version 2>&1 | head -1`——OpenJDK 打三行，`head` 读一行就关管道，写侧 SIGPIPE=141，pipefail 下整条门死掉且**不给任何消息**；
+  `android_apk.sh:30` 更糟——`| grep -q 'version "17' || { echo "JDK 必须 17…"; exit 1; }` 在 SIGPIPE 时会**走进 `||` 分支**，
+  把 JDK 版本没问题的人误报成版本不对。`android_apk.sh:36`（`cargo tauri --version | grep -qE`）同类，但单行输出、风险低。
+  修法：`RT=$(java -version 2>&1 || true)` 再用 here-string 喂 `head`/`grep`，就是本文件 `android_apk.sh:38-41`、`android_apk.sh:90`
+  已经在用的那个写法。
+  ④ 顺带登记三条 Minor（一句话各一条，不展开）：`scripts/m3/android_apk.sh:81` 的 merged manifest 仍按 `head -1` 在 variant 之间任选（该钉 `universalDebug`）；
+  `android_apk.sh:59` 的 `find -name '*.apk' | head -1` 该钉成 `app-universal-debug.apk`；
+  `scripts/m3/toolchain_setup.sh` 不装 `platforms;android-37`/`build-tools;37.0.0`（全文只 `--install` platform-tools 与 NDK），
+  新机器会「脚本绿、门红」，至少该在末尾把这两条 `sdkmanager` 命令打出来。
+- **桌面 dev 路径本轮无门覆盖（M3b 桌面回归项，不是 M3a 的 FAIL）**：`crates/app/tauri.conf.json:7`（`beforeDevCommand`）
+  与 `crates/app/tauri.conf.json:9`（`beforeBuildCommand`）由 `6c64ead` 从 `npm --prefix ui run …` 改成了 `npm run …`。
+  **已证的部分**：`beforeBuildCommand` 由 Android 门实跑过——归档 :11（`vite v8.3.4 building client environment for production...`）
+  与 :20（`✓ built in 71ms`）就是它成功的输出；这同时**反证 hook 的工作目录不是 `crates/app`**——那里没有 `package.json`
+  （只有 `crates/app/ui/package.json`），`npm run build` 在 `crates/app` 跑不起来。
+  **未证的部分**：`scripts/m5/lan_e2e.sh:27` 走的是 `npm run build --prefix crates/app/ui`（不经 tauri CLI），
+  所以桌面 `cargo tauri dev` 那条路径本轮没有任何门覆盖它 ⇒ 登记 M3b：跑一次 `cargo tauri dev` 并把读数记进本台账。

@@ -36,13 +36,15 @@
 
 ## 3. Rust 侧平台切分（三处，不侵入共享逻辑）
 
-1. **数据目录**（`crates/app/src/main.rs:24`）：`osshare::config::data_dir()` 走 `dirs::config_dir()`，
+1. **数据目录**（`crates/app/src/lib.rs`，`run()` 内的数据目录块）：`osshare::config::data_dir()` 走 `dirs::config_dir()`，
    Android 上恒为 `None` → 现状的「拿不到就退出」在手机上必炸。改法：目录解析挪进 `setup`——
    桌面分支保持 `data_dir()` 原样（含 `OSCHAT_DATA_DIR` 测试注入点，一字不动）；
    Android 分支用 Tauri path resolver 的 `app_data_dir()`（app 私有目录，卸载即清；
-   resolver 要 AppHandle，所以 `AppState` 的创建随之入 setup）。**退出收尾拿的还是同一个 Arc 内体**——main.rs 里那条
+   resolver 要 AppHandle，所以 `AppState` 的创建随之入 setup）。**退出收尾拿的还是同一个 Arc 内体**——lib.rs 里那条
    「不许改成闭包里 app.state::<AppState>()」的可见性纪律原样保持（外层句柄用显式克隆链传，不用二次查表）。
    `oschat.toml` 的权限与内容口径不因换目录而变：secret/device_token 仍只在本地文件，从不出界。
+   执行期勘误：原文这一条锚的是 `crates/app/src/main.rs:24`（数据目录块），`794beda`（装配上移 `lib::run` + `mobile_entry_point`）起
+   装配整体搬进 `crates/app/src/lib.rs` 的 `run()`，`main.rs` 只剩 `fn main() { app::run(); }`（现 11 行）——本条说的是搬动后的同一块。
 2. **日志出口**：`tracing_subscriber::fmt()` 写 stderr，Android 上等于黑洞、logcat 取不到证据。
    Android 分支把同一 `EnvFilter` 的输出桥到 logcat（计划期已决：`extern "C"` 直连 liblog 的
    `__android_log_write`，挂在 tracing 的 fmt Layer 上——零新依赖；`android_logger`/`tracing-android`
@@ -61,8 +63,10 @@
 - 需要的权限只有 `INTERNET`（Tauri 模板默认带，构建后从合并 manifest 里核对一遍作为证据，不新增申请）。
 - 发现面用全局广播 `255.255.255.255:7444` + 好友单播（`discovery.rs::ping_all` 现状），
   **不是 multicast** → 不需要 `CHANGE_WIFI_MULTICAST_STATE`。
-- 不申请任何存储/位置权限：收件落 app 私有目录；「另存到公开目录」在 Android 上入口灰掉，
-  点击出表驱动固定文案，不弹系统选择器。文案走 app 侧新增常量 `SAVE_NOT_ON_ANDROID`
+- 不申请任何存储/位置权限：收件落 app 私有目录；「另存到公开目录」在 Android 上**入口外观不变、点击即回固定文案、不弹系统选择器**
+  （执行期口径：不置灰、不 `disabled`——按字面置灰就点不动，也就出不了那句文案；拦截兜在 `save_to` 的 Rust 早返回上，
+  界面侧只看 `saveBlocked` 在场与否。`m3-acceptance.md` 的 U54 与该清单 §5 已写明「看到按钮没变灰是设计行为、弹出选择器才是 FAIL」，以此为准）。
+  文案走 app 侧新增常量 `SAVE_NOT_ON_ANDROID`
   （commands.rs，与 `LAN_NOT_READY` 同一先例；勘误：原文「复用 user_copy 表加 token」不取——
   `ShareToken` 是分享线协议的枚举，UI 门不许塞进协议表），经 `circle_status` 的新字段
   `saveBlocked`（Option，形态同 `lanError`）下发，前端只渲染不建表。
@@ -107,7 +111,7 @@
 - `secret` / `device_token` 绝不进 IPC 响应、绝不进日志（logcat 与 stderr 同闸）；
   6 位匹配码只进弹窗文案一次，不落日志不进存储。
 - `oschat.toml` 内容不入仓；归档（含 logcat 摘录、截图）按取值形态扫描零命中口径不变。
-- 原始上游错误文本永不上屏；Android 新增的用户可见文案（§4 的灰掉提示）进 Rust 侧单源表
+- 原始上游错误文本永不上屏；Android 新增的用户可见文案（§4 那句「本机不支持另存到公共目录…」的提示）进 Rust 侧单源表
   （app 常量，见 §4 勘误），前端不建第二张表。
 - 不新增运行时系统依赖；工具链是开发机依赖，已经用户显式授权。
 
