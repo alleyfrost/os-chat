@@ -309,6 +309,24 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   `android_apk.sh:59` 的 `find -name '*.apk' | head -1` 该钉成 `app-universal-debug.apk`；
   `scripts/m3/toolchain_setup.sh` 不装 `platforms;android-37`/`build-tools;37.0.0`（全文只 `--install` platform-tools 与 NDK），
   新机器会「脚本绿、门红」，至少该在末尾把这两条 `sdkmanager` 命令打出来。
+  **⇒ M3b 已收（2026-10-15，脚本 `a2e20a2`，一次合法重跑门 + 重新归档 + 重装 1.2G）**：四条全落在 `scripts/m3/`，门从四步变五步。
+  「出厂脚本 ≠ 归档那版脚本」这条约束这一轮**没有被破坏**——顺序是**先提交脚本、再重跑门**，
+  归档 `capture/m3b-2026-10-15/gate-five-steps-1246.txt`（81 行，`GATE rc=0` 在 :81）出自 `a2e20a2` 那一版。
+  上面登记的行号是**改前**口径，下面只给改后事实与读数：
+  ① 两条字节断言改跑 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 的导出副本（BSD `nm` 不吃 stdin，所以落 `mktemp -d`、`trap` 退出时删），
+  再加「APK 里 abi 目录恰好一个 `arm64-v8a`」（按 listing 精确比对，不 `| grep -q`）；`stat` 打三份、`shasum` 并排打两份。
+  **这一跑就是那条不变量的现场演示**：`target/` 那份被重链（:72 `mtime=12:46:09`，晚于 APK 封板 :71 `12:43:43` 1 分 16 秒），
+  两份 sha256 却相同（:74/:75 `ed1c3568…33245`）——**改前那种「断言跑散装那份」这次恰好没出错，出错与否本来就不归它管**；
+  改后断言守的是装机那一份，散装那份只是构建中间物。
+  ② 补 `|| true` 后判定交回显式守卫。复量必须在 `bash -c` 里做：**本会话 shell 是 zsh，`set -e` 语义不同**，
+  同一句旧形在 zsh 子 shell 里照样走到下一行、会得出反的结论；`bash -c` 下旧形死在赋值行（rc=1、零输出），新形走到那句人话（rc=3）。
+  ③ 三处同类假红（`java -version | head -1`、`java -version | grep -q 'version "17'`、`cargo tauri --version | grep -qE`）
+  改成先 `VAR=$(cmd 2>&1 || true)` 再用 here-string 喂 `head`/`grep`——与本文件既有 `RT=`/`INST=` 写法同构。
+  ④ 三条全收：merged manifest 钉到 `intermediates/merged_manifest/universalDebug`；APK 路径钉 `app-universal-debug.apk`
+  （不再 `find … | head -1`）；`toolchain_setup.sh` 新增 ③b 装 platform 与 build-tools（compileSdk 读 init 生成物，
+  platform 包名按前缀从 `sdkmanager --list` 取——仓库不发裸 `platforms;android-37`，在位的是 `android-37.0`），
+  并按 `--list_installed` 只补缺的那条；该脚本因此也 `cd` 到仓库根。在位机器上 ③b 读数两条都是「已在位」、不重装。
+  同一版脚本还加了第五步（静态钉 dev hook 的配置形态）——那条收的是**下面 dev 那一条**的半截，读数与判据写在那里，不在这儿重复。
 - **桌面 dev 路径本轮无门覆盖（M3b 桌面回归项，不是 M3a 的 FAIL）**：`crates/app/tauri.conf.json:7`（`beforeDevCommand`）
   与 `crates/app/tauri.conf.json:9`（`beforeBuildCommand`）由 `6c64ead` 从 `npm --prefix ui run …` 改成了 `npm run …`。
   **已证的部分**：`beforeBuildCommand` 由 Android 门实跑过——归档 :11（`vite v8.3.4 building client environment for production...`）
@@ -379,6 +397,18 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   `assets/tauri.conf.json` 内容确实变了，整包 sha 本轮没比 ⇒ 不拿等长当「同一份产物」的判据。
   **仍未收的是这半截**：门从来不覆盖 dev 路径（`scripts/m3/android_apk.sh` 不跑 `cargo tauri dev`），
   这条不变量现在靠两发实测 + 本台账撑着；要机器守住得改脚本 ⇒ 与 ①②③④ 同一轮合法改脚本一起收。
+  **⇒ 已收（2026-10-15，同一版脚本 `a2e20a2`）**：`scripts/m3/android_apk.sh` 从四步变五步，第五步是**静态**断言——
+  读 `crates/app/tauri.conf.json` 的 `build.beforeDevCommand`，要求它是 `{script, cwd}` 对象形（字符串形直接红，
+  消息点名「仓根那条路径在 `crates/package.json` 上 ENOENT」即上面 A/B 两发），再 `path.resolve("crates/app", cwd)`
+  解析出目录并确认那里的 `package.json` 有 `dev` 脚本。读数在归档 `capture/m3b-2026-10-15/gate-five-steps-1246.txt` :78
+  （`dev hook = \`npm run dev\` @ …/crates/app/ui（dev 脚本：vite）`）。
+  RED 不是纸面推的：把 `beforeDevCommand` 临时改回字符串形跑这一步 ⇒ 红；改回对象形 ⇒ 上面那行绿。
+  **为什么不真起 dev server**：`cargo tauri dev` 会开一个窗口并占 UDP 7444（局域网发现端口），
+  门与真机验收并跑就抢那一格——上面 pid 97602 那条 `Address already in use (os error 48)` 就是这个抢法现场发生的；
+  而这条断言要防的是「hook 退回字符串形」那个**配置事实**，静态读配置已经足够，不需要跑起进程。
+  语义锚点仍是 `dev.rs:148`（chdir 到 `dirs.tauri`）→ `:158`（取 `script_cwd.unwrap_or(dirs.frontend)`）→ `:181`
+  （`Command::current_dir(cwd)`）⇒ 相对 `cwd` 相对 `crates/app` 解析，所以断言里那句 `path.resolve("crates/app", cwd)` 就是 CLI 的落点。
+  **这条静态门不替代 C/D 那两发实测**：它守的是配置形态，不证「CLI 真的能跑起 vite」；两发实测的读数留在 `desktop-dev.txt`。
   **B 那发里的两条 WARN 不算这条路的判定**：`局域网发现未就绪: Address already in use (os error 48)` 与 23 条
   `manual reconnect … connect timeout` 是因为跑 dev 时机器上从 08:56 起就有用户的 `./target/release/app`（pid 97602）
   在跑**同一份配置、同一个 `dev-1` 身份**——UDP 7444 被它占着、hub 会话也被它占着；网络没问题的反证是同一时刻
