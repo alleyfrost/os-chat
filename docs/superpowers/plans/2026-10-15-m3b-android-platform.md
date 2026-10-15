@@ -68,7 +68,7 @@
 
 - [ ] **Step 1: 写红的测试（两张表，一条都先不要实现体）**
 
-新建 `crates/app/src/platform.rs`，只放文档注释 + `#[cfg(test)]` 块：
+新建 `crates/app/src/platform.rs`：文档注释 + 两条纯函数的**占位体**（写死成会让表红的值，这样 Step 2 红在断言上而不是红在编译上）+ 桌面 no-op + `#[cfg(test)]` 块。
 
 ```rust
 //! M3b 平台面（spec §3/§4）：Android 的后台存活前台服务与消息通知。
@@ -861,13 +861,13 @@ class KeepAliveService : Service() {
 cd crates/app/gen/android && ./gradlew :app:tasks --all 2>/dev/null | grep -iE 'compile.*Kotlin'
 ```
 
-再跑其中 debug 那一条（名字以上一步输出为准；预期形如 `:app:compileUniversalDebugKotlin` 或 `:app:compileDebugKotlin`）：
+再跑 debug 变体那一条（变体名可查：上一轮构建留的目录就是 `app/build/kotlin/compileUniversalDebugKotlin`，与门里 merged manifest 的 `merged_manifest/universalDebug` 同一口径）：
 
 ```bash
-cd crates/app/gen/android && ./gradlew :app:compile<Variant>DebugKotlin
+cd crates/app/gen/android && ./gradlew :app:compileUniversalDebugKotlin
 ```
 
-Expected: `BUILD SUCCESSFUL`。这一步只编译 Kotlin + 处理资源，不需要 `libapp.so`，所以能把 R-4/R-5 那两处「编译器才看得见」的问题（`ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING` 在 compileSdk 37 里存不存在、`R.drawable.ic_stat_oschat` 的 id、`ProcessLifecycleOwner` 的可解析性）在 1 分钟内量出来，而不是等 Task 6 的整包。
+Expected: `BUILD SUCCESSFUL`。若上一步的列表里给出的名字不是 `compileUniversalDebugKotlin`，以列表为准并在报告里写明实测名。这一步只编译 Kotlin + 处理资源，不需要 `libapp.so`，所以能把 R-4/R-5 那两处「编译器才看得见」的问题（`ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING` 在 compileSdk 37 里存不存在、`R.drawable.ic_stat_oschat` 的 id、`ProcessLifecycleOwner` 的可解析性）在 1 分钟内量出来，而不是等 Task 6 的整包。
 若 gradle 报 `rust` 相关任务缺失才导致失败（它把 cargo 编进依赖图了），就跳过这一步、把这几项留给 Task 6，并在报告里写明跳过。
 
 - [ ] **Step 6: Commit**
