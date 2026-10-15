@@ -1,4 +1,4 @@
-//! 24 条 #[tauri::command]（圈子面 15 条 + M5 局域网面 9 条）。三条统一纪律：
+//! 25 条 #[tauri::command]（圈子面 16 条 + M5 局域网面 9 条）。三条统一纪律：
 //! 1. **出错只返回固定中文**：`user_copy(token)` / `onboard` 的 `friendly_error` 产物 / 本模块常量。
 //!    `ShareError.detail`、reqwest 错误、文件路径统统只进 tracing（spec §9）。
 //! 2. **未就绪 = `state.hub()?`**，即 `NET_NOT_READY` 一句；不是 panic，也不是空列表。
@@ -38,6 +38,10 @@ const SAVE_WRITE_FAILED: &str = "没能保存到这个位置，目标位置写�
 // M5 局域网面两句：邀请门（未入圈 ≠ 无匹配码，出路不同）与直发文件源校验。
 const NEED_CIRCLE_FIRST: &str = "你还没加入圈子——先创建或加入一个圈子，才能邀请别人进来";
 const NO_FILE_TO_SEND: &str = "要发送的文件不存在或已被移动，请重新选择";
+// M3b 刷新匹配码的门：成员机拿不到码是产品面缺口登记来的（m3-acceptance.md §6 第 3 项），
+// 出路只能指向圈主的设备——本机没有这个能力，不是网络坏了。
+const NEED_CIRCLE_CODE: &str = "你还没加入圈子——先创建一个圈子，才有匹配码可以给别人";
+const NOT_OWNER_CODE: &str = "这台设备不是圈主，刷不了匹配码——请圈主在他那台设备上点「刷新匹配码」，再把新码告诉你";
 // M3a（spec §4 勘误后）：Android 没有「另存到公开目录」的出口（MediaStore 归 M3b）。
 // 前端入口由 circle_status.saveBlocked 灰掉；这条常量是兜底门（绕过 UI 直调 IPC 也是同一句人话），
 // 经 dto.rs 的 save_blocked_for 上屏——不进 ShareToken 协议表（那是分享线协议，UI 门不塞协议枚举）。
@@ -468,6 +472,34 @@ pub async fn leave_circle(
     Ok(dto)
 }
 
+/// 圈主刷新匹配码：`osshare::onboard::refresh_code`（POST 当前码/refresh → 新码落盘）
+/// → 回 `circle_status` 同形结果并泵 `circle:changed`，面板上那串码当场换新的。
+/// 门在前的理由与 `lan_invite` 同一条：成员机点了才知道「这台设备没这个能力」，
+/// 比转圈后弹一句 401 人话要便宜。
+#[tauri::command]
+pub async fn code_refresh(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+) -> Result<CircleDto, String> {
+    let dir = state.dir();
+    // 码从磁盘那份读，不看 Hub 的开机快照：`Hub.cfg` 在 Arc 里不可变，刷新过的码只在盘上。
+    let loaded = supervisor::load_config(&dir).await;
+    let boot = state.hub().ok().and_then(|h| h.cfg.current_code.clone());
+    let code = code_now(&loaded, boot.as_ref());
+    if let Some(msg) = code_refresh_guard(state.has_hub(), code.as_ref()) {
+        return Err(msg.to_string());
+    }
+    osshare::onboard::refresh_code(&dir)
+        .await
+        .map(|_| ())
+        .map_err(|e| onboard_msg("code_refresh", e))?;
+    // 取值不落日志（spec §8 三档清单：匹配码只进界面文案）——这里只记「刷新成了」这件事。
+    tracing::info!("匹配码已刷新");
+    let dto = circle_status_of(&state).await;
+    let _ = handle.emit(crate::supervisor::EV_CIRCLE, &dto);
+    Ok(dto)
+}
+
 // —— M5：局域网面 9 条（纪律同上：出错只返回固定中文，载荷只走 dto）
 
 /// LAN 面没起来 = 一句人话（降级态，槽为 None——见 state.rs 的 lan 字段注释）。
@@ -496,6 +528,25 @@ fn invite_guard(has_hub: bool, current_code: Option<&String>) -> Option<&'static
         return Some(NEED_CIRCLE_FIRST);
     }
     current_code.is_none().then_some(NOT_OWNER_INVITE)
+}
+
+/// 刷新匹配码的门，与 `invite_guard` 同形但两句不同的话：邀请那半句的出路是「等圈主把码告诉你」，
+/// 刷新这半句得说清「本机没有这个按钮」。合并成一句就给其中一半人指错了路。
+fn code_refresh_guard(has_hub: bool, current_code: Option<&String>) -> Option<&'static str> {
+    if !has_hub {
+        return Some(NEED_CIRCLE_CODE);
+    }
+    current_code.is_none().then_some(NOT_OWNER_CODE)
+}
+
+/// 匹配码的当下值（邀请帧与刷新门共用）：盘上那份优先，盘读不出来（缺/坏）才退回 Hub 的开机快照。
+/// 盘优先是因为 `code_refresh` 只写盘——`Hub.cfg` 在 `Arc` 里不可变，
+/// 圈主刚刷新过时快照里那个已经是服务端作废的码，发出去对方必撞 404。
+fn code_now(loaded: &LoadOutcome, boot: Option<&String>) -> Option<String> {
+    match loaded {
+        LoadOutcome::Ok(c) => c.current_code.clone(),
+        _ => boot.cloned(),
+    }
 }
 
 /// 手动扫描：await 到即收口完成，返回终态快照（scanning 位的清除归前端 promise）。
@@ -569,7 +620,11 @@ pub async fn lan_reject_pending(state: State<'_, AppState>, id: String) -> Resul
 /// `state.hub()?` 第二次读是竞态兜底（门与拨号之间用户可能恰好退圈）——那句 NET_NOT_READY 成立。
 #[tauri::command]
 pub async fn lan_invite(state: State<'_, AppState>, host: String) -> Result<(), String> {
-    let code = state.hub().ok().and_then(|h| h.cfg.current_code.clone());
+    // 码走 `code_now` 而不是快照：圈主在 app 里刷新过之后，快照那个已被服务端作废。
+    let dir = state.dir();
+    let loaded = supervisor::load_config(&dir).await;
+    let boot = state.hub().ok().and_then(|h| h.cfg.current_code.clone());
+    let code = code_now(&loaded, boot.as_ref());
     if let Some(msg) = invite_guard(state.has_hub(), code.as_ref()) {
         return Err(msg.to_string());
     }
@@ -711,5 +766,61 @@ mod tests {
             }
         }
         assert!(NOT_OWNER_INVITE.contains("匹配码"), "拒绝要带上出路：{NOT_OWNER_INVITE}");
+    }
+
+    /// M3b 刷新匹配码的门（照 invite_guard 的钉法）：两种缺口的出路不同——
+    /// 未入圈要先去创建/加入，入圈但无码的是成员机，出路在圈主那台设备上。
+    #[test]
+    fn code_refresh_guard_splits_no_circle_from_not_owner() {
+        assert_eq!(code_refresh_guard(false, Some(&"123456".to_string())), Some(NEED_CIRCLE_CODE));
+        assert_eq!(
+            code_refresh_guard(false, None),
+            Some(NEED_CIRCLE_CODE),
+            "未入圈优先——它连本机是不是成员都还没定，谈不上圈主"
+        );
+        assert_eq!(code_refresh_guard(true, None), Some(NOT_OWNER_CODE));
+        assert_eq!(code_refresh_guard(true, Some(&"123456".to_string())), None);
+        for copy in [NEED_CIRCLE_CODE, NOT_OWNER_CODE] {
+            for bad in ["intro", "token", "secret", "oschat.toml", "reqwest", "current_code"] {
+                assert!(!copy.to_lowercase().contains(bad), "{copy}");
+            }
+        }
+        // 拒绝必须给成员机一条出路，且那句出路指向圈主的设备而不是本机的某个按钮。
+        assert!(NOT_OWNER_CODE.contains("圈主"), "拒绝要带上出路：{NOT_OWNER_CODE}");
+        assert!(NEED_CIRCLE_CODE.contains("创建"), "未入圈的出路是创建或加入：{NEED_CIRCLE_CODE}");
+    }
+
+    /// 邀请帧里那个码取哪一份：盘优先。理由是新长出来的入口 `code_refresh` 只写盘
+    /// （`Hub.cfg` 在 `Arc` 里改不动），照开机快照发出去的会是服务端已经作废的码。
+    /// 只有盘读不出来（缺/坏）才退回快照——退回而不是报错，因为邀请面本来就跑得起来。
+    #[test]
+    fn code_now_prefers_the_disk_copy_and_falls_back_only_when_disk_is_unreadable() {
+        fn cfg_with(code: Option<&str>) -> LoadOutcome {
+            LoadOutcome::Ok(osshare::config::SavedConfig {
+                network_name: "oschat-abcd1234".into(),
+                secret: "S".into(),
+                hostname: "dev-1".into(),
+                virtual_ipv4: "10.77.0.2".into(),
+                display_name: "MBA".into(),
+                platform: "macos".into(),
+                device_token: "T".into(),
+                intro_url: "https://intro.example".into(),
+                bootstrap_peers: vec![],
+                current_code: code.map(str::to_string),
+            })
+        }
+        let boot = Some("111111".to_string());
+        assert_eq!(
+            code_now(&cfg_with(Some("654321")), boot.as_ref()),
+            Some("654321".to_string()),
+            "刷新过的码在盘上，快照那个已经作废"
+        );
+        assert_eq!(
+            code_now(&cfg_with(None), boot.as_ref()),
+            None,
+            "盘上没码就别拿快照顶上——成员机发邀请本该被门拦下，而不是带着旧码拨出去"
+        );
+        assert_eq!(code_now(&LoadOutcome::Missing, boot.as_ref()), Some("111111".to_string()));
+        assert_eq!(code_now(&LoadOutcome::Broken, None), None);
     }
 }

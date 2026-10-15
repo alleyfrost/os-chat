@@ -121,6 +121,12 @@ async function commitRename() {
     busy.value = false
   }
 }
+// M3b 登记项 3：圈主刷新匹配码。成败与人话都由 store 的 attempt 单源，这里只管按钮的忙态。
+async function refreshCode() {
+  busy.value = true
+  await store.refreshCode()
+  busy.value = false
+}
 async function create() {
   busy.value = true
   await store.createCircle(state.onboardName)
@@ -134,7 +140,7 @@ async function join() {
   if (state.circle.joined) settings.value = false
 }
 async function leave() {
-  const ok = await host.confirm('确定退出圈子？退出后本机不再收发消息，可重新创建或加入圈子。')
+  const ok = await host.confirm('确定退出圈子？退出后本机不再收发消息，可重新创建或加入圈子。', '退出', '取消')
   if (!ok) return
   busy.value = true
   await store.leaveCircle()
@@ -238,7 +244,14 @@ async function leave() {
         </div>
         <div class="kv"><span class="muted">主机名</span><span>{{ state.circle.hostname }}</span></div>
         <div class="kv"><span class="muted">虚 IP</span><span>{{ state.circle.virtualIpv4 }}</span></div>
-        <div v-if="state.circle.currentCode" class="kv"><span class="muted">匹配码</span><span class="code">{{ state.circle.currentCode }}</span></div>
+        <!-- 刷新匹配码只对圈主出现：current_code 对组员是 None，这道 v-if 就是圈主门（服务端门在 code_refresh）。 -->
+        <div v-if="state.circle.currentCode" class="kv">
+          <span class="muted">匹配码</span>
+          <span class="code-row">
+            <span class="code">{{ state.circle.currentCode }}</span>
+            <button class="act" :disabled="busy" @click="refreshCode">刷新匹配码</button>
+          </span>
+        </div>
         <p class="muted">局域网设备不在圈子里也能直传：点外圈的设备开面板，那里有「互联」和「邀请入圈」。</p>
         <button class="act leave" :disabled="busy" @click="leave">退出圈子</button>
       </template>

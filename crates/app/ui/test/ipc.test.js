@@ -123,3 +123,14 @@ test('9 条 lan_* 命令的命令名与入参键逐字对齐 Task 7', async () =
 test('LAN 三事件名逐字对齐 supervisor', () => {
   assert.deepEqual([EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE], ['lan:device', 'lan:pending', 'lan:invite'])
 })
+
+// M3b 登记项 3：命令名逐字对齐 commands.rs 的 code_refresh（无参命令的出界形态就是 {}）。
+test('codeRefresh 的命令名与入参键逐字对齐', async () => {
+  const calls = []
+  const ipc = makeIpc({
+    invoke: (cmd, args) => { calls.push([cmd, args]); return Promise.resolve({}) },
+    listen: () => Promise.resolve(() => {}),
+  })
+  await ipc.codeRefresh()
+  assert.deepEqual(calls, [['code_refresh', {}]])
+})

@@ -201,6 +201,13 @@ export function createStore(ipc) {
       if (r.ok && r.value) S.applyCircle(state, r.value)
       return r.ok
     },
+    // M3b 登记项 3：刷新匹配码。回包就是最新 circle_status，所以只合并回包——
+    // 新码的真相在 Rust 与盘上，前端不拼。后端同时泵 circle:changed，applyCircle 是覆盖合并，重复无害。
+    async refreshCode() {
+      const r = await attempt(() => ipc.codeRefresh())
+      if (r.ok && r.value) S.applyCircle(state, r.value)
+      return r.ok
+    },
     async leaveCircle() {
       const r = await attempt(() => ipc.leaveCircle())
       if (r.ok && r.value) S.applyCircle(state, r.value)

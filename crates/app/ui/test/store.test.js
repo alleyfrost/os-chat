@@ -583,6 +583,31 @@ test('lanUnfriend 成功后本地翻 friend 位（命令回 ()，前端就地改
   assert.equal(s.state.lan.devices[0].friend, false)
 })
 
+// M3b 登记项 3：圈主刷新匹配码。命令回包就是最新 circle_status（与 renameDevice 同一形态），
+// 前端只合并回包、不自己拼新码——码的真相在 Rust 与盘上。
+test('refreshCode 成功：回包的 currentCode 就地进圈子态，返回值可判定', async () => {
+  const { ipc } = fakeIpc({ codeRefresh: () => Promise.resolve(CIRCLE({ currentCode: 'ZQ3M7K' })) })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.circle.currentCode, 'ABCDEF', '刷新前是 start 拉到的那个码')
+  const ok = await s.refreshCode()
+  assert.equal(ok, true, 'Scene 的按钮 disabled 只认这个返回值')
+  assert.equal(s.state.circle.currentCode, 'ZQ3M7K')
+  assert.equal(s.state.notice, null)
+})
+
+// 后端两道门（未入圈 / 非圈主）reject 的是表驱动中文，前端原样进 notice（裁决 3）。
+test('refreshCode 失败：人话进 notice，匹配码不动', async () => {
+  const copy = '这台设备不是圈主，刷不了匹配码——请圈主在他那台设备上点「刷新匹配码」，再把新码告诉你'
+  const { ipc } = fakeIpc({ codeRefresh: () => Promise.reject(copy) })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.refreshCode()
+  assert.equal(ok, false)
+  assert.equal(s.state.circle.currentCode, 'ABCDEF', '失败不许在前端造出一个假码')
+  assert.equal(s.state.notice, copy)
+})
+
 test('setNoticeText：App 的邀请拦截写同一句 notice 通道（不另造文案位）', async () => {
   const { ipc } = fakeIpc()
   const s = createStore(ipc)

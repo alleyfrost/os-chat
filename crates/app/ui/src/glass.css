@@ -460,6 +460,13 @@ button.primary {
   font-size: 12px;
 }
 
+/* 匹配码与其右侧的「刷新匹配码」按钮同一段：kv 的 space-between 只管「标签 / 值」两列。 */
+.code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* —— 会话抽屉：右侧滑入 —— */
 .panel-drawer {
   position: fixed;

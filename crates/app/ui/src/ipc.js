@@ -24,6 +24,8 @@ export function makeIpc({ invoke, listen }) {
     joinCircle: (code, displayName) => invoke('join_circle', { code, displayName }),
     renameDevice: (displayName) => invoke('rename_device', { displayName }),
     leaveCircle: () => invoke('leave_circle', {}),
+    // M3b 登记项 3：圈主刷新匹配码（回包 = 最新 circle_status，与 rename_device 同形）
+    codeRefresh: () => invoke('code_refresh', {}),
     rosterRefresh: () => invoke('roster_refresh', {}),
     peers: () => invoke('peers', {}),
     sendText: (target, body) => invoke('send_text', { target, body }),
