@@ -441,12 +441,23 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
     `index-CwcUGvhm.css 11.74 kB │ gzip 3.40 kB`、`index-D0MhenJ2.js 108.40 kB │ gzip 38.32 kB`；
     ④ **`GZIP_TOTAL=41496`**、`UI BUDGET PASS: 41496B < 204800B（依赖只有 vue 本体，无组件库）`；
     ⑤ 宿主 release `Finished` in 19.44s（该步是这道门自带编译，**不是** Android 重编——本档 Android 面只有 Task 6 那一次封板）。
-  - `bash scripts/m2/integration_local.sh` 末行逐字 **`INTEGRATION PASS`**，`GATES: G1 G2 G7 G3 G4 G6 G5` 七条
-    `GATE G* PASS` 行逐字进本轮报告（`.superpowers/sdd/2026-10-15-m3b-android-platform/task-7-report.md`）；
-    字节级读数：G3 界后首个 sending `sent=8388608B ≥ 6291456B`（tmp 前缀 8192KB，续传送达 4s）、
-    G4 界后首个 sending `sent=262144B < 1048576B`（从 0 整传，送达 222s——含三段退避 OUT INFO 120→150→210s，
-    判据与速率无关、成立）、G7 `rss=31392KB / 31488KB`（门槛 ≤46080KB）、G5 补达实测 2s（判别窗 2s<25s）、
-    `CLEANUP OK: 无残留进程`。
+  - `bash scripts/m2/integration_local.sh` 末行逐字 **`INTEGRATION PASS`**、`GATES: G1 G2 G7 G3 G4 G6 G5`、
+    `CLEANUP OK: 无残留进程`。七条 `GATE G* PASS` 行**逐字折进本台账**（口径同其它门：仓外报告不算归档面），
+    顺序即 `GATES:` 那一行：
+    - `GATE G1 PASS: 双向文本互发：RESULT+RECV+inbox 同一 id，size 15B/15B；文本 --path 非零退出且有人话文案`
+    - `GATE G2 PASS: 双向文件互发 256MB/64MB，两侧 sha256 一致，blob 落 blobs/<id>/<name>`
+    - `GATE G7 PASS: 双 serve（含分享面）RSS 均 ≤45MB/实例`
+    - `GATE G3 PASS: kill 后未从 0 重传：界后首个 sending sent=8388608B ≥ 6291456B（tmp 前缀 8192KB），全量校验一致，收件箱单行；续传送达 4s`
+    - `GATE G4 PASS: 篡改 tmp 并补齐到 total → 界后首个 sending sent=262144B < 1048576B（确证从 0 整传）→ sha256 一致、收件箱单行、tmp 已删；整传送达 222s`
+    - `GATE G6 PASS: all 展开为 dev-2/dev-3（排除自己）：dev-2 delivered、dev-3 queued —— 部分送达是逐设备真相，不是聚合结论`
+    - `GATE G5 PASS: dev-3 上线 → 补达实测 2s（门槛 ≤5s；判别窗 2s<25s（退避 30s）；上线冲刷见 crates/osctl/src/run.rs 的 PeerEvent::Online 分支：首冲 + 2s 二次冲刷）`
+    **G4 那 222s 的退避 caveat 就记在这七行旁边**：本轮 stdout 里同一 id 连打三条
+    `OUT INFO: … dev-2 在等退避 ⇒ 沉默预算 120s / 150s / 210s（送达窗 256s 不变）`，之后才 `G4 INFO: 失配整传送达耗时 222s（窗 256s；64MB 整传）`
+    ——三段退避全在诚实窗内，判据（界后首个 `sent=262144B` = 4×64KiB，确证从 0 整传）与速率无关、成立；
+    登记这条只是说明耗时那一列不是本机吞吐，不重跑。
+    其余 INFO 读数：`G2 INFO: 256MB 送达耗时 2s（窗 600s）`、`G7 INFO: pid=88936 rss=31392KB`、
+    `G7 INFO: pid=88937 rss=31488KB`（门槛 ≤46080KB）、`G3 INFO: 送达耗时 4s（窗 2048s；前缀 8192KB 后续传 ≈504MB）`；
+    G5 补达 2s（门槛 ≤5s）。
   - `bash scripts/m2/cross_check.sh`（G8，docker 在位——**没有「本轮未复量」要登记**）末行逐字
     **`G8 PASS: ① osshare-proto × msvc(宿主) ② osshare+osnet × linux-musl ③ osshare+osnet × windows-gnu（只 check，不链接不打包）`**，
     读数 `DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0`、
@@ -462,12 +473,19 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   新鲜读数与 Task 4 **逐文件字节相等**（273+3409+37814=41496；内容哈希文件名 `index-D0MhenJ2.js`/`index-CwcUGvhm.css`
   三轮同名同字节，Task 4→Task 6→本轮前端没再动过）。Task 6 那三个数是 **vite 自己构建摘要的显示列**，不是任何一条门的字节读数：
   vite 8.3.4 的 kB 口径经本轮 raw 列钉死为 **1000 基 + 截断两位**（391→0.39、11749→11.74、108407→108.40 三条同时成立，1024 基对不上）；
-  同口径套回 gzip 列，vite 背后字节只被约束成 html ∈[260,270)、css ∈[3400,3500)、js ∈[38320,38400)，
-  即其总量区间 **[40980, 42170) B——41496 落在其中**，两数不矛盾；「41.98 kB」是**逐行舍入后的显示值相加**，本来就是算术假想数、不是测量。
-  压缩器也确实不同：`gzip -c -9` CLI 每行 = node zlib L9 + GNU gzip 对文件输入多写的 FNAME 头（basename+NUL：11/19/18 B），
+  同口径套回 gzip 列，vite 那三行背后的真实字节只被约束成 html ∈[260,270)、css ∈[3400,3500)、js ∈[38320,38400)，
+  三个下界相加 260+3400+38320 = **41980**、三个上界相加 270+3500+38400 = 42170 ⇒ **vite 自己的总量口径是 [41980, 42170) B**
+  （「41.98 kB」= 逐行截断后的显示值相加，正是这个区间的下界，本来就是算术假想数、不是测量）。
+  **本轮 41496 不在这个区间里**（比下界还低 484 B），**而两数仍然不矛盾——理由不是包含，是两边量的就不是同一个东西**：
+  vite 那一列是它对**同一组 raw 字节**用**自己那套压缩器**估出来的显示值，从来不是任何一条门的字节读数；
+  门的读数口径是 `gzip -c -9` 打出的产物字节数。**两者之间既不需要包含关系，也不该有等式**。
+  压缩器确实不同形：`gzip -c -9` CLI 每行 = node zlib L9 + GNU gzip 对文件输入多写的 FNAME 头（basename+NUL：11/19/18 B），
   三行等式逐字成立（262+11=273、3390+19=3409、37796+18=37814）；而 vite 的 js 区间 [38320,38400) **任何 node zlib level 都复现不了**
-  （L4=38973、L5=38012 夹住它）⇒ 出自 vite 自己的实现。**结论：本轮读数同时干净对上 Task 4（逐字节等）与 Task 6（舍入口径区间包含），
-  41496 与 41980 之间不存在也不应存在等式。**
+  （L4=38973、L5=38012 夹住它）⇒ 出自 vite 自己的实现。
+  **字节级锚点只有一条：273 + 3409 + 37814 = 41496（Task 4 ↔ 本轮，逐文件实测相等）。**
+  **结论（2026-10-15 复核修订）**：本轮读数对 Task 4 是**逐字节等**；对 Task 6 只是**同一组 raw 字节的另一套显示口径**，
+  与其 [41980,42170) 区间**无包含关系**（41496 在区间外、低 484 B）。本条先前写的「区间 [40980, 42170)、41496 落在其中」
+  是下界算错（260+3400+38320 得 41980，不是 40980）搭出来的一座假桥接——结论没变（不矛盾），**理由换成上面那句**，桥已拆。
 - **Task 6 打包门（本档唯一一次合法 Android 重编，2026-10-15 16:31–16:32）读数结转**——末行逐字
   `M3a APK GATE PASS: 五步全绿（真机验收 U48–U55 归 m3-acceptance.md）`（括号里的 U 号仍是旧文案，平台面条目在同一文件
   已是 §7 U56–U60——那是门脚本的一行措辞，下一次**合法**改脚本时顺手修，本轮不为它动脚本）：
@@ -483,7 +501,9 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   `service 声明 = <service android:name="com.oschat.app.KeepAliveService" android:exported="false" android:foregroundServiceType="remoteMessaging" />`（恰好一条，结构断言在门里）。
   全量输出 86 行暂存 `/tmp/task6-gate-run.log`（仓外，重启即失）——本节是该读数的归档面。
 - **U56–U60 设备面：本轮未跑**（手机未插电，全程零 `adb` 调用、零 `narrow_viewport.sh`）——
-  清单与装机/回归程序（计划 Task 7 Step 2–7 原文）已逐字成文于 `m3-acceptance.md` §7（含 §7.0 装机位），
+  清单与装机/回归程序（计划 Task 7 Step 2–7）已成文于 `m3-acceptance.md` §7（含 §7.0 装机位）——口径如实写：
+  **§7.0 装机块与计划逐字符一致；U56–U60 五条是程序逐字、措辞随本档就地微调**（去掉粗体、「第一条从 1 变 0」→「第一条计数从 1 变 0」、
+  「我落档」→「agent 落档」、常驻通知那句补一处分说），命令与判据内容一字未改，
   各条判定栏一律「待装机复验」；`capture/m3b-platform-<日期>/` **本轮未建、落档 0 份**（设备轮跑
   `scripts/m3/narrow_viewport.sh` 时按其 `OUT` 默认路径自动建目录并落 `narrow-viewport.json`/`.png`），
   那条卫生扫描（`grep -rniE 'secret|device_token|intro'` 应为空命中）随取证件一起留给设备轮。
