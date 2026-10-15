@@ -316,3 +316,18 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   （只有 `crates/app/ui/package.json`），`npm run build` 在 `crates/app` 跑不起来。
   **未证的部分**：`scripts/m5/lan_e2e.sh:27` 走的是 `npm run build --prefix crates/app/ui`（不经 tauri CLI），
   所以桌面 `cargo tauri dev` 那条路径本轮没有任何门覆盖它 ⇒ 登记 M3b：跑一次 `cargo tauri dev` 并把读数记进本台账。
+
+- **M3b 第一段重跑门（2026-10-15 10:42，含 `96903ea` 的树）**：`scripts/m3/android_apk.sh` 四步全绿，
+  末行 `M3a APK GATE PASS: 四步全绿（真机验收 U48–U55 归 m3-acceptance.md）`（:75），归档 `capture/m3b-2026-10-15/gate.txt`。
+  - **行号口径这一轮只有一套**：`scripts/m3/` 最后一次改动是 `046b13d`，本轮**一行没再动**（改的是 `discovery.rs` 与
+    `scripts/m1/deploy_vps.sh`）⇒ 新归档出自**当前 HEAD 上那份脚本**，本节那些不带文件名的归档 `:NN`
+    （`:65` 的 `ls -lh`、`:66-70` 三条断言、`:71-73` 指纹三行、`:75` 末行 PASS）对两份归档同时成立，不必再换算另一版；
+    上面 ①②③④ 里带 `android_apk.sh:` / `toolchain_setup.sh:` 前缀的是**脚本行号**，口径不变。新档也是 **75 行**。
+  - **产物指纹**：APK `1,268,720,162 B` mtime `Oct 15 10:42:03`；SO `630,649,088 B` mtime `10:41:52`；
+    `shasum -a 256 libapp.so` = `9b8cc33ae6cdbd8cc86f2494bc1bf61fb4cd9d364c72bb38bc568dd53f006cc8`。
+    **与出厂那轮的差**：APK 净 **+704 B**（出厂 `gate.txt:71` = `1,268,719,458 B`）——真机侧的装机读数在
+    `m3-acceptance.md` §6 第 1 项末条。
+  - **① 那条 SO/APK 错位本轮没有复现**：SO mtime 早于 APK **11 秒**（出厂那轮晚 23 分 41 秒）⇒ 这次封板用的确实是刚链好的字节。
+    但**别把它读成修好了**：`nm`/`strings` 两条断言仍作用在散装 `target/aarch64-linux-android/debug/libapp.so` 上，
+    那个不变量依旧没被机器守住，本轮只是同一次门里「先链后封」的顺序碰巧对了。① 的修法（改跑 `unzip -p` 的导出副本 +
+    钉 abi 目录）与 ②③④、「桌面 dev 路径无门覆盖」四条**全部仍在册**，等下一次合法改脚本时一起收。
