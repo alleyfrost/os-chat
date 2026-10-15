@@ -325,6 +325,13 @@ async fn listen(this: Arc<Discovery>) {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
                     continue;
                 }
+                let (me_host, me_disp) = lock(&this.identity).clone();
+                // 发现帧走 255.255.255.255 广播，本机 socket 会收到自己发出的那一帧——不剔掉就是把自己登记成 peer
+                // （M3a 真机上那枚永不掉线的「环外自己」）。判据只能按 host 不能按源 IP：
+                // M2 的同机双实例验收拓扑里两台设备共用 127.0.0.1，按 IP 过滤会把对端当成自己。
+                if !me_host.is_empty() && host == me_host {
+                    continue;
+                }
                 let ip = src.ip().to_string();
                 let known = this.registry.knows(&host);
                 let friend = this.friends.is_friend(&host);
@@ -334,7 +341,6 @@ async fn listen(this: Arc<Discovery>) {
                 if let Some(d) = d {
                     this.emit_devices(vec![d]);
                 }
-                let (me_host, me_disp) = lock(&this.identity).clone();
                 let pong = proto::udp_encode(&LanFrame::Pong {
                     v: PROTO_V1,
                     host: me_host.clone(),
@@ -358,6 +364,11 @@ async fn listen(this: Arc<Discovery>) {
             }
             LanFrame::Pong { v, host, disp, tcp, .. } => {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
+                    continue;
+                }
+                // 同一条自影判据（理由见 Ping 臂那条注释）：pong 臂也不许把自己收进表。
+                let me_host = lock(&this.identity).clone().0;
+                if !me_host.is_empty() && host == me_host {
                     continue;
                 }
                 // ip 一律以观测源为准：自报字段在 NAT/多网卡下会说谎，源地址不会（spec 已知风险 3）。
@@ -505,6 +516,48 @@ mod tests {
         let e = tokio::time::timeout(Duration::from_millis(200), raw.recv_from(&mut buf)).await;
         assert!(e.is_err(), "超长 host 的 ping 不许有任何回帧（不回 pong 也不回探）");
         assert!(a.registry_snapshot().is_empty(), "超长 host 不许进表");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn self_ping_is_dropped_without_any_reply_or_registry_entry() {
+        let d = tmp_dir("self-ping");
+        let a = start_disc(&d, Duration::from_millis(50)).await;
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        // 本机身份就是 test_ident() 的 lan-a：广播回环会把自己那帧 Ping 送回自己
+        let ping = proto::udp_encode(&proto::LanFrame::Ping {
+            v: proto::PROTO_V1,
+            host: "lan-a".into(),
+            disp: "A".into(),
+        });
+        raw.send_to(&ping, a.local_addr()).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let e = tokio::time::timeout(Duration::from_millis(200), raw.recv_from(&mut buf)).await;
+        assert!(e.is_err(), "自影 ping 不许有任何回帧（既不 pong 自己也不回探自己）");
+        assert!(
+            a.registry_snapshot().iter().all(|x| x.hostname != "lan-a"),
+            "本机自己不许进局域网登记表（M3a 真机逼出的自影节点）",
+        );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[tokio::test]
+    async fn self_pong_does_not_enter_registry() {
+        let d = tmp_dir("self-pong");
+        let a = start_disc(&d, Duration::from_millis(50)).await;
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        let pong = proto::udp_encode(&proto::LanFrame::Pong {
+            v: proto::PROTO_V1,
+            host: "lan-a".into(),
+            disp: "A".into(),
+            ip: "127.0.0.1".into(),
+            tcp: 7445,
+        });
+        raw.send_to(&pong, a.local_addr()).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let e = tokio::time::timeout(Duration::from_millis(200), raw.recv_from(&mut buf)).await;
+        assert!(e.is_err(), "pong 臂本就不回帧，自影过滤也不许改变这件事");
+        assert!(a.registry_snapshot().iter().all(|x| x.hostname != "lan-a"));
         std::fs::remove_dir_all(&d).ok();
     }
 
