@@ -4,7 +4,7 @@
   "version": "0.2.0",
   "identifier": "com.oschat.app",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": { "script": "npm run dev", "cwd": "./ui" },
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "./ui/dist"
