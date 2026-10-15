@@ -437,7 +437,7 @@ git commit -m "feat(m3b): Rust→Kotlin 通道——keepalive 插件注册与两
 - [ ] **Step 5: 接线本体无法单测——把「能测的都测了」这句话核实一遍**
 
 Run: `grep -c "platform::" crates/app/src/supervisor.rs crates/app/src/commands.rs crates/app/src/lib.rs`
-Expected: `supervisor.rs` 4（`set_keep_alive(` 与 `keep_alive_desired(` 各占一行——那个调用是折行的，两行都带 `crate::platform::`——外加两处通知）、`commands.rs` 1、`lib.rs` 1。
+Expected: `supervisor.rs` 4（`set_keep_alive(` 与 `keep_alive_desired(` 各占一行——那个调用是折行的——外加两处通知）、`commands.rs` 1、`lib.rs` **2**（Task 3 的 `Exit` 那一句 + Task 2 已经落地的 `.plugin(crate::platform::init())`——写这条时只数了本档新增，漏了上一 Task 留在同一个文件里的那一条）。
 Run: `cargo test -p app`
 Expected: 全绿。判据那四格由 Task 1 的 `keep_alive_desired_table` 钉住；接线本身要 `AppHandle` 才造得出——同仓先例（`launch` 的 ledger 裁决：没有 AppHandle 就不硬凑单测，由 e2e/真机兜）。**不许**为了「有测试」写一条断不了任何东西的测试。
 
