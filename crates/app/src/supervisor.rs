@@ -141,6 +141,13 @@ pub async fn bootstrap(state: AppState, handle: AppHandle) {
         Ok(Some(())) => state.set_error(None),
     }
     state.boot_done();
+    // M3b（spec §3 调用点 1、4）：常驻通知的开与关只认这一条判据。放在 match 与 boot_done 之后——
+    // hub 槽与 last_error 都已落定，取到的才是这一轮装配的真相；启动首帧那一次由 launch 里
+    // 这条 bootstrap 顺带走过（未入网算 false，不另设调用点）。
+    crate::platform::set_keep_alive(
+        &handle,
+        crate::platform::keep_alive_desired(state.has_hub(), &state.error()),
+    );
     // F-7 的复位通道：无论这次装配成功还是失败，都把**当下**的 circle 状态推给前端。
     // 缺了它，boot 时那次 `circle_status` 竞态缓存的 ready:false 就永远是 false——
     // 真机症状即「名单自己在动、圆点却是灰的、发送锁死」。放在 match 之后：error 已落定，
@@ -305,7 +312,11 @@ fn spawn_pumps(
                             tracing::warn!("收件事件找不到行 id={}", n.id);
                             continue;
                         };
-                        emit_event(&h, EV_INBOX, entry(r));
+                        // M3b（spec §4）：先算一次 DTO，出界与通知共用同一份——
+                        // 两处各自构造就是两张表，正文/文件名/大小永不上屏由 notify_payload 守。
+                        let dto = entry(r);
+                        emit_event(&h, EV_INBOX, &dto);
+                        crate::platform::notify_new_message(&h, &dto);
                     }
                     Err(RecvError::Lagged(_)) => continue, // 处置与代价见本函数文档注释
                     Err(RecvError::Closed) => break,
@@ -353,7 +364,11 @@ fn spawn_lan_pump(handle: AppHandle, mut rx: broadcast::Receiver<LanEvent>, stor
                     LanEvent::Device(d) => emit_event(&handle, EV_LAN, lan_device_dto(&store, &d).await),
                     LanEvent::Pending(p) => emit_event(&handle, EV_LAN_PENDING, pending_dto(&p)),
                     LanEvent::Invite(i) => emit_event(&handle, EV_LAN_INVITE, invite_dto(&i)),
-                    LanEvent::InboxRow(r) => emit_event(&handle, EV_INBOX, entry(&r)),
+                    LanEvent::InboxRow(r) => {
+                        let dto = entry(&r);
+                        emit_event(&handle, EV_INBOX, &dto);
+                        crate::platform::notify_new_message(&handle, &dto);
+                    }
                 },
                 Err(RecvError::Lagged(_)) => continue, // 快照命令（lan_peers/lan_scan）按需补真相
                 Err(RecvError::Closed) => break,

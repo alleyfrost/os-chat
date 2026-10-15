@@ -467,6 +467,8 @@ pub async fn leave_circle(
         }
     }
     state.set_error(None);
+    // M3b（spec §3 调用点 2）：退圈后常驻通知必须翻掉、服务从 dumpsys 里消失（U57 量这条）。
+    crate::platform::set_keep_alive(&handle, false);
     let dto = circle_status_of(&state).await;
     let _ = handle.emit(crate::supervisor::EV_CIRCLE, &dto);
     Ok(dto)

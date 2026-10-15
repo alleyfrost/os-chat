@@ -190,8 +190,12 @@ pub fn run() {
 
     #[cfg(not(target_os = "android"))]
     let exit_state = state.clone();
-    app.run(move |_handle, event| {
+    app.run(move |handle, event| {
         if let tauri::RunEvent::Exit = event {
+            // M3b（spec §3 调用点 3，裁决 R-2）：收尾开跑这一刻就撤常驻通知。
+            // 落在 Exit 分支而不是 supervisor::shutdown——那个函数只有 AppState、没有 AppHandle。
+            // 桌面侧是 no-op，所以这一行不分平台。
+            crate::platform::set_keep_alive(&handle, false);
             #[cfg(not(target_os = "android"))]
             let s = exit_state.clone();
             // Android：setup 没走完（槽空）就没有装配可收尾——直接 return，不许拿空句柄跑 shutdown。
