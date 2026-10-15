@@ -59,7 +59,7 @@ async function saveAs(row) {
 }
 
 async function removeOne(it) {
-  if (await host.confirm('删除这条消息？')) await store.remove(it.row.id)
+  if (await host.confirm('删除这条消息？', '删除', '取消')) await store.remove(it.row.id)
 }
 </script>
 

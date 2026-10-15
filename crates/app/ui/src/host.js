@@ -19,10 +19,12 @@ export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) 
       return typeof p === 'string' && p.length > 0 ? p : null
     },
 
-    // 删除确认：收件条目的删除是不可逆操作，弹一次系统确认面板。
+    // 确认面板：删除/退圈/接受请求都是不可逆或跨设备动作，弹一次系统确认。
     // confirmDialog 由 main.js 注入 @tauri-apps/plugin-dialog 的 confirm。
-    async confirm(message) {
-      return confirmDialog ? confirmDialog(message) : true
+    // 按钮文案一律显式给中文：不传时插件会落到系统默认，Android 上渲染成英文 `Ok` / `Cancel`
+    // （M3b 登记项 4，`u48`/`u49` 截图可见），所以这里不能让任何一条走缺省。
+    async confirm(message, okLabel = '确定', cancelLabel = '取消') {
+      return confirmDialog ? confirmDialog(message, { okLabel, cancelLabel }) : true
     },
 
     // 拖拽：四类 DragDropEvent 归一成 {phase, paths}。over/leave 在类型定义里**没有** paths 字段，

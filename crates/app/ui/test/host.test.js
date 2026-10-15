@@ -88,3 +88,15 @@ test('confirm：消息透传给 confirmDialog，返回 boolean', async () => {
   assert.equal(await makeHost({ confirmDialog: async () => false }).confirm('x'), false)
   assert.equal(await makeHost({}).confirm('x'), true, '没注入 confirmDialog 时默认放行')
 })
+
+// M3b 登记项 4：真机上 AlertDialog 的正文是中文、按钮渲染成英文 `Ok` / `Cancel`
+// （`u48`/`u49` 截图；文案来自 tauri-plugin-dialog 未传 okLabel/cancelLabel 时的系统默认）。
+// 于是按钮必须由调用方给中文，缺省「确定/取消」——不赌设备系统语言。
+test('confirm：按钮中文文案随 options 下传，缺省是「确定/取消」', async () => {
+  const seen = []
+  const h = makeHost({ confirmDialog: async (msg, opts) => { seen.push([msg, opts]); return true } })
+  assert.equal(await h.confirm('确定退出圈子？', '退出', '取消'), true)
+  assert.deepEqual(seen[0], ['确定退出圈子？', { okLabel: '退出', cancelLabel: '取消' }])
+  await h.confirm('删除这条消息？')
+  assert.deepEqual(seen[1], ['删除这条消息？', { okLabel: '确定', cancelLabel: '取消' }], '不传就是确定/取消，绝不漏给系统默认')
+})

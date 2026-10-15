@@ -57,7 +57,7 @@ async function drainPending() {
   while (state.pending.length) {
     const p = state.pending[0]
     const label = p.kind === 'text' ? `文本 ${p.size} 字节` : `文件 ${p.name || '未命名'}`
-    const ok = await host.confirm(`${p.disp}（局域网）想发给你${label}，接受吗？`)
+    const ok = await host.confirm(`${p.disp}（局域网）想发给你${label}，接受吗？`, '接受', '拒绝')
     await store.resolvePending(p.id, ok)
   }
   draining = false
@@ -81,7 +81,7 @@ watch(
       store.setNoticeText('接受邀请前先填设备名（点中心设备打开设置）')
       return
     }
-    const ok = await host.confirm(`${inv.disp} 邀请你加入圈子「${inv.networkName}」，接受后自动入圈。`)
+    const ok = await host.confirm(`${inv.disp} 邀请你加入圈子「${inv.networkName}」，接受后自动入圈。`, '接受', '拒绝')
     store.dismissInvite()
     if (ok) await store.joinCircle(inv.code, name)
   },
