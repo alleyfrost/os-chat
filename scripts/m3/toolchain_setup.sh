@@ -2,6 +2,8 @@
 # M3a 开发机工具链安装（spec §2，用户已授权：命令行工具链，不装 Android Studio）。
 # 幂等：已在位即跳过。跑法：bash scripts/m3/toolchain_setup.sh
 set -euo pipefail
+# ③b 要按 init 生成物读 compileSdk，所以本脚本也站在仓库根跑（同 android_apk.sh 开头那句 cd）。
+cd "$(dirname "$0")/../.."
 
 zshenv="$HOME/.zshenv"
 SDK="$HOME/Library/Android/sdk"
@@ -32,9 +34,29 @@ set -o pipefail
 "$SM" --install "platform-tools"
 # NDK 主版本换版（spec §9 的 r26 退路）不能只改这里：④/④b 的守卫是「写过即跳过」，
 # 且导出的全是绝对路径。换版三步：① 改正则主版本 ② 删 ~/.zshenv 里 M3a 的两个块 ③ 重跑本脚本。
-NDK_VER=$("$SM" --list 2>/dev/null | grep -oE 'ndk;27\.[0-9]+\.[0-9]+' | sort -uV | tail -1)
+# M3b 登记缺陷 ②：这条是「赋值取自管道」，`set -euo pipefail`（本文件开头）下 sdkmanager 不在位、
+# 或在位但列表里没有 ndk;27.x 时，shell 死在这一行，下面那句告诉操作者该装什么的人话永远不打印。
+# 补 `|| true` 把判定交回下一条显式守卫——与 android_apk.sh 里 CS=/APKSIGNER= 两段的既有写法同构。
+NDK_VER=$("$SM" --list 2>/dev/null | grep -oE 'ndk;27\.[0-9]+\.[0-9]+' | sort -uV | tail -1 || true)
 [ -n "$NDK_VER" ] || { echo "sdkmanager --list 里没有 ndk;27.x——人工核对列表再重跑"; exit 1; }
 "$SM" --install "$NDK_VER"
+
+echo "== ③b platforms + build-tools（M3b 登记缺陷 ④ 的第三条：以前全文只装 platform-tools 与 NDK，新机器「本脚本绿、门红」）"
+# compileSdk 以 init 生成物为准（与门步骤①同一条读法）。SDK 仓库不再发布裸 `platforms;android-37`
+# （实测 sdkmanager --list 给的是 platforms;android-37.0，在位目录也是 android-37.0），所以按前缀在列表里取，不硬拼包名。
+CS=$(grep -oE 'compileSdk *= *[0-9]+' crates/app/gen/android/app/build.gradle.kts | grep -oE '[0-9]+' || true)
+[ -n "$CS" ] || { echo "读不出 compileSdk——gen/android 的 init 生成物没入仓？先跑 cargo tauri android init"; exit 1; }
+PLAT=$("$SM" --list 2>/dev/null | grep -oE "platforms;android-${CS}(\.[0-9]+)?" | sort -uV | head -1 || true)
+[ -n "$PLAT" ] || { echo "sdkmanager --list 里没有 platforms;android-$CS.*（build.gradle.kts 的 compileSdk=$CS）"; exit 1; }
+BT="build-tools;37.0.0"
+# --list_installed 的读数取进变量再逐条子串判：`| grep -q` 首命中即退出会让 sdkmanager 收 SIGPIPE(141)。
+INST=$("$SM" --list_installed 2>/dev/null || true)
+for p in "$PLAT" "$BT"; do
+  case "$INST" in
+    *"$p"*) echo "已在位：$p" ;;
+    *) "$SM" --install "$p" ;;
+  esac
+done
 
 echo "== ④ 环境变量落 ~/.zshenv（bash 兼容语法：门脚本要 source 它）"
 # 守卫键取本脚本自己的标记注释，不取 `^export JAVA_HOME=`——别人机器上先有任何一个 JDK 的
