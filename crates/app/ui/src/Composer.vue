@@ -1,5 +1,6 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { composerHint } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -44,11 +45,15 @@ async function attach() {
   else await store.sendFile(state.active, path)
 }
 
-const hintText = computed(() => {
-  if (isLan.value) return linkReady.value ? '局域网直连：对方需要确认' : '对方不在局域网里'
-  if (!circleReady.value) return '还没连上圈子'
-  return '⌘/Ctrl + Enter 发送，文件可直接拖进窗口'
-})
+// 文案表在 state.js 的 composerHint 里（单源），组件只把四个当下状态递进去。
+const hintText = computed(() =>
+  composerHint({
+    isLan: isLan.value,
+    linkReady: linkReady.value,
+    circleReady: circleReady.value,
+    platform: state.circle.platform,
+  }),
+)
 
 onMounted(async () => {
   unlisten = await host.onDrop(async (e) => {

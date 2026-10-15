@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   ALL, initialState, applyCircle, applyPeers, setInbox, upsertInbox, removeInbox,
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
-  applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline,
+  applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -185,4 +185,38 @@ test('setActive 与 setNotice 是最小的两个 setter', () => {
   assert.equal(s.notice, '要发的内容是空的')
   setNotice(s, null)
   assert.equal(s.notice, null)
+})
+
+test('composerHint：桌面圈子就绪给键盘+拖拽那句（现状钉测，窄屏改动不许动它）', () => {
+  assert.equal(
+    composerHint({ isLan: false, linkReady: true, circleReady: true, platform: 'macos' }),
+    '⌘/Ctrl + Enter 发送，文件可直接拖进窗口',
+  )
+})
+
+test('composerHint：Android 圈子就绪换成移动端那句——触屏上既没有 ⌘/Ctrl 也没有拖进窗口（spec §6 第 8 项同族）', () => {
+  assert.equal(
+    composerHint({ isLan: false, linkReady: true, circleReady: true, platform: 'android' }),
+    '输入后点发送',
+  )
+})
+
+test('composerHint：局域网两态与未入圈三句都不分平台——搬进纯函数后语义一字不变', () => {
+  for (const platform of ['macos', 'android']) {
+    assert.equal(
+      composerHint({ isLan: true, linkReady: true, circleReady: false, platform }),
+      '局域网直连：对方需要确认',
+      platform,
+    )
+    assert.equal(
+      composerHint({ isLan: true, linkReady: false, circleReady: true, platform }),
+      '对方不在局域网里',
+      platform,
+    )
+    assert.equal(
+      composerHint({ isLan: false, linkReady: false, circleReady: false, platform }),
+      '还没连上圈子',
+      platform,
+    )
+  }
 })

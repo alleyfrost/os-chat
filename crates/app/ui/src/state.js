@@ -251,3 +251,12 @@ export function timeline(s, peer = s.active) {
   items.sort((a, b) => a.ts - b.ts)
   return items
 }
+
+// 输入框那句提示（M3b spec §6 第 8 项的同族缺陷）：触屏上既没有 ⌘/Ctrl 键也没有「拖进窗口」，
+// 桌面那句在手机上就是错的。判断搬进纯函数，Composer 只调用不判断。
+export function composerHint({ isLan, linkReady, circleReady, platform }) {
+  if (isLan) return linkReady ? '局域网直连：对方需要确认' : '对方不在局域网里'
+  if (!circleReady) return '还没连上圈子'
+  if (platform === 'android') return '输入后点发送'
+  return '⌘/Ctrl + Enter 发送，文件可直接拖进窗口'
+}

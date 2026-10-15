@@ -431,6 +431,24 @@ button.primary {
 .toolbar .meta,
 .toolbar .brand { white-space: nowrap; flex: none; }
 
+/* §6 第 8 项（M3b spec §6）：窄屏收掉横向溢出。根因读数——底栏一行的内容宽度 > 可见视口 ⇒
+   文档横向溢出 ⇒ WebView 把**布局**视口撑宽（446 vs 374.22），而 vw 仍按可见视口算，
+   于是贴右边界的东西（`right:12px` 的抽屉、底栏最后一枚按钮）一起跑到屏幕外。
+   上面那条 nowrap/flex:none 是「宁可溢出也不把「刷/新/名/单」折成两截」的既成设计，
+   它在窄窗里正是溢出源——所以只在窄屏放开折行，并把窄屏没有意义的拖拽占位收掉。
+   阈值 520 CSS px 远低于桌面主窗（tauri.conf 里 1040 宽），宽窗读数一字不变。 */
+@media (max-width: 520px) {
+  .toolbar {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 6px;
+  }
+
+  .toolbar .dragfill {
+    display: none;
+  }
+}
+
 /* —— 中心浮层：入网 / 设置 —— */
 .overlay {
   position: absolute;
