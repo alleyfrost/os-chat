@@ -1278,7 +1278,8 @@ git commit -m "docs(m3b): 平台面真机回归 U56–U60 成文 + 台账回填�
 #### 已知缺陷登记（终审）
 
 终审对本 Task 的取证面与判定面认出三条。同样**按写法继承**：修复要么动 `crates/`（下一次合法重编），
-要么动门的判据（门已在本档唯一一次重编里跑绿）。登记落点：`docs/superpowers/m3-acceptance.md` §7.1、§7.2 L-1/L-2/L-3/L-4。
+要么动门的判据（门已在本档唯一一次重编里跑绿）。登记落点：`docs/superpowers/m3-acceptance.md` §7.1、§7.2 L-1/L-2/L-3/L-4；
+下面正文里的 **(a)/(b)/(g)** 那几个字母所属的「下一次合法重编必须带的包」权威清单在同档 **§7.3**（入仓，不依赖 SDD 工作区）。
 
 - **I2 · Exit 路径上的「停服」只是尽力而为**：`RunEvent::Exit` 那发 `set_keep_alive(false)`
   （`crates/app/src/lib.rs:198`）经 `run_on_android_context` 投递到 wry 主线程管道

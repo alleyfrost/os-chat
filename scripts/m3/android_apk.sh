@@ -136,7 +136,8 @@ test -z "$BAD" || { echo "多出未申请过的权限（spec §4 红线）：$BA
 # 口径边界照实说，别把它读成「多任何一条服务都红」：只带其中两项、或三项都不带的第二个 `<service>`
 # 落不进 hit，`tags.length` 今天**没有**被断言——那样的多一条门是绿的。
 # 补那条断言、以及把末行 PASS 的「U48–U55」括注改成平台面口径，两件事都要重跑这条门才验得，
-# 而本档唯一一次合法重编已花在 `ac8a8e3`——两条一起登记给下一个合法重编（台账 Ruling 块），此处只改注释。
+# 而本档唯一一次合法重编已花在 `ac8a8e3`——两条一起登记给下一个合法重编
+# （`docs/superpowers/m3-acceptance.md` §7.3 的 (e)/(f) 位），此处只改注释。
 SVC=$(node -e '
 const fs = require("fs");
 const xml = fs.readFileSync(process.argv[1], "utf8");
