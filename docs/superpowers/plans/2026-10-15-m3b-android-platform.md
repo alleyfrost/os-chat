@@ -144,7 +144,7 @@ mod tests {
 - [ ] **Step 2: 跑一次，确认它按预期红**
 
 Run: `cargo test -p app platform`
-Expected: FAIL —— `keep_alive_desired_table` 挂在第 3 行（`has_hub=false, error=None` 期望 false、写死的实现返回 true），报错里带 `has_hub=false error=None`；`notify_payload_…` 挂在 `assert_eq!(obj.len(), 2, …)`，实际 0。
+Expected: FAIL —— `keep_alive_desired_table` 挂在**表里第 2 行**（`has_hub=true, error=Some(..)` 期望 false、写死的实现返回 true；那个 `for` 在第一行不合就 `assert_eq!` 死掉，所以第 3、4 行看不到——写这条之前差点把「第 3 行」当成期望，实测执行序是 2）；`notify_payload_…` 挂在 `assert_eq!(obj.len(), 2, …)`，实际 0。
 （`MSG_NOTIFY_BODY` 与两个 no-op 此刻没有测试——它们由下面那条字面断言与编译器守。）
 
 - [ ] **Step 3: 写实现让它绿**
