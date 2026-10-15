@@ -316,6 +316,74 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
   （只有 `crates/app/ui/package.json`），`npm run build` 在 `crates/app` 跑不起来。
   **未证的部分**：`scripts/m5/lan_e2e.sh:27` 走的是 `npm run build --prefix crates/app/ui`（不经 tauri CLI），
   所以桌面 `cargo tauri dev` 那条路径本轮没有任何门覆盖它 ⇒ 登记 M3b：跑一次 `cargo tauri dev` 并把读数记进本台账。
+  **⇒ M3b 已跑（2026-10-15 11:43–11:55，归档 `capture/m3b-2026-10-15/desktop-dev.txt`；A/B 是修之前，C/D 是修之后）**，读数一句话：
+  **（修之前）`cargo tauri dev` 从仓根跑不起来，从 `crates/app` 跑得起来**——
+  ① 仓根：`BeforeDevCommand` 死在 `npm error path …/os-chat/crates/package.json`（ENOENT，5 秒内自己退出，无窗口无 vite）；
+  ② `crates/app`：`VITE v8.3.4 ready in 127 ms` + `Local: http://127.0.0.1:1420/` → `Compiling app v0.1.0` →
+  `Finished dev profile in 6.82s` → `Running …/target/debug/app`，`curl` 打 devUrl 得 **200 / 349B**，
+  应用侧出 `事件出界 circle:changed`、`roster changed → v4`。
+  **根因是 CLI 的目录解析不是本项目代码**：`tauri-cli-2.12.2` 的 hook cwd 取 `dirs.frontend`（`src/dev.rs:158`），
+  而 frontend 只在**当前目录往下 3 层**内找 `package.json`（`src/helpers/app_paths.rs:157` + `:70` 的 `max_depth(3)`），
+  找不到就退成 `tauri.parent()`（`app_paths.rs:148`）——仓根时 `crates/app/ui/package.json` 在第 4 层 ⇒ 退成 `crates/`；
+  在 `crates/app` 时它在第 2 层 ⇒ `crates/app/ui`。Android 门从来不撞这条，因为 `scripts/m3/android_apk.sh:55` 就是
+  `(cd crates/app && cargo tauri android build …)`。
+  **登记时那句「已证的部分」的锚点写歪了，这里推翻**：`beforeBuildCommand` 的证据是出厂归档的 **:26**
+  （`Running beforeBuildCommand \`npm run build\``）连同它后面那段 `✓ built in 56ms`；:11/:20（`71ms`）是门脚本自己
+  step ② 的 `npm run build --prefix crates/app/ui` 的输出，不是 hook 的。结论方向没变（hook 的 cwd 不是 `crates/app`，
+  而是 `crates/app/ui`），但那条「npm run build 在 crates/app 跑不起来」的推理当时是靠错锚点撑起来的，现在由 B 那发实测撑着。
+  **改这条之前先量过字节**：`crates/app/tauri.conf.json` 的 `build` 段（含两个 hook）**不进 `libapp.so`**——
+  对 `target/aarch64-linux-android/debug/libapp.so` 跑 `strings -a | grep -oE` 数出来的读数是
+  `beforeDevCommand` / `beforeBuildCommand` / `devUrl` / `frontendDist` 各 **0**，而同一个文件里
+  `trafficLightPosition` **2**、`dragDropEnabled` **2**（`app` 段的窗口配置确实是编进去的）。
+  机制也不只在 `tauri-codegen-2.7.2/src/context.rs:178,182` 那里「只读 `config.build` 来定位资源」——
+  真正把两个 hook 丢掉的是 `tauri-utils-2.10.1/src/config.rs:4637-4638`：`impl ToTokens for BuildConfig`
+  把 `before_dev_command` / `before_build_command` 直接写成 `quote!(None)`，编进产物的那份 config 里它们恒为 `None`。
+  **但「不编进产物」这句当时说宽了，这里收窄成「不进 `libapp.so`」**：APK 里确实另有一份 config 副本
+  `assets/tauri.conf.json`（本轮 `unzip -v` 量到 `2415 B → Defl:N 1204 B`、CRC `26f7c81c`；
+  它在壳工程里的那一份 `crates/app/gen/android/app/src/main/assets/tauri.conf.json` mtime `11:54:52` 落在门 step ③ 区间内——
+  注意这份也不是源件，`app/.gitignore:3` 就忽略着它——gradle 再把它 merge 进
+  `intermediates/assets/universalDebug/mergeUniversalDebugAssets/tauri.conf.json`）；
+  那份是解析后重新序列化的形态（本轮 `python3 -c json.load` 读出来核对过：它的 `build` 段比我写的那份多
+  `"wait": false`、`"removeUnusedCommands": false`、`"additionalWatchFolders": []`、`"windows": {"staticVCRuntime": true}` 四项默认值，
+  `devUrl` 也被补成带尾斜杠的 `http://127.0.0.1:1420/`）；
+  产物里没有任何一方把这份副本**当配置用**：Rust 侧 `strings -a libapp.so | grep -c "tauri.conf.json"` = **0**
+  （同一个 SO 里 `tauri.conf` 只 1 命中，且不带 `.json` 后缀）；壳工程 Kotlin 全文 `assets` **0 命中**；
+  APK 的 `classes.dex` 里确实有这个文件名字面量，出处是 `tauri-2.12.2/mobile/android/.../plugin/PluginManager.kt:231`
+  `FsUtils.readAsset(context.assets, "tauri.conf.json")`——但那段只反序列化 `plugins` 一个字段
+  （`:234` 配 `FAIL_ON_UNKNOWN_PROPERTIES=false`，`:243-245` 的 `internal class Config { lateinit var plugins }`），
+  而 `loadConfig` 在整份 tauri-api 里**只有定义、没有调用点**（grep `loadConfig` 只命中 `:230` 那一行）。
+  ⇒ 改 `build` 段对运行时惰性；**真要改 `plugins` 段，这份 asset 就是活的，得按改产物的规矩办**。
+  （先记这两组实测是因为我一开始写的是「改 `beforeDevCommand` 会换掉编进 `libapp.so` 的 config ⇒ APK 变字节」——那句是**错的**，已推翻。）
+
+  **⇒ 这一条已经修了，不是「按使用规矩收」**：`crates/app/tauri.conf.json:7` 现在钉成对象形态
+  `"beforeDevCommand": { "script": "npm run dev", "cwd": "./ui" }`。类型事实：`build.before_dev_command`
+  是 `tauri-utils-2.10.1/src/config.rs:3722-3735` 的 `BeforeDevCommand::ScriptWithOptions { script, cwd, wait }`
+  （`untagged` + `rename_all = "camelCase"`，`wait` 是 `#[serde(default)]` ⇒ 不写就是 `false`，与原字符串形态同行为）；
+  CLI 2.12.2 依赖的正是仓里 lock 的这份 2.10.1。相对 `cwd` 为什么落在 `crates/app/ui`：`dev.rs:148` 先
+  `set_current_dir(dirs.tauri)`，`:158` 取 `script_cwd.unwrap_or(dirs.frontend)`，`:171/:181` 交给 `Command::current_dir(cwd)`。
+  RED = 上面 A 那发（仓根 ENOENT）；GREEN = 同一天修完两发（归档 `desktop-dev.txt` 的 C/D 段）：
+  **仓根**`Running BeforeDevCommand (\`npm run dev\`)` → `VITE v8.3.4 ready in 97 ms` → `Compiling app v0.1.0` → `Running target/debug/app`；
+  **`crates/app`**同一条 hook → `ready in 95 ms` → `Finished dev profile in 0.28s` → 起来。
+  两发都用 `OSCHAT_DATA_DIR=$(mktemp -d)`（用完已删）起隔离身份，`manual reconnect` **0 条**（B 那发 23 条），
+  只剩 `局域网发现未就绪: Address already in use (os error 48)`——用户的 `./target/release/app`（97602）还占着 UDP 7444，与这条路无关。
+  **`beforeBuildCommand` 故意留在字符串形态**：`build.rs:166` 同样先 chdir 到 `dirs.tauri`、`helpers/mod.rs:75-80`+`:94`
+  的 `run_hook` 语义与 dev 一致，所以给它相对 `cwd` 也是确定的——但它已被两轮门实跑过（`capture/m3b-2026-10-15/gate.txt:26`、
+  `gate-rerun-1154.txt:26`，两份都是 `Running beforeBuildCommand \`npm run build\``），
+  本轮唯一要证的是「dev 那条 hook 修好了且不改字节」，没有理由同时给 build 侧加一个未验变量。
+  **字节判定（复量过）**：改完 config 重跑门 ⇒ 末行 `M3a APK GATE PASS: 四步全绿（真机验收 U48–U55 归 m3-acceptance.md）`
+  （归档 `capture/m3b-2026-10-15/gate-rerun-1154.txt`，75 行；与 10:42 那一轮 `gate.txt` `diff` 只差 8 行——:20/:40 的 vite 时长、
+  :42/:52 的 cargo 时长、:50 那条连接的端口号、:65/:71/:72 的 mtime，其余 67 行一致）；
+  `build.rs` 确实因 `tauri.conf.json` 变了而重跑（SO mtime `11:54:51` 是新的）、重链出来的 `libapp.so` 与 10:42 那一轮
+  **同一个 sha256** `9b8cc33ae6cdbd8cc86f2494bc1bf61fb4cd9d364c72bb38bc568dd53f006cc8`（两份归档各在 :73）
+  ⇒ **代码字节没动，装机不欠**。两份归档的 APK 总长都是 `1,268,720,162 B`，但这只是**等长**——里面那份
+  `assets/tauri.conf.json` 内容确实变了，整包 sha 本轮没比 ⇒ 不拿等长当「同一份产物」的判据。
+  **仍未收的是这半截**：门从来不覆盖 dev 路径（`scripts/m3/android_apk.sh` 不跑 `cargo tauri dev`），
+  这条不变量现在靠两发实测 + 本台账撑着；要机器守住得改脚本 ⇒ 与 ①②③④ 同一轮合法改脚本一起收。
+  **B 那发里的两条 WARN 不算这条路的判定**：`局域网发现未就绪: Address already in use (os error 48)` 与 23 条
+  `manual reconnect … connect timeout` 是因为跑 dev 时机器上从 08:56 起就有用户的 `./target/release/app`（pid 97602）
+  在跑**同一份配置、同一个 `dev-1` 身份**——UDP 7444 被它占着、hub 会话也被它占着；网络没问题的反证是同一时刻
+  手机端 `在线 1/1`（`capture/m3b-2026-10-15/07-u49f-重新入圈在线.png`）。干净复跑要么先退掉在跑的那一份，
+  要么用 `OSCHAT_DATA_DIR`（`crates/osshare/src/config.rs:90-99`）起一份隔离配置。
 
 - **M3b 第一段重跑门（2026-10-15 10:42，含 `96903ea` 的树）**：`scripts/m3/android_apk.sh` 四步全绿，
   末行 `M3a APK GATE PASS: 四步全绿（真机验收 U48–U55 归 m3-acceptance.md）`（:75），归档 `capture/m3b-2026-10-15/gate.txt`。
@@ -323,6 +391,8 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
     `scripts/m1/deploy_vps.sh`）⇒ 新归档出自**当前 HEAD 上那份脚本**，本节那些不带文件名的归档 `:NN`
     （`:65` 的 `ls -lh`、`:66-70` 三条断言、`:71-73` 指纹三行、`:75` 末行 PASS）对两份归档同时成立，不必再换算另一版；
     上面 ①②③④ 里带 `android_apk.sh:` / `toolchain_setup.sh:` 前缀的是**脚本行号**，口径不变。新档也是 **75 行**。
+    （第三份 `gate-rerun-1154.txt`——11:54 为验 dev hook 那行改动换不换字节而重跑的那一发——同样 75 行、同一口径：
+    `scripts/m3/` 到 11:55 为止仍一行没动。）
   - **产物指纹**：APK `1,268,720,162 B` mtime `Oct 15 10:42:03`；SO `630,649,088 B` mtime `10:41:52`；
     `shasum -a 256 libapp.so` = `9b8cc33ae6cdbd8cc86f2494bc1bf61fb4cd9d364c72bb38bc568dd53f006cc8`。
     **与出厂那轮的差**：APK 净 **+704 B**（出厂 `gate.txt:71` = `1,268,719,458 B`）——真机侧的装机读数在
@@ -331,3 +401,5 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
     但**别把它读成修好了**：`nm`/`strings` 两条断言仍作用在散装 `target/aarch64-linux-android/debug/libapp.so` 上，
     那个不变量依旧没被机器守住，本轮只是同一次门里「先链后封」的顺序碰巧对了。① 的修法（改跑 `unzip -p` 的导出副本 +
     钉 abi 目录）与 ②③④、「桌面 dev 路径无门覆盖」四条**全部仍在册**，等下一次合法改脚本时一起收。
+    **这句写于 10:42 那一轮，当时口径留着不改**；11:53 之后「桌面 dev 路径」这条已收窄——hook 本身修了、dev 两发实测绿了，
+    在册的只剩「门覆盖 dev 路径」那半截（见上面那条末段）。
