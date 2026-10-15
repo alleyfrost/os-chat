@@ -880,6 +880,32 @@ git add crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.k
 git commit -m "feat(m3b): Kotlin 侧 PlatformPlugin + KeepAliveService（remoteMessaging）+ 单色气泡与三条权限"
 ```
 
+#### 已知缺陷登记（终审）
+
+终审在这两个文件里认出四条缺陷。**本档按写法原样继承（as written）**：它们都在已封板的产物里，
+任何一条的修复都要再动 `crates/` ⇒ 触发下一次合法重编，而本轮唯一一次重编已在 `ac8a8e3` 花掉。
+这里只登记，不改上面 Task 5 的 Kotlin 代码块。判据/取证面见 `docs/superpowers/m3-acceptance.md` §7.1–§7.2。
+
+- **I1 · 系统回收后的幽灵常驻通知**（`KeepAliveService.kt:22-25`）：`onStartCommand` 无条件
+  `asForeground()` 再回 `START_STICKY`，且 `:44` `setOngoing(true)`。被 LMK/「系统回收」杀掉后系统会带
+  `intent == null` 复活服务 ⇒ 服务在没有 Rust 侧入圈状态的情况下重新挂上「正在维持圈子连接」，
+  用户滑不掉（ongoing），只有 force-stop 能收。验收面探针见 §7.2 L-1（`adb shell am kill com.oschat.app`）。
+  修复=下一个重编的 (a)：回 `START_NOT_STICKY`（或 `intent == null` 时不 `asForeground()`）。
+- **I3 · Rust↔Kotlin 的 `on` 键是隐式契约**（`PlatformPlugin.kt:28` + tauri `PluginManager.kt:53-54`）：
+  `KeepAliveArgs.on` 有默认值 `false`，且上游解析器关掉了 `FAIL_ON_UNKNOWN_PROPERTIES`。
+  于是 Rust 侧一旦把载荷键改名（`on`→别的），Kotlin 不报错、按 `false` 走 `stopService` 分支，
+  然后 `:72` 照样 `invoke.resolve()`——**停服却报成功，日志一行没有**。Rust 单测只钉 `title`/`body`，没钉 `on`。
+  修复=下一个重编的 (c)（必显字段或 Rust 侧 pinned-key 断言）。
+- **I4（Kotlin 侧的一半）· Kotlin 的拒绝永远不会变成 Rust 的 WARN**（`PlatformPlugin.kt:67-70`、`:102-104`）：
+  两条 `@Command` 都是 `catch → Log.w(TAG, 固定短语) → invoke.resolve()`。Rust 那两个 warn 只在插件没注册时触发，
+  所以「0 条 Rust WARN」不是「前台服务起干净」的证据；证据只能来自 logcat，且必须按 §7.1 的**三条 tag** 抓。
+  `oschat-platform` 有 call site（`:69`、`:103`，TAG 在 `:119`）；**`oschat-service` 目前没有 call site**
+  （`KeepAliveService.kt` 整个文件不打日志、没有 TAG），那条 tag 恒 0 行是事实、不是漏抓。
+  修复=下一个重编的 (g)：服务侧补 TAG 与关键分支日志。
+- **I2（写法面的一半）· `stop` 只能尽力而为**：`setKeepAlive(on=false)` 走 `activity` 上的
+  `stopService`（`:65`），而 Exit 路径上 Activity 可能已经没了（详见 Task 7 那条登记）。
+  本档不改成同步阻塞——那会死锁主线程。
+
 ---
 
 ### Task 6: 门的同步 + 一次合法重编
@@ -981,6 +1007,11 @@ UNIX=$("$ADB" shell cat /proc/net/unix | tr -d '\r' || true)
 # grep -m1（命中即自己退出）+ here-string：`grep -q` 首命中即退出会让上游收 SIGPIPE(141)，pipefail 下是假红。
 SOCK=$(grep -m1 -oE "webview_devtools_remote_${PID}" <<<"$UNIX" || true)
 test -n "$SOCK" || { echo "pid=$PID 的 webview devtools socket 找不到——这条 APK 不是 debug 构建？"; exit 1; }
+# 先摘掉**别人留下的** tcp:9222：上一次这条门被 `kill -9` 时 EXIT trap 没跑，那条 forward 还挂在那儿——
+# 下面这条 forward 会照样成功、② 从那口**旧** socket 取出一个过期 target 而不是变红（静默错位比红更坏）。
+# grep 走 here-string + `-m1`（同上面 SOCK= 那条纪律）：`grep -q` 首命中即退出会让上游收 SIGPIPE(141)，pipefail 下是假红。
+FWD=$("$ADB" forward --list 2>/dev/null | tr -d '\r' || true)
+grep -m1 'tcp:9222 ' <<<"$FWD" >/dev/null && "$ADB" forward --remove tcp:9222 >/dev/null 2>&1 || true
 "$ADB" forward tcp:9222 "localabstract:$SOCK"
 FORWARDED=1
 echo "socket=$SOCK pid=$PID"
@@ -1000,6 +1031,10 @@ echo "target=$WS"
 step "③ Runtime.evaluate 读三个量"
 # Node 内建 WebSocket（v24 起无需 flag）——不新增任何 npm 依赖。
 cat > "$TMP/cdp.mjs" <<'EOF'
+// 顶部一条 20s 硬超时：socket 连上了、`Runtime.evaluate` 却永不返回（WebView 卡死——正是这一档会出的那种失败）
+// 时，没有它这条门就**无限挂着**：既不给红也不给绿。走 stderr 的一行话 + `exit 1`，
+// 于是 READ 是空的，由下面 ③ 那条 guard 把人话打出来——门变成红，而不是变成悬案。
+setTimeout(() => { console.error('③ CDP 超时'); process.exit(1) }, 20000);
 const [wsUrl, expr] = [process.env.CDP_WS, process.env.CDP_EXPR];
 const ws = new WebSocket(wsUrl);
 let id = 0;
@@ -1239,6 +1274,32 @@ Expected: `NARROW VIEWPORT GATE PASS: 无横向溢出`，`$OUT/narrow-viewport.j
 git add docs/superpowers/m3-acceptance.md docs/superpowers/m2-app-acceptance.md docs/superpowers/capture/m3b-platform-<日期>/
 git commit -m "docs(m3b): 平台面真机回归 U56–U60 成文 + 台账回填（四门复量、门读数与已知限制）"
 ```
+
+#### 已知缺陷登记（终审）
+
+终审对本 Task 的取证面与判定面认出三条。同样**按写法继承**：修复要么动 `crates/`（下一次合法重编），
+要么动门的判据（门已在本档唯一一次重编里跑绿）。登记落点：`docs/superpowers/m3-acceptance.md` §7.1、§7.2 L-1/L-2/L-3/L-4。
+
+- **I2 · Exit 路径上的「停服」只是尽力而为**：`RunEvent::Exit` 那发 `set_keep_alive(false)`
+  （`crates/app/src/lib.rs:198`）经 `run_on_android_context` 投递到 wry 主线程管道
+  （`wry-0.57.0/src/android/main_pipe.rs`），而 tauri 的 Exit 分支不等这条回调
+  （`tauri-2.12.3/src/app.rs:580`）；`PlatformPlugin` 用的是 `activity` 句柄，
+  `OnDestroy` 后 `run_on_android_context` 只会拿 tao 的 `NoAvailableActivity`
+  （`tao-0.37.1/src/platform_impl/android/mod.rs:139`，`lib.rs:217-223` 的 3s `recv_timeout` 同理）。
+  ⇒ 正常退圈（前台、Activity 在）能停；进程被系统回收/退出时序不保证停。U57 量的只是前台那条路。
+  下一轮 (a) 的 `START_NOT_STICKY` 才是真保证；改成同步阻塞会死锁主线程，不做。
+- **I4 · 本 Task 的取证过滤器原本只有一条 tag**：Step 1–5 的 `adb logcat` 口径按 `oschat` 一条写，
+  Kotlin 的两条 `Log.w` 用的是 `oschat-platform`（`PlatformPlugin.kt:69`、`:103`，TAG 在 `:119`），
+  服务侧还有 `oschat-service`。宽到三条是**取证面**修复（已落 §7.1，不动判据、不动脚本通过线）。
+  注意：`oschat-service` 现在**没有 call site**（`KeepAliveService.kt` 不打日志），0 行是事实不是漏抓，补日志是下一轮 (g)。
+- **I5 · 后台重启那一发没有覆盖**：`platform.rs:49-51` 的判据 + `supervisor.rs:381-391` 的 15s 决策
+  会在瞬时错误后退避重发 `set_keep_alive(true)`（`supervisor.rs:147-150`），而 app 在后台时
+  `startForegroundService` 会被 API 31+ 拒（`PlatformPlugin.kt:67-69` catch 成固定短语）。
+  三个调用点（`supervisor.rs:147`、`commands.rs:471`、`lib.rs:198`）没有一个是「回到前台」。**code-verdict deferred**：
+  U56 绿不得被读成覆盖后台重启；spec §9 那一行的原判据只对首次启动成立（已改）。修复=下一轮 (b)。
+- **判定诚实性的三条前置**（不改脚本通过线）：U58 要「屏幕常亮 + app 在前台」（`PlatformPlugin.kt:80-81` 读
+  `isAtLeast(RESUMED)`，息屏就会翻判据）；U56 的 `keyevent 82` 当解锁用要求这台机没设 PIN/图案；
+  U59 的 `hint` 与 `overflowerCount` 是**读数、非门**，唯一门是 `bodyScrollWidth <= visualWidth`。
 
 ---
 

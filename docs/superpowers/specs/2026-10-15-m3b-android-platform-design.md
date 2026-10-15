@@ -201,7 +201,7 @@ oschat 的圈子面在手机上做的正是「设备间持续传文本消息」�
 | 风险 / 限制 | 处置 |
 |---|---|
 | API ≥ 33 需要 `POST_NOTIFICATIONS` 运行时授权，本档不写请求路径 | 已知限制，如实登记：这台是 API 31，通知默认可发；换 13+ 设备前必须补 `PermissionHelper`（`app/src/main/java/com/oschat/app/generated/PermissionHelper.kt` 已在）那条请求，否则通知静默不出现 |
-| Android 12+ 从后台启动前台服务会被拒（`ForegroundServiceStartNotAllowedException`） | 我们的开点是「装配成功那一刻」，正常在亮屏前台；被拒时服务多半本就在跑，`catch` 后保留即可。真机 U56 覆盖这条 |
+| Android 12+ 从后台启动前台服务会被拒（`ForegroundServiceStartNotAllowedException`） | **本行由终审就地更正（原句的推理对象错了）**：原写的「被拒时服务多半本就在跑，`catch` 后保留即可」说的是**第一次开点**（装配成功那一刻，正常在亮屏前台）。代码实际还会产出第二种情形——`platform.rs:49-51` 只要 `error.is_some()` 就返回 `false`，一次**瞬时**装配失败会先把服务停掉，`supervisor.rs:381-391`（15s 环）随后在**后台**重跑 `bootstrap`、成功即再发一次 `setKeepAlive(true)` → 那一次是真后台启动，被拒时服务**并不**在跑，`catch` 后保留的是「没有服务」这件事。三个调用点里没有「app 回到前台」那一格 ⇒ 后果是后台送达一直关着，直到用户手动打开 app。**不在此档码修**：机制、判定口径与探针登记在 `docs/superpowers/m3-acceptance.md` §7.2 的 L-3（code-verdict deferred：**绿 U56 不得被读成覆盖后台重启**）；码修（前台 resume 重发 `set_keep_alive(desired)`）已登记进下一个合法重编的包（`m3-acceptance.md` §7.2 L-3 / 台账 Ruling 的 (b) 位），等 spec owner 裁定 |
 | 华为 EMUI 在 Doze 之外还有省电黑名单，`remoteMessaging` 也救不了被系统强杀 | 已知限制沿用 M3a §6：白名单不归 app 管；U60 那一发专门量这个 |
 | `remoteMessaging` 的 Play 政策要求解释用途 | 属 release 分发档（下一档），本档只出 debug APK，登记不实现 |
 | Kotlin 反射派发要求类可被 ProGuard 保留，release 混淆可能打断 | 类上带 `@Keep`；真正的 release 验证归签名分发档，本档 debug 构建不受影响 |

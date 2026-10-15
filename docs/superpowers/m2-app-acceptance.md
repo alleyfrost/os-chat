@@ -451,13 +451,18 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
     - `GATE G4 PASS: 篡改 tmp 并补齐到 total → 界后首个 sending sent=262144B < 1048576B（确证从 0 整传）→ sha256 一致、收件箱单行、tmp 已删；整传送达 222s`
     - `GATE G6 PASS: all 展开为 dev-2/dev-3（排除自己）：dev-2 delivered、dev-3 queued —— 部分送达是逐设备真相，不是聚合结论`
     - `GATE G5 PASS: dev-3 上线 → 补达实测 2s（门槛 ≤5s；判别窗 2s<25s（退避 30s）；上线冲刷见 crates/osctl/src/run.rs 的 PeerEvent::Online 分支：首冲 + 2s 二次冲刷）`
-    **G4 那 222s 的退避 caveat 就记在这七行旁边**：本轮 stdout 里同一 id 连打三条
-    `OUT INFO: … dev-2 在等退避 ⇒ 沉默预算 120s / 150s / 210s（送达窗 256s 不变）`，之后才 `G4 INFO: 失配整传送达耗时 222s（窗 256s；64MB 整传）`
+    **G4 那 222s 的退避 caveat 就记在这七行旁边**：本轮 stdout 里同一 id（`01a13ec3-e8f1-…`，UUID 尾部照
+    `m2-share-acceptance.md:209` 既有形态收成省略号、不入文）连打三条——**下面这一行是三条归并的摘录，不是一条逐字**
+    （逐字各条只差预算数字：`OUT INFO: 01a13ec3-e8f1-… dev-2 在等退避 ⇒ 沉默预算 120s（送达窗 256s 不变）`、
+    同前缀 `150s`、同前缀 `210s`），之后才 `G4 INFO: 失配整传送达耗时 222s（窗 256s；64MB 整传）`
     ——三段退避全在诚实窗内，判据（界后首个 `sent=262144B` = 4×64KiB，确证从 0 整传）与速率无关、成立；
     登记这条只是说明耗时那一列不是本机吞吐，不重跑。
-    其余 INFO 读数：`G2 INFO: 256MB 送达耗时 2s（窗 600s）`、`G7 INFO: pid=88936 rss=31392KB`、
-    `G7 INFO: pid=88937 rss=31488KB`（门槛 ≤46080KB）、`G3 INFO: 送达耗时 4s（窗 2048s；前缀 8192KB 后续传 ≈504MB）`；
-    G5 补达 2s（门槛 ≤5s）。
+    其余 INFO 读数（反引号内逐字，含此前被截掉的尾注）：
+    `G2 INFO: 256MB 送达耗时 2s（窗 600s）——与 G3/G4 的 INFO 同批给 Task 14 做速率对照`、
+    `G7 INFO: pid=88936 rss=31392KB（门槛 ≤46080KB）`、
+    `G7 INFO: pid=88937 rss=31488KB（门槛 ≤46080KB）`、`G3 INFO: 送达耗时 4s（窗 2048s；前缀 8192KB 后续传 ≈504MB）`；
+    G5 补达 2s（门槛 ≤5s，见上面 G5 那行）。（本轮 stdout 里还有第四条 `OUT INFO`，是 G3 那个 id 的一发退避：
+    `OUT INFO: 01a13ec3-9441-… dev-2 在等退避 ⇒ 沉默预算 120s（送达窗 2048s 不变）`，同样在窗内。）
   - `bash scripts/m2/cross_check.sh`（G8，docker 在位——**没有「本轮未复量」要登记**）末行逐字
     **`G8 PASS: ① osshare-proto × msvc(宿主) ② osshare+osnet × linux-musl ③ osshare+osnet × windows-gnu（只 check，不链接不打包）`**，
     读数 `DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0`、

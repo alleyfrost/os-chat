@@ -27,6 +27,11 @@ UNIX=$("$ADB" shell cat /proc/net/unix | tr -d '\r' || true)
 # grep -m1（命中即自己退出）+ here-string：`grep -q` 首命中即退出会让上游收 SIGPIPE(141)，pipefail 下是假红。
 SOCK=$(grep -m1 -oE "webview_devtools_remote_${PID}" <<<"$UNIX" || true)
 test -n "$SOCK" || { echo "pid=$PID 的 webview devtools socket 找不到——这条 APK 不是 debug 构建？"; exit 1; }
+# 先摘掉**别人留下的** tcp:9222：上一次这条门被 `kill -9` 时 EXIT trap 没跑，那条 forward 还挂在那儿——
+# 下面这条 forward 会照样成功、② 从那口**旧** socket 取出一个过期 target 而不是变红（静默错位比红更坏）。
+# grep 走 here-string + `-m1`（同上面 SOCK= 那条纪律）：`grep -q` 首命中即退出会让上游收 SIGPIPE(141)，pipefail 下是假红。
+FWD=$("$ADB" forward --list 2>/dev/null | tr -d '\r' || true)
+grep -m1 'tcp:9222 ' <<<"$FWD" >/dev/null && "$ADB" forward --remove tcp:9222 >/dev/null 2>&1 || true
 "$ADB" forward tcp:9222 "localabstract:$SOCK"
 FORWARDED=1
 echo "socket=$SOCK pid=$PID"
@@ -46,6 +51,10 @@ echo "target=$WS"
 step "③ Runtime.evaluate 读三个量"
 # Node 内建 WebSocket（v24 起无需 flag）——不新增任何 npm 依赖。
 cat > "$TMP/cdp.mjs" <<'EOF'
+// 顶部一条 20s 硬超时：socket 连上了、`Runtime.evaluate` 却永不返回（WebView 卡死——正是这一档会出的那种失败）
+// 时，没有它这条门就**无限挂着**：既不给红也不给绿。走 stderr 的一行话 + `exit 1`，
+// 于是 READ 是空的，由下面 ③ 那条 guard 把人话打出来——门变成红，而不是变成悬案。
+setTimeout(() => { console.error('③ CDP 超时'); process.exit(1) }, 20000);
 const [wsUrl, expr] = [process.env.CDP_WS, process.env.CDP_EXPR];
 const ws = new WebSocket(wsUrl);
 let id = 0;
