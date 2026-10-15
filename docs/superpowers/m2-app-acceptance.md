@@ -433,3 +433,64 @@ M5 的自动门与归档不另立文档，登记在这里（本文档是各里�
     钉 abi 目录）与 ②③④、「桌面 dev 路径无门覆盖」四条**全部仍在册**，等下一次合法改脚本时一起收。
     **这句写于 10:42 那一轮，当时口径留着不改**；11:53 之后「桌面 dev 路径」这条已收窄——hook 本身修了、dev 两发实测绿了，
     在册的只剩「门覆盖 dev 路径」那半截（见上面那条末段）。
+- **M3b 平台面 Task 7 Step 1 四门复量（2026-10-15 16:47–17:02，HEAD `ec4c605`；手机未插电，本段全部为设备无关读数）**：
+  - `bash scripts/m5/lan_e2e.sh` 末行逐字 **`M5 LAN_E2E PASS: 五步全绿`**。① `cargo test --workspace` 32 个测试二进制全
+    `test result: ok`、合计 **221 passed / 0 failed**（上面 §9「215 passed」是 M3a 轮读数，留档不覆写）；
+    ② `node --test`（`crates/app/ui`）**pass 85 / fail 0**（M3a 轮 79 → 增量是本档 Task 4 的 composerHint 等 6 条）；
+    ③ vite v8.3.4 / 27 modules / `✓ built in 75ms`，显示三行 `index.html 0.39 kB │ gzip 0.26 kB`、
+    `index-CwcUGvhm.css 11.74 kB │ gzip 3.40 kB`、`index-D0MhenJ2.js 108.40 kB │ gzip 38.32 kB`；
+    ④ **`GZIP_TOTAL=41496`**、`UI BUDGET PASS: 41496B < 204800B（依赖只有 vue 本体，无组件库）`；
+    ⑤ 宿主 release `Finished` in 19.44s（该步是这道门自带编译，**不是** Android 重编——本档 Android 面只有 Task 6 那一次封板）。
+  - `bash scripts/m2/integration_local.sh` 末行逐字 **`INTEGRATION PASS`**，`GATES: G1 G2 G7 G3 G4 G6 G5` 七条
+    `GATE G* PASS` 行逐字进本轮报告（`.superpowers/sdd/2026-10-15-m3b-android-platform/task-7-report.md`）；
+    字节级读数：G3 界后首个 sending `sent=8388608B ≥ 6291456B`（tmp 前缀 8192KB，续传送达 4s）、
+    G4 界后首个 sending `sent=262144B < 1048576B`（从 0 整传，送达 222s——含三段退避 OUT INFO 120→150→210s，
+    判据与速率无关、成立）、G7 `rss=31392KB / 31488KB`（门槛 ≤46080KB）、G5 补达实测 2s（判别窗 2s<25s）、
+    `CLEANUP OK: 无残留进程`。
+  - `bash scripts/m2/cross_check.sh`（G8，docker 在位——**没有「本轮未复量」要登记**）末行逐字
+    **`G8 PASS: ① osshare-proto × msvc(宿主) ② osshare+osnet × linux-musl ③ osshare+osnet × windows-gnu（只 check，不链接不打包）`**，
+    读数 `DOCKER_EXIT=0 MUSL_EXIT=0 GNU_EXIT=0 MSVC_EXIT=0`、
+    `TOOLCHAIN rustc=rustc 1.96.1 (31fca3adb 2026-06-26) protoc=libprotoc 3.21.12 musl-gcc=/usr/bin/musl-gcc mingw-gcc=/usr/bin/x86_64-w64-mingw32-gcc`。
+    **取证落点本轮改了口径（判据与构建面一字未动）**：该门默认把读数**覆写**进 M2 出厂归档
+    `capture/m2-cross/cross_check-readings.txt`（`c13be36` 入仓）——复量一次就销毁一次历史证据；
+    本轮经脚本自带的 `G8_LOG_DIR` 覆盖口把读数出点改到仓外临时位，仓内归档件**零改动**（`git status` 复核）。
+    下一次再复量同此，或等一个裁定把「复量不覆出厂档」钉进脚本。
+  - `bash scripts/m2/ui_budget.sh` 单独复量：分项逐字 `273 index.html` / `3409 assets/index-CwcUGvhm.css` /
+    `37814 assets/index-D0MhenJ2.js`、`GZIP_TOTAL=41496`、末行 `UI BUDGET PASS: 41496B < 204800B（依赖只有 vue 本体，无组件库）`
+    ——与 lan_e2e ④ 步等值（同一组 dist 字节、确定性压缩）。
+- **ui_budget 41496 的三轮对账（Task 4 的 41496 / Task 6 vite 显示的「≈41,980」/ 本轮 41496）**——本轮在同一组 dist 上实测拆解：
+  新鲜读数与 Task 4 **逐文件字节相等**（273+3409+37814=41496；内容哈希文件名 `index-D0MhenJ2.js`/`index-CwcUGvhm.css`
+  三轮同名同字节，Task 4→Task 6→本轮前端没再动过）。Task 6 那三个数是 **vite 自己构建摘要的显示列**，不是任何一条门的字节读数：
+  vite 8.3.4 的 kB 口径经本轮 raw 列钉死为 **1000 基 + 截断两位**（391→0.39、11749→11.74、108407→108.40 三条同时成立，1024 基对不上）；
+  同口径套回 gzip 列，vite 背后字节只被约束成 html ∈[260,270)、css ∈[3400,3500)、js ∈[38320,38400)，
+  即其总量区间 **[40980, 42170) B——41496 落在其中**，两数不矛盾；「41.98 kB」是**逐行舍入后的显示值相加**，本来就是算术假想数、不是测量。
+  压缩器也确实不同：`gzip -c -9` CLI 每行 = node zlib L9 + GNU gzip 对文件输入多写的 FNAME 头（basename+NUL：11/19/18 B），
+  三行等式逐字成立（262+11=273、3390+19=3409、37796+18=37814）；而 vite 的 js 区间 [38320,38400) **任何 node zlib level 都复现不了**
+  （L4=38973、L5=38012 夹住它）⇒ 出自 vite 自己的实现。**结论：本轮读数同时干净对上 Task 4（逐字节等）与 Task 6（舍入口径区间包含），
+  41496 与 41980 之间不存在也不应存在等式。**
+- **Task 6 打包门（本档唯一一次合法 Android 重编，2026-10-15 16:31–16:32）读数结转**——末行逐字
+  `M3a APK GATE PASS: 五步全绿（真机验收 U48–U55 归 m3-acceptance.md）`（括号里的 U 号仍是旧文案，平台面条目在同一文件
+  已是 §7 U56–U60——那是门脚本的一行措辞，下一次**合法**改脚本时顺手修，本轮不为它动脚本）：
+  APK `crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`
+  **1,269,980,527 B** · mtime `Oct 15 16:31:58 2026`（`ls -lh` = 1.2G）——相对 12:46 那发封板的 `1,268,799,138 B`
+  （`capture/m3b-2026-10-15/gate-five-steps-1246.txt` :71）净 **+1,181,389 B**，本平台面（Kotlin 服务+图标+Rust platform+前端两处）的体积代价记这里；
+  `target/aarch64-linux-android/debug/libapp.so` **631,909,376 B** · mtime `16:31:52`，APK 导出副本（gate ① 修后断言对象）mtime `16:32:05`，
+  **两份 sha256 并排逐字相同 `79940eeba4d99ade8ccc69cbd01e0694fafa8ac39a2b8a5d8938e11205a421b2`**；
+  JNI 入口符号（`Java_com_oschat_app_Rust*`）= **22**；APK 里 `libapp.so` 命中 `/index.html` = **6**；
+  vite ② 的 gzip 三行与上面复量轮同值；`uses-permission` 申请集**恰五条**逐字：
+  `android.permission.FOREGROUND_SERVICE`、`android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING`、
+  `android.permission.INTERNET`、`android.permission.POST_NOTIFICATIONS`、`com.oschat.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；
+  `service 声明 = <service android:name="com.oschat.app.KeepAliveService" android:exported="false" android:foregroundServiceType="remoteMessaging" />`（恰好一条，结构断言在门里）。
+  全量输出 86 行暂存 `/tmp/task6-gate-run.log`（仓外，重启即失）——本节是该读数的归档面。
+- **U56–U60 设备面：本轮未跑**（手机未插电，全程零 `adb` 调用、零 `narrow_viewport.sh`）——
+  清单与装机/回归程序（计划 Task 7 Step 2–7 原文）已逐字成文于 `m3-acceptance.md` §7（含 §7.0 装机位），
+  各条判定栏一律「待装机复验」；`capture/m3b-platform-<日期>/` **本轮未建、落档 0 份**（设备轮跑
+  `scripts/m3/narrow_viewport.sh` 时按其 `OUT` 默认路径自动建目录并落 `narrow-viewport.json`/`.png`），
+  那条卫生扫描（`grep -rniE 'secret|device_token|intro'` 应为空命中）随取证件一起留给设备轮。
+  本轮两份仓内文档改动已按 §7 末四条**取值形态** pattern 扫过：**零命中**；无独立 6 位匹配码、无设备序列号、无私钥形态。
+- **已知限制原样带过（spec §9 首行 + 华为行）**：API ≥ 33 的 `POST_NOTIFICATIONS` **运行时请求路径本档未写**——
+  如实登记：这台是 API 31，通知默认可发；**换 13+ 设备前必须补 `PermissionHelper` 那条请求，否则通知静默不出现**；
+  华为 EMUI 省电黑名单不归 app 管（`remoteMessaging` 也救不了强杀），U60 那一发专门量这个。
+- **四门 stdout 归档形态要说清**：本轮四道门的完整输出都只在本机仓外临时文件（`/tmp/task7-*.log`），
+  **未落仓**——按 spec §1 完成判据 5，台账要的是读数复量，四条命令均设备无关、重跑即得；
+  正式的门归档件（gate.txt 那一级）等装机轮与设备证据一起进 `capture/m3b-platform-<日期>/`。
