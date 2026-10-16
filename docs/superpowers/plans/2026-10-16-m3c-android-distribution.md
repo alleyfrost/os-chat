@@ -1930,7 +1930,7 @@ Modify `crates/app/ui/src/glass.css`：在 `.scrim--drawer`（`:479` 那一行�
 .scrim--share { z-index: 11; }
 ```
 
-然后在 `.drawer-body, .drawer-foot`（`:601-603` 那块）之后加 sheet 那一组：
+然后在 `.drawer-body, .drawer-foot { background: var(--panel-deep); }` 那一组之后加 sheet 那一组：
 
 ```css
 /* sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，与 drawer 那对（9/10）同一层差规则。
@@ -2029,7 +2029,7 @@ Modify `crates/app/ui/src/glass.css`：在 `.scrim--drawer`（`:479` 那一行�
 }
 ```
 
-三处已由控制器现场确认（照抄即可，不必再猜；行号为 Task 8 落地后的实测）：`--panel-solid`（`glass.css:32`，rgba(14,16,20,0.86)）、`--stroke`（`:33`）、`--shadow`（`:35`）三个 token 名逐字存在；`.act` 是**裸类**（`:816` 只有 padding/radius/font-size）且全局 `button` 复位在 `:134`，所以 sheet 里的按钮不需要再补一层 `.share-sheet .act`；`.panel`（`:81-86`）给的是 background + border + radius + **inset 高光** + shadow，模板把 `panel` 与 `share-sheet` 两个类并写即可拿到配方。仍要**肉眼过一遍构建后的界面**：`width: min(520px, 100vw - 24px)` 与 `max-height: 30vh` 的文件列表在窄屏是否折得好看，属装机 U 项（Task 16），不在本任务判。
+三处已由控制器现场确认（照抄即可，不必再猜；一律用**选择器名**定位，行号会随每次 CSS 增删漂移，不作依据）：`:root` 里 `--panel-solid`（rgba(14,16,20,0.86)）、`--stroke`、`--shadow` 三个 token 名逐字存在；`.act` 是**裸类**（只有 padding/radius/font-size）且全局 `button` 复位也在本文件，所以 sheet 里的按钮不需要再补一层 `.share-sheet .act`；`.panel` 给的是 background + border + radius + **inset 高光** + shadow，模板把 `panel` 与 `share-sheet` 两个类并写即可拿到配方；遮罩**不自己写底色**，模板叠 `class="scrim scrim--share"`，本文件只给 `.scrim--share` 一条 z-index——与 `.scrim--drawer` 同一既有写法（`.scrim` 的淡入动画与底色因此自动继承）。仍要**肉眼过一遍构建后的界面**：`width: min(520px, 100vw - 24px)` 与 `max-height: 30vh` 的文件列表在窄屏是否折得好看，属装机 U 项（Task 16），不在本任务判。
 
 - [ ] **Step 5: 构建 + 既有门复量**
 
