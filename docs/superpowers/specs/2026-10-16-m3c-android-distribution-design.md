@@ -172,8 +172,9 @@ release 块（`build.gradle.kts:41-51`，`optimization{enable=true}` + `proguard
 和 `@InvokeArg` 类的字段（`KeepAliveArgs.on`）都是**反射按名字找的**（`PluginManager` 靠注解扫描方法、`invoke.parseArgs` 靠 Jackson 按字段名绑），
 R8 改名或裁掉之后**编译不报错、门不报错**，症状是前台服务与通知在 release 装机上静默失效——
 而 §7.3(c) 已经登记过「键名不匹配会静默降级成 `on = false` 并照报成功」，混淆是同一格的第二个触发源。
-另有一条要一起处理：M3b spec `:207` 写着「类上带 `@Keep`」——**代码里没有**（`PlatformPlugin.kt` 全文无 `Keep` 注解，本轮 grep 过），
+另有一条要一起处理：M3b spec `:207` 写着「类上带 `@Keep`」——**插件类上没有**（本轮 grep 过 `PlatformPlugin.kt`：只有 `@TauriPlugin`），
 那句是 spec 超前于实现的登记，本档把它落实。
+（落实时的现场校正，2026-10-16 Task 11 预检复量：这句「全文无 `Keep` 注解」已被本档 Task 2 推翻——`PlatformPlugin.kt:20` 有 `import androidx.annotation.Keep`、`:37` 有 `@Keep`，但两条都服务于 `SaveToMediaArgs` 那个 `@InvokeArg` 载荷类，**插件类 `:54` 依旧只有 `@TauriPlugin`**，所以「落实」这一格仍然成立；`SharePlugin.kt` 则是 import 与注解两条都缺。留下的教训：「全文无 X」这种全称断言只在写下的那一刻有效，加一个注解就过期，要写就写成「哪一格没有」。）
 
 **修法（写进我们自己那份 `proguard-rules.pro`，两份 AUTO-GENERATED 一字不动）**：按注解保，不按类名枚举——
 

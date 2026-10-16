@@ -32,10 +32,10 @@
 
 ## 地基读数（2026-10-16 实测，计划里的每个行号/字符串都来自这些）
 
-1. **R8 真的会跑**：`gradle --dry-run :app:assembleUniversalRelease` 任务图里有 `:app:minifyUniversalReleaseWithR8`（`optimization{ enable = true }`，`app/build.gradle.kts:43-45`）。现有三份 `.pro`（`app/proguard-rules.pro` + git-ignored 的 `proguard-tauri.pro`、`generated/proguard-wry.pro`）里**没有一条**保住 `@Command` / `@InvokeArg`。
+1. **R8 真的会跑**：`gradle --dry-run :app:assembleUniversalRelease` 任务图里有 `:app:minifyUniversalReleaseWithR8`（release 块里的 `optimization{ enable = true }`，`app/build.gradle.kts` 的 `getByName("release")` 之内）。现有三份 `.pro`（`app/proguard-rules.pro` + git-ignored 的 `proguard-tauri.pro`、`generated/proguard-wry.pro`）里**没有一条**保住 `@Command` / `@InvokeArg`。
 2. **便宜安卓编译门成立**：`cargo check -p app --lib --target aarch64-linux-android` 5.4s 完成（增量），只编 `osnet`/`osshare`/`app` 三个 crate。
-3. **gradle 单测便宜且不触发 cargo**：任务名 `:app:testUniversalDebugUnitTest`（dry-run 里可见，当前 SKIPPED 因为没有测试源）；`testImplementation("junit:junit:4.13.2")` 已在 `app/build.gradle.kts:77`。
-4. **`@Keep` 可用**：`androidx.appcompat:appcompat:1.7.1`（`app/build.gradle.kts:73`）传递带入 `androidx.annotation`，Task 0 复量一次 import 是否编得过。
+3. **gradle 单测便宜且不触发 cargo**：任务名 `:app:testUniversalDebugUnitTest`（dry-run 里可见，当前 SKIPPED 因为没有测试源）；`testImplementation("junit:junit:4.13.2")` 已在 `app/build.gradle.kts` 的 `dependencies { }` 里。
+4. **`@Keep` 可用**：不是待验项——`PlatformPlugin.kt:37` 那个 `@Keep`（Task 2 落的）今天就在这个 source set 里编译通过，每一次 `:app:compileUniversalDebugKotlin` 绿都是一次读数；`androidx.annotation` 由 `app/build.gradle.kts` 的 `androidx.appcompat:appcompat:1.7.1` 传递带入，所以 **Task 11 不需要新增任何依赖**。
 5. **前台信号只有这一条路**：`tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resumed, .. }`。链路 tao-0.37.1 `src/android.rs:228-235` → tauri-runtime-wry-2.12.1 `:570-572` → tauri-2.12.3 `app.rs:193-194, :2723-2726`。**不可用 `RunEvent::Resumed`**——runtime-wry `:4124` 由 `StartCause::Poll` 驱动，每次事件循环空转都发一次。首个 `onResume` 被 tauri 忽略（`app.rs:165`），所以冷启动不会白重发一次。`tauri::WindowEvent` 确在 tauri-2.12.3 `src/lib.rs:223` re-export。
 6. **Kotlin 空响应是「删键」不是「null 值」**：`app.tauri.plugin.JSObject.put(String, Object?)` 对 null 走 `remove`，org.json 语义 ⇒ Rust 侧必须把 `{}`、`null`、`{"payload":null}` 三种都判为「没有」。`JSObject.put` 有 `Any?`（`:121`）与 `String?`（`:129`）两个重载。
 7. **`Invoke.parseArgs` 静默降级**：`Invoke.kt:28-29` 是 Jackson `readValue`，且 mapper 关掉了 `FAIL_ON_UNKNOWN_PROPERTIES` ⇒ Rust 侧 serde 键名写错不会报错，只会让 Kotlin 拿到默认值。§7.3(c) 的修法因此必须在 Rust 侧钉死序列化后的字节。
@@ -2305,11 +2305,11 @@ git commit -m "fix(m3c): §7.3(b)(c) 落码——WindowEvent::Resumed 重发 set
 ### Task 11: release 侧配置 —— 按注解的 keep 规则 + `signingConfigs` + 仓外 keystore 与指纹 fixture
 
 **Files:**
-- Modify: `crates/app/gen/android/app/proguard-rules.pro`（现在通篇是 AGP 模板注释、**零条规则**；实测该文件 21 行且**末尾无换行**，追加前先补换行）
-- Modify: `crates/app/gen/android/app/build.gradle.kts`（`:10-15` 之后加 properties 读取块、`:41-51` 的 release 块里加 `signingConfig`、`android { … }` 之前加 `signingConfigs`）
-- Modify: `crates/app/gen/android/app/.gitignore`（现在四条且**末尾无换行**，加第五条时要先补一个换行）
-- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt`（Step 1b 的类级 `@Keep`）
-- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/SharePlugin.kt`（同上一条）
+- Modify: `crates/app/gen/android/app/proguard-rules.pro`（现在通篇是 AGP 模板注释、**零条规则**（`grep -c '^-keep\|^-ignore\|^-optim'` = 0）；实测该文件 20 个换行 + 末尾一行**无换行**的注释，追加前先补换行）
+- Modify: `crates/app/gen/android/app/build.gradle.kts`（`tauriProperties` 那块（`:10-15`）之后加 properties 读取块、`buildTypes` 里 release 那块（`:41-51`）加 `signingConfig`、`android { … }` 里 `buildTypes`（`:28`）**之前**加 `signingConfigs`）
+- Modify: `crates/app/gen/android/app/.gitignore`（**实测六条**且末尾无换行：`/src/main/**/generated`、`/src/main/jniLibs/**/*.so`、`/src/main/assets/tauri.conf.json`、`/tauri.build.gradle.kts`、`/proguard-tauri.pro`、`/tauri.properties` ⇒ 这一发加完是**第七条**）
+- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt`（Step 1b 的类级 `@Keep`——**只加注解，import 已在 `:20`**）
+- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/SharePlugin.kt`（import + 类级 `@Keep` 两条都要，这个文件今天 `Keep` 出现 0 次）
 - Create（**仓外**，不入 git）：`/Users/alleyfrost/oschat-release.keystore`、`~/.zshenv` 里新增的两条 export
 - Create（git-ignored）：`crates/app/gen/android/app/keystore.properties`
 - Create（入仓）：`scripts/m3/release-signer-fixture.txt`
@@ -2322,7 +2322,13 @@ git commit -m "fix(m3c): §7.3(b)(c) 落码——WindowEvent::Resumed 重发 set
 
 - [ ] **Step 1: `proguard-rules.pro` —— 按注解保，不按类名枚举**
 
-追加（spec §6.4 那三条 + 第四条是它的承重前提）。**注意 `proguard-rules.pro` 当前末尾没有换行**（实测：最后一行是 `#-renamesourcefileattribute SourceFile`，文件 21 行、无尾换行），所以第一发 `cat >>` 前要先补一个空行，否则新内容会粘在那行注释尾巴上：
+追加（spec §6.4 那三条 + 第四条是它的承重前提）。**注意 `proguard-rules.pro` 当前末尾没有换行**（实测：最后一行是 `#-renamesourcefileattribute SourceFile`，20 个换行、该行无尾换行），所以第一发 `cat >>` 前要先补一个空行，否则新内容会粘在那行注释尾巴上。
+
+两条既有事实，省掉本步的两项疑似前置工作（实测过，不是推测）：
+- **不需要动 gradle 把规则接上**：`build.gradle.kts` 的 release 块今天就是 `proguardFiles(*fileTree(".") { include("**/*.pro") exclude("build/**") }.files.toTypedArray())`——`app/` 目录下任何 `.pro` 都自动进列表，`proguard-rules.pro` 与生成物 `proguard-tauri.pro` 都在内。
+- **R8 确实在跑**：release 块里的 `optimization { enable = true }`（`:42-44`，AGP 9.3.1 的新 DSL，取代旧的 `isMinifyEnabled`）就是混淆开关；debug 块显式 `isMinifyEnabled = false`。所以这四条规则只在 release 起作用，改它不影响 debug 那条路。
+
+要追加的内容（spec §6.4 那三条 + 第四条是它的承重前提）：
 
 ```pro
 # M3c（spec §6.4）：Rust→Kotlin 的插件派发面全靠反射按名字找——
@@ -2340,9 +2346,17 @@ git commit -m "fix(m3c): §7.3(b)(c) 落码——WindowEvent::Resumed 重发 set
 
 - [ ] **Step 1b: 类上的 `@Keep` —— 把 M3b spec `:207` 那句超前于实现的话落实**
 
-`PlatformPlugin.kt` 全文没有 `Keep` 注解（spec §6.4 末段实测），而它承诺的就是这一格。两个插件类各补一条（`androidx.annotation.Keep` 由 `androidx.appcompat:appcompat:1.7.1` 传递带入——**Task 0 Step 4 复量过编不编得过**，编不过就显式加 `androidx.annotation:annotation:1.8.2`）：
+**这一格的现场读数（2026-10-16 预检复量，spec §6.4 末段那句「`PlatformPlugin.kt` 全文无 `Keep` 注解」已经过期——那是本档 Task 2 之前的状态）**：
+- `PlatformPlugin.kt`：`import androidx.annotation.Keep` 已在 `:20`，`@Keep` 已在 `:37`——但它挂的是 `SaveToMediaArgs`（`@InvokeArg` 载荷类），**不是插件类**。插件类在 `:54-55`，今天只有 `@TauriPlugin`。⇒ **这一发只加类上那一行注解，import 决不能再加一遍**（Kotlin 允许重复 import 不报错，但那是一条没人会感谢的 diff）。
+- `SharePlugin.kt`：`Keep` 全文出现 **0 次**，import 与注解两条都要补。
+- `androidx.annotation` 在位可用**不是待验项**：`PlatformPlugin.kt:37` 那个 `@Keep` 今天就在这个 source set 里编译通过（Task 2 起每次 `:app:compileUniversalDebugKotlin` 绿都算一次读数）。所以「编不过就显式加 `androidx.annotation:annotation:1.8.2`」那条退路**今天不需要**——真红了再来加，别预先加依赖（spec §2 零新增依赖）。
+
+两个插件类各补一条类级注解：
 
 ```kotlin
+// 仅 SharePlugin.kt 需要这一行；PlatformPlugin.kt:20 已经有了，别重复加。
+// 位置（实测的 ASCII 序，与 PlatformPlugin.kt 一致：`android.webkit.WebView`:19 → `androidx.annotation.Keep`:20 → `app.tauri.annotation.Command`:23）：
+// 落在 SharePlugin.kt 的 `import android.webkit.WebView`（:14）之后、`import app.tauri.annotation.Command`（:15）之前。
 import androidx.annotation.Keep
 ```
 
@@ -2381,6 +2395,8 @@ test -e /Users/alleyfrost/oschat-release.keystore \
 
 （`-storepass:env` / `-keypass:env` 是 keytool 自带的「从环境变量读」形态——**不许**写 `-storepass "$OSCHAT_KEYSTORE_PW"`，那是把口令放进 argv，`ps` 与 shell 历史都看得见。）
 
+**这一发的形式已在预检实测**（2026-10-16，本机 `openjdk 17.0.20.1` Homebrew）：在 `/tmp` 造一发一次性 PKCS12 探针 keystore，`-storepass:env` / `-keypass:env` 两个参数都成立、`keytool -list -v` 用同一形态能解开、探针已删。`/usr/bin/openssl` 在位（LibreSSL 3.3.6，`rand -hex 16` 可用）。`/Users/alleyfrost/oschat-release.keystore` **今天不存在** ⇒ 这一发是首建，`test -e` 那道守卫会走 `||` 那一支。
+
 把口令与路径落到 `~/.zshenv`（门与脚本都 source 它，`android_apk.sh:25` 就是这条通道），值经 stdin 进去、不进 argv：
 
 ```bash
@@ -2395,7 +2411,9 @@ chmod 600 "$HOME/.zshenv"
 
 - [ ] **Step 3: `keystore.properties`（git-ignored）与 `.gitignore` 那一行**
 
-先加 ignore（`app/.gitignore` 现在是四条，末尾同样**没有换行**，用 `printf` 补一条）：
+先加 ignore。**现场读数（预检复量，计划原文的「四条」是旧的）**：`app/.gitignore` 今天是**六条**（`/src/main/**/generated`、`/src/main/jniLibs/**/*.so`、`/src/main/assets/tauri.conf.json`、`/tauri.build.gradle.kts`、`/proguard-tauri.pro`、`/tauri.properties`）且末尾**没有换行**，所以 `printf` 要先补一个换行——加完这一发是**第七条**（`app/.gitignore:7`）。
+
+还有一格必须先说明，否则 Step 3 的验收会被读成「没生效」：**`keystore.properties` 今天已经被 ignore 了**——命中在上一层的 `crates/app/gen/android/.gitignore:17:keystore.properties`（AGP/tauri 模板自带，随 `49540a0` 入仓）。这一发往 `app/.gitignore` 加 `/keystore.properties` 是**把保证收到文件自己所在的这一层**（git 的跨目录优先级规则：更深层的 .gitignore 赢——2026-10-16 在 /tmp 的一次性仓库里实测过：加之前 `check-ignore -v` 报浅层那条，加之后报深层那条）。验收读数以「深层那条赢」为准，不是「从不被忽略变成被忽略」。
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat/crates/app/gen/android/app
@@ -2406,8 +2424,8 @@ printf '\n/keystore.properties\n' >> .gitignore
 
 ```bash
 cat > keystore.properties <<'EOF'
-# M3c release 签名配置。本体不入库（.gitignore 第五条），取值一律写成 env:VARNAME，
-# gradle 侧解析成环境变量读取——所以这个文件即便被截图、被贴进 issue 也不含任何秘密。
+# M3c release 签名配置。本体不入库（app/.gitignore 第七条；上一层 android/.gitignore:17 也忽略它），
+# 取值一律写成 env:VARNAME，gradle 侧解析成环境变量读取——所以这个文件即便被截图、被贴进 issue 也不含任何秘密。
 storeFile=env:OSCHAT_KEYSTORE_FILE
 storePassword=env:OSCHAT_KEYSTORE_PW
 keyAlias=oschat-release
@@ -2417,14 +2435,20 @@ cd /Users/alleyfrost/projects/apps/os-chat
 git check-ignore -v crates/app/gen/android/app/keystore.properties
 ```
 
-Expected: `check-ignore` 命中 `app/.gitignore:5:/keystore.properties`——**这条是 Step 3 的验收**，不是 gradle。
+Expected: `crates/app/gen/android/app/.gitignore:7:/keystore.properties`——**这条是 Step 3 的验收**，不是 gradle。若报的还是 `android/.gitignore:17`，说明 `printf` 那发没落地（多半是尾换行没补，新内容粘在了 `/tauri.properties` 那行尾巴上）——`grep -n '' app/.gitignore` 复量一次再重做。
 
 - [ ] **Step 4: `build.gradle.kts` 的读取块与 `signingConfigs`**
 
-读取块照抄同文件 `:10-15` 那块 `tauriProperties` 的形状（**同一个仓库里今天就这么活着的一组读数**：configuration-cache 开着，这一格没有报 problem 的证据，所以不引入 `providers.fileContents` 那套新形状去换一个「理论上更干净」而没人验过的写法）。紧跟 `tauriProperties` 之后加：
+读取块照抄同文件 `:10-15` 那块 `tauriProperties` 的形状。选它的理由是**今天的读数**，不是「理论上更干净」：`org.gradle.configuration-cache=true`（`android/gradle.properties:10`）开着，而这块 `file("tauri.properties").inputStream()` 的配置期读法今天与本档每一次 gradle 门一起绿——预检刚跑过一次 `./gradlew :app:signingReport`，`BUILD SUCCESSFUL` + `Configuration cache entry stored.`。所以不引入 `providers.fileContents` 那套新形状去换一个没人验过的写法。
+
+两条省事的现场事实：
+- **`Properties` 不用再 import**：`build.gradle.kts:1` 已有 `import java.util.Properties`（`tauriProperties` 那块用的就是它）。
+- **`android {}` 的位置**：`signingConfigs` 要插在 `buildTypes`（`:28`）**之前**，也就是 `defaultConfig { … }` 的收尾 `}` 与 `buildTypes {` 之间。
+
+紧跟 `tauriProperties` 之后加：
 
 ```kotlin
-// M3c（spec §2.3）：release 签名配置。文件不在仓里也不该在（app/.gitignore 第五条）。
+// M3c（spec §2.3）：release 签名配置。文件不在仓里也不该在（app/.gitignore 第七条）。
 // 缺失时**不抛异常**——抛了就把 debug 那条路一起堵死（gradle 配置期任何一抛，所有变体一起红）。
 // 只打一条 error：release 门会在跑之前单独钉「文件必须存在」，红话由那道门给人话。
 val releaseKeystore = Properties().apply {
@@ -2476,10 +2500,16 @@ release 块（`:41-51`）里，`optimization { … }` 之后、`proguardFiles(�
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat/crates/app/gen/android
-./gradlew :app:signingReport 2>&1 | tail -24
+. "$HOME/.zshenv"          # 读的是 env:OSCHAT_KEYSTORE_*，这两条不在就等于没做 Step 2/3
+./gradlew :app:signingReport 2>&1 | grep -A3 -E '^Variant: universal(Debug|Release)$'
 ```
 
-Expected: `Variant: universalRelease` 那一段里 `Config: release`、`Store: /Users/alleyfrost/oschat-release.keystore`、`Alias: oschat-release`；`universalDebug` 那一段仍写 `Config: none`（debug 用默认 debug keystore，本档不动它）。
+（**不要用 `tail -24` 读这一发**：预检实测 `signingReport` 把 `universalRelease` 排在中间、后面还跟着四个 `*DebugAndroidTest` 段，`tail` 会把要看的那一段截掉。上面这条 `grep -A3` 是预检在**未改动的 build.gradle.kts** 上跑过的形状，读数为 `universalDebug / Config: debug` 与 `universalRelease / Config: none`。）
+
+Expected（三格都是预检在本机量过的形状，改完之后只有 `universalRelease` 那两行会变）：
+- `universalRelease | Config: release`、`Store: /Users/alleyfrost/oschat-release.keystore`、`Alias: oschat-release`
+- `universalDebug | Config: debug` —— 注意是 **debug 不是 none**：基线读数（2026-10-16，未改 build.gradle.kts 之前）就是 `universalDebug -> debug`（挂 `~/.android/debug.keystore` / `AndroidDebugKey`）、`universalRelease -> none`。本档不动 debug 那一格，所以它前后必须**逐字相同**。
+- gradle 输出的 `BUILD SUCCESSFUL` 且没有 configuration-cache problem 指向 `file("keystore.properties")`。
 若 gradle 报 configuration-cache problem 并指向 `file("keystore.properties")` 那一格 → 记下报错原文，把整段换成 `providers.fileContents(layout.projectDirectory.file("keystore.properties")).asText` 的形态再复量一次，**读数与改动一起写进 ledger**（不许「先关掉 configuration-cache」，那是把仓库的构建纪律改了）。
 
 - [ ] **Step 6: 指纹 fixture（唯一入仓的那一格）**
@@ -2494,7 +2524,13 @@ keytool -list -v \
 cat scripts/m3/release-signer-fixture.txt
 ```
 
-Expected: 一行 64 个小写十六进制字符。
+Expected: 一行 64 个小写十六进制字符（`wc -c` = 65，多的那一发是行尾换行）。
+
+**这条管线预检已实测**（2026-10-16，`/tmp` 的一次性探针 keystore，跑完即删）：本机 keytool 输出是**中文本地化**的，但指纹那两行的前缀保持英文——`证书指纹:` 之后是 TAB + `SHA1: …` / `SHA256: …`。所以 `sed -nE 's/^[[:space:]]*SHA256:[[:space:]]*//p'` 抓得到；`^[[:space:]]*` 覆盖的正是那个 TAB。
+两个「会不会误抓」的读数，一并钉住：
+- 同段里 `签名算法名称: SHA256withRSA` **不会**被抓住——模式要的是 `SHA256:` 这个紧接冒号的形状，`SHA256withRSA` 后面没有冒号。
+- `SHA1:` 行也不会——模式锚定在行首（允许前导空白），`SHA1` 不等于 `SHA256`。
+
 **口径**：fixture 取的是 `keytool` 那侧的 `SHA256:` 行，release 门（Task 13）比的是 `apksigner verify --print-certs` 那侧的 `certificate SHA-256 digest:` 行——**两份工具对同一张证书给同一串字节**这一点今天没有读数，所以 Task 13 Step 1 的第一发就是把这两行并排打出来核对；不一致就以 apksigner 的形态重写 fixture，并把这个差别写进 m3-acceptance（不留在计划正文里当断言）。
 
 - [ ] **Step 7: 卫生复量 + Commit**
@@ -2505,6 +2541,7 @@ git status --porcelain -uall
 ```
 
 Expected: 未跟踪/改动里**只有** `app/.gitignore`、`app/build.gradle.kts`、`app/proguard-rules.pro`、`app/src/main/java/com/oschat/app/{PlatformPlugin,SharePlugin}.kt`、`scripts/m3/release-signer-fixture.txt` 这五组——**没有** `keystore.properties`、没有 `oschat-release.keystore`。看见任何一条含 keystore 字样的文件进 staging 就停下重做 Step 3。
+（唯一的例外是仓库根那条既有的 `?? .DS_Store`——它从 M3a 起就故意不跟踪，本任务既不动它也不 `git add` 它，别把它读成卫生门红。）
 
 ```bash
 git add crates/app/gen/android/app/.gitignore crates/app/gen/android/app/build.gradle.kts \
