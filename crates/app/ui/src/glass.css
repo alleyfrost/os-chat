@@ -478,6 +478,10 @@ button.primary {
 
 .scrim--drawer { z-index: 9; }
 
+/* M3c 分享面的 scrim：沿用本文件唯一的 scrim 配方（.scrim），只叠一层 z-index 11——
+   与 .scrim--drawer 给同一张 scrim 加层的既有写法一致，不另造近似色值。 */
+.scrim--share { z-index: 11; }
+
 @keyframes fade-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -602,16 +606,8 @@ button.primary {
 .drawer-body,
 .drawer-foot { background: var(--panel-deep); }
 
-/* M3c 分享面：scrim 11 / sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，
-   与 drawer 那对（9/10）同一层差规则。 */
-.share-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 11;
-  background: rgba(6, 10, 24, 0.42);
-}
-
-/* 表面（半透明底 + 高光内描边 + 柔阴影）由模板里的 `class="panel share-sheet"` 提供，
+/* sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，与 drawer 那对（9/10）同一层差规则。
+   表面（半透明底 + 高光内描边 + 柔阴影）由模板里的 `class="panel share-sheet"` 提供，
    这里**只覆盖底色**：--panel-solid（0.86）而不是 --panel（0.66）——浮在上层的东西要挡住下面的
    会话流，半透明玻璃在这种时候是读不清（spec §7 钉的是配方，alpha 是数值，同 F-6 那条口径）。
    同特异度下本条在 .panel 之后，覆盖成立；radius 18 同理。
@@ -653,7 +649,7 @@ button.primary {
   word-break: break-word;
 }
 
-/* 与页面根上那条 .notice 同一句人话（同一个 state.notice，唯一写方仍是 attempt），
+/* 与页面根上那条 .notice 同一句人话（同一个 state.notice，只在 store 一处写定，裁决 3），
    颜色口径也与它一致。 */
 .share-notice {
   margin: 0;

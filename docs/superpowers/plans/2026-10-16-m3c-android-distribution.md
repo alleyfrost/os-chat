@@ -1871,7 +1871,9 @@ async function send(hostname) {
 
 <template>
   <template v-if="state.share">
-    <div class="share-scrim" @click="store.dismissShare()"></div>
+    <!-- 遮罩沿用页面既有的 .scrim 配方（同 App.vue 抽屉那对 scrim / scrim--drawer），
+         只用 .scrim--share 叠一层 z-index 11，不另造近似色值。 -->
+    <div class="scrim scrim--share" @click="store.dismissShare()"></div>
     <section class="panel share-sheet" aria-label="要发给谁">
       <header>
         <h2>要发给谁</h2>
@@ -1885,9 +1887,9 @@ async function send(hostname) {
         </li>
       </ul>
       <!-- 失败句必须在面里显示：send 没成时意图留着、弹层不关，而页面根上那条 .notice 落在
-           视口底部——正好被这张 bottom:18px 的 sheet 盖住， scrim 又把它压暗。用户点完按钮
-           只看到「弹层没关」，那就是界面上的静默失败。notice 的唯一写方仍是 attempt（裁决 3），
-           这里只是同一句人话的第二个视图。 -->
+           视口底部——正好被这张带安全区的 sheet 盖住，scrim 又把它压暗。用户点完按钮
+           只看到「弹层没关」，那就是界面上的静默失败。这一面只读不写：state.notice 只在
+           store 一处写定（一次动作一处文案，裁决 3 的口径），这里只是同一句人话的第二个视图。 -->
       <p v-if="state.notice" class="share-notice">{{ state.notice }}</p>
       <p v-if="targets.length === 0" class="share-empty">圈里没有在线的设备——等它上线，或先取消这次分享。</p>
       <div v-else class="share-targets">
@@ -1920,19 +1922,19 @@ store.start()
 
 - [ ] **Step 4: 玻璃层两条类**
 
-Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之后加：
+Modify `crates/app/ui/src/glass.css`：在 `.scrim--drawer`（`:479` 那一行）之后加：
 
 ```css
-/* M3c 分享面：scrim 11 / sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，
-   与 drawer 那对（9/10）同一层差规则。 */
-.share-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 11;
-  background: rgba(6, 10, 24, 0.42);
-}
+/* M3c 分享面的 scrim：沿用本文件唯一的 scrim 配方（.scrim），只叠一层 z-index 11——
+   与 .scrim--drawer 给同一张 scrim 加层的既有写法一致，不另造近似色值。 */
+.scrim--share { z-index: 11; }
+```
 
-/* 表面（半透明底 + 高光内描边 + 柔阴影）由模板里的 `class="panel share-sheet"` 提供，
+然后在 `.drawer-body, .drawer-foot`（`:601-603` 那块）之后加 sheet 那一组：
+
+```css
+/* sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，与 drawer 那对（9/10）同一层差规则。
+   表面（半透明底 + 高光内描边 + 柔阴影）由模板里的 `class="panel share-sheet"` 提供，
    这里**只覆盖底色**：--panel-solid（0.86）而不是 --panel（0.66）——浮在上层的东西要挡住下面的
    会话流，半透明玻璃在这种时候是读不清（spec §7 钉的是配方，alpha 是数值，同 F-6 那条口径）。
    同特异度下本条在 .panel 之后，覆盖成立；radius 18 同理。
@@ -1974,7 +1976,7 @@ Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之
   word-break: break-word;
 }
 
-/* 与页面根上那条 .notice 同一句人话（同一个 state.notice，唯一写方仍是 attempt），
+/* 与页面根上那条 .notice 同一句人话（同一个 state.notice，只在 store 一处写定，裁决 3），
    颜色口径也与它一致。 */
 .share-notice {
   margin: 0;
@@ -2027,7 +2029,7 @@ Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之
 }
 ```
 
-三处已由控制器现场确认（照抄即可，不必再猜）：`--panel-solid`（`glass.css:31`，rgba(14,16,20,0.86)）、`--stroke`（`:32`）、`--shadow`（`:34`）三个 token 名逐字存在；`.act` 是**裸类**（`:713` 只有 padding/radius/font-size）且全局 `button` 复位在 `:134`，所以 sheet 里的按钮不需要再补一层 `.share-sheet .act`；`.panel`（`:81-86`）给的是 background + border + radius + **inset 高光** + shadow，模板把 `panel` 与 `share-sheet` 两个类并写即可拿到配方。仍要**肉眼过一遍构建后的界面**：`width: min(520px, 100vw - 24px)` 与 `max-height: 30vh` 的文件列表在窄屏是否折得好看，属装机 U 项（Task 16），不在本任务判。
+三处已由控制器现场确认（照抄即可，不必再猜；行号为 Task 8 落地后的实测）：`--panel-solid`（`glass.css:32`，rgba(14,16,20,0.86)）、`--stroke`（`:33`）、`--shadow`（`:35`）三个 token 名逐字存在；`.act` 是**裸类**（`:816` 只有 padding/radius/font-size）且全局 `button` 复位在 `:134`，所以 sheet 里的按钮不需要再补一层 `.share-sheet .act`；`.panel`（`:81-86`）给的是 background + border + radius + **inset 高光** + shadow，模板把 `panel` 与 `share-sheet` 两个类并写即可拿到配方。仍要**肉眼过一遍构建后的界面**：`width: min(520px, 100vw - 24px)` 与 `max-height: 30vh` 的文件列表在窄屏是否折得好看，属装机 U 项（Task 16），不在本任务判。
 
 - [ ] **Step 5: 构建 + 既有门复量**
 
@@ -2044,8 +2046,10 @@ Expected: `✓ built`（无 `Could not resolve`）；`npm test` 与 Task 7 落�
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat
 git add crates/app/ui/src/ShareSheet.vue crates/app/ui/src/App.vue crates/app/ui/src/main.js crates/app/ui/src/glass.css
-git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设备、__oschatShare 带回 ack、玻璃层压到抽屉之上"
+git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设备、__oschatShare 只注钩子、玻璃层压到抽屉之上"
 ```
+
+（回填：这句文案按评审轮的 ack 事实改过——钩子不返回值，ack 由 Kotlin 自己的 `return true` 决定。`1cc15bb` 那发 commit message 是计划原文写的「带回 ack」，历史不动，以本条为准。）
 
 ---
 

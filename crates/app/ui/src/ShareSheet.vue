@@ -23,7 +23,9 @@ async function send(hostname) {
 
 <template>
   <template v-if="state.share">
-    <div class="share-scrim" @click="store.dismissShare()"></div>
+    <!-- 遮罩沿用页面既有的 .scrim 配方（同 App.vue 抽屉那对 scrim / scrim--drawer），
+         只用 .scrim--share 叠一层 z-index 11，不另造近似色值。 -->
+    <div class="scrim scrim--share" @click="store.dismissShare()"></div>
     <section class="panel share-sheet" aria-label="要发给谁">
       <header>
         <h2>要发给谁</h2>
@@ -37,9 +39,9 @@ async function send(hostname) {
         </li>
       </ul>
       <!-- 失败句必须在面里显示：send 没成时意图留着、弹层不关，而页面根上那条 .notice 落在
-           视口底部——正好被这张 bottom:18px 的 sheet 盖住， scrim 又把它压暗。用户点完按钮
-           只看到「弹层没关」，那就是界面上的静默失败。notice 的唯一写方仍是 attempt（裁决 3），
-           这里只是同一句人话的第二个视图。 -->
+           视口底部——正好被这张带安全区的 sheet 盖住，scrim 又把它压暗。用户点完按钮
+           只看到「弹层没关」，那就是界面上的静默失败。这一面只读不写：state.notice 只在
+           store 一处写定（一次动作一处文案，裁决 3 的口径），这里只是同一句人话的第二个视图。 -->
       <p v-if="state.notice" class="share-notice">{{ state.notice }}</p>
       <p v-if="targets.length === 0" class="share-empty">圈里没有在线的设备——等它上线，或先取消这次分享。</p>
       <div v-else class="share-targets">
