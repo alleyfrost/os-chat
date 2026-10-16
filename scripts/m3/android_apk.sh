@@ -7,7 +7,7 @@
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
 #      外加「APK 里只有 arm64-v8a 一个 abi 目录」这条不变量。
 #   ⑤ 桌面 dev hook 的静态断言（M3b：门以前不覆盖 `cargo tauri dev` 那条路径；只读配置，不起 dev server）
-# 只当移动面的自动门，不当验收：U48–U55 归 docs/superpowers/m3-acceptance.md（两台真机+肉眼）。
+# 只当移动面的自动门，不当验收：真机清单 U48–U69 归 docs/superpowers/m3-acceptance.md（两台真机+肉眼）。
 # 既有门（workspace 测试/node/gzip/lan_e2e/G1–G8）不并入本脚本——spec §7「全部不动」= 各自照跑。
 # 断言（步骤④）跑在产物字节上、不负责新鲜度：源码未变时 cargo 报 Fresh、gradle 报 UP-TO-DATE，不会重写 APK/libapp.so，
 #   增量正确性是它们的依赖追踪的职责（步骤④打印尺寸/mtime/两份 sha256，陈旧由读数看得见——包里与 target/ 两份并排）。
@@ -100,59 +100,18 @@ HITS=$(strings -a "$PKG_SO" | grep -cF '/index.html' || true)
 echo "内嵌 assets：APK 里的 libapp.so 命中 /index.html 次数 = $HITS"
 test "$HITS" -gt 0 || { echo "APK 里的 $ENTRY 没有内嵌的 /index.html——custom-protocol 未生效，装机即白屏"; exit 1; }
 
-# 断言 3（C-4 口径）：只数 <uses-permission> **元素**——组件属性里的 android:permission="…DUMP" 是保护属性，不是申请。
-# merged manifest 只取**单数**目录 merged_manifest/：`intermediates/` 下 merged_manifest/ 与 merged_manifests/ 各有一份
-#   AndroidManifest.xml（实测 2026-10-14 两份字节相同、sha256 一致），旧模式两侧不带斜杠会同时命中、head -1 取哪份看运气——
-#   钉单数是为了**取份确定**，不是因为两份内容不同（两份的语义差别没有证据，不编）。
-# M3b 登记缺陷 ④ 的第一条：再钉 variant=universalDebug——步骤③只产 universal 变体，以前 head -1 在 variant 之间任选，
-#   将来出别的 variant 目录（如 release）就会拿错那份去数权限。
+# 断言 3（M3c）：权限集 / <service> 恰好一条（含 §7.3(e) 的 tags.length 那一格）/ 分享 <intent-filter> 恰好一条。
+# 三条判据搬到 scripts/m3/manifest_checks.mjs 一份里，debug 与 release 两道门共用同一套——
+# 以前它们是脚本内联的两段（权限的 bash 逐条 grep + service 的 node -e），同一个判据在两条门上各写一遍一定会漂，
+# 而 §7.3(e) 那种「只数命中不数总量」的洞正是这么活到今天的。
+# 取份口径一字未动（M3b 登记缺陷 ④ 的两条）：merged_manifest **单数**目录 + variant 显式钉死 universalDebug。
+#   钉单数是因为 intermediates/ 下 merged_manifest/ 与 merged_manifests/ 各有一份（2026-10-14 实测两份字节相同、内容差别无证据），
+#   两侧不带斜杠会同时命中、head -1 取哪份看运气；步骤③只产 universal 变体，将来出别的 variant 目录就会拿错那份去数。
 MM=$(find crates/app/gen/android/app/build/intermediates/merged_manifest/universalDebug -name AndroidManifest.xml | head -1 || true)
-test -n "$MM" || { echo "找不到 merged manifest，权限门无法判"; exit 1; }
-PERMS=$(grep -oE '<uses-permission android:name="[^"]+"' "$MM" | sed -E 's/.*name="([^"]+)".*/\1/' | sort -u || true)
-echo "uses-permission 申请集："
-echo "$PERMS"
-# 在位侧（F-1）：BAD 只拦「多」，删掉 INTERNET 会静默假绿——网络面是 spec §4 红线，必须拦「少」。
-# PERMS 已被 sed 剥成裸名字 + sort -u，所以整行精确匹配（grep -Fxq），不匹配 XML 片段；
-# 走 here-string 而非 `echo | grep -q`——后者首命中即退出会让 echo 收 SIGPIPE(141)，pipefail 下是假红
-# （bash 实测：4000 条权限名 / 182,920 B 时 `echo|grep -Fxq` rc=141 且 PIPESTATUS=[141 0]，同输入 here-string 绿）。
-grep -Fxq 'android.permission.INTERNET' <<<"$PERMS" \
-  || { echo "merged manifest 里没有 android.permission.INTERNET——网络面直接瘫，spec §4 红线"; exit 1; }
-# M3b 平台面（spec §7）：三条新申请逐条断言（不拼一条正则）——漏哪条就说哪条。
-# here-string 而不是 `echo "$PERMS" | grep -q`：后者首命中即退出会让 echo 收 SIGPIPE(141)，pipefail 下是假红。
-for P in android.permission.FOREGROUND_SERVICE \
-         android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING \
-         android.permission.POST_NOTIFICATIONS; do
-  grep -Fxq "$P" <<<"$PERMS" \
-    || { echo "merged manifest 里没有 $P——前台服务/通知起不来（spec §5 那三条申请少了这一条）"; exit 1; }
-done
-BAD=$(echo "$PERMS" | grep -vE '^(android\.permission\.(INTERNET|FOREGROUND_SERVICE|FOREGROUND_SERVICE_REMOTE_MESSAGING|POST_NOTIFICATIONS)|com\.oschat\.app\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)$' || true)
-test -z "$BAD" || { echo "多出未申请过的权限（spec §4 红线）：$BAD"; exit 1; }
-
-# M3b 平台面（spec §7）：`<service>` 必须**一个元素里**同时含服务名、exported="false"、remoteMessaging。
-# 按元素整体匹配（`<service\b[^>]*>`，[^>] 能吃换行）而不是按行——合并器可能重排属性换行，
-# 也可能把 `.KeepAliveService` 补全成 `com.oschat.app.KeepAliveService`，所以只按子串判、不假设相对形式。
-# 「恰好一条」数的是**同时含这三项的那个 `<service>` 元素恰好一条**（下面 `hit.length !== 1` 那条）：
-# 少一条即红（声明没了），第二条**同样带这三项**也红（有人又加了一条一样的）。
-# 口径边界照实说，别把它读成「多任何一条服务都红」：只带其中两项、或三项都不带的第二个 `<service>`
-# 落不进 hit，`tags.length` 今天**没有**被断言——那样的多一条门是绿的。
-# 补那条断言、以及把末行 PASS 的「U48–U55」括注改成平台面口径，两件事都要重跑这条门才验得，
-# 而本档唯一一次合法重编已花在 `ac8a8e3`——两条一起登记给下一个合法重编
-# （`docs/superpowers/m3-acceptance.md` §7.3 的 (e)/(f) 位），此处只改注释。
-SVC=$(node -e '
-const fs = require("fs");
-const xml = fs.readFileSync(process.argv[1], "utf8");
-const tags = xml.match(/<service\b[^>]*>/g) || [];
-const hit = tags.filter(t => t.includes("KeepAliveService")
-  && t.includes("android:exported=\"false\"")
-  && t.includes("android:foregroundServiceType=\"remoteMessaging\""));
-if (hit.length !== 1) {
-  throw new Error("KeepAliveService 的声明应为恰好一条（含 exported=false + remoteMessaging），" +
-                  "实际命中 " + hit.length + " 条 / <service> 元素共 " + tags.length + " 条");
-}
-console.log("service 声明 = " + hit[0].replace(/\s+/g, " "));
-' "$MM" || true)
-test -n "$SVC" || { echo "④ 没能确认 KeepAliveService 声明（上一条 node 的报错就是原因）"; exit 1; }
-echo "$SVC"
+test -n "$MM" || { echo "找不到 merged manifest，三条判据无法判"; exit 1; }
+CHK=$(node scripts/m3/manifest_checks.mjs "$MM" || true)
+test -n "$CHK" || { echo "④ 没能确认 merged manifest 的三条判据（上一条 node 的报错就是原因）"; exit 1; }
+echo "$CHK"
 
 # 产物指纹放在三条断言**之后**：产物缺失时先由断言给人话，`stat`/`shasum` 的工具报错不会抢在门前出结论。
 # 断言跑在字节上、不负责新鲜度（顶注），陈旧至少在这儿看得见。
@@ -185,4 +144,4 @@ test -n "$DEV_HOOK" || { echo "⑤ 没能确认 dev hook 的对象形与解析�
 echo "$DEV_HOOK"
 
 echo
-echo "M3a APK GATE PASS: 五步全绿（真机验收 U48–U55 归 m3-acceptance.md）"
+echo "M3 APK GATE PASS: 五步全绿（真机验收 U48–U69 归 m3-acceptance.md）"
