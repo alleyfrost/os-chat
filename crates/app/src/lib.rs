@@ -195,7 +195,7 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     let exit_state = state.clone();
     app.run(move |handle, event| {
-        // §7.3(b)：set_keep_alive 的三个调用点（装配轮 supervisor.rs:147、退圈 commands.rs:471、
+        // §7.3(b)：set_keep_alive 的既有三个调用点（装配轮 supervisor::bootstrap、退圈 commands::leave_circle、
         // 退出 RunEvent::Exit）没有一个是「回到前台」。系统把服务停掉之后（低内存、用户在通知里划掉、
         // 厂商的后台管控），只有用户重新打开 app 这一刻才有第二次机会——缺这一格，常驻通知与数据面的
         // 前台优先级就永久缺席，而界面上没有任何一格会红。
