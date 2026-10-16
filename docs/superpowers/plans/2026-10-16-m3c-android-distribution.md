@@ -1653,7 +1653,7 @@ cd /Users/alleyfrost/projects/apps/os-chat/crates/app/ui
 node --test test/state.test.js 2>&1 | tail -12
 ```
 
-Expected: PASS（相对 Step 3 之前的净增 4 条）。
+Expected: PASS（相对 Step 3 之前净增 **5** 条：Step 3 的四条 + Step 4 补的 `shareSummary`）。
 
 - [ ] **Step 5: store 动作——先写失败测试**
 
@@ -1669,17 +1669,23 @@ Modify `crates/app/ui/test/store.test.js`。`fakeIpc` 默认表里 Task 4 加的
 test('启动时取一次 pending_share：有货就摆进 state.share，只取一次', async () => {
   const calls = []
   const { ipc } = fakeIpc({
+    // platform 必须是 android：start() 里那道一次性取用的门就认这个值，
+    // 而 CIRCLE() 的默认 platform 是 'macos'（fixtures.js:9）——不覆写的话这条测试永远红在「没人调用」。
+    circleStatus: () => Promise.resolve(CIRCLE({ platform: 'android' })),
     pendingShare: () => { calls.push(1); return Promise.resolve({ text: '冷启动那一发', files: [] }) },
   })
   const s = createStore(ipc)
   await s.start()
-  assert.deepEqual(calls, [1], '一次性取用：第二次 start 之前不许有轮询')
+  assert.deepEqual(calls, [1], '一次性取用：一次 start 只取一发，不许有轮询')
   assert.deepEqual(s.state.share, { text: '冷启动那一发', files: [] })
 })
 
 test('未入网时的分享只出一句门，不摆弹层', async () => {
   const { ipc } = fakeIpc({ circleStatus: () => Promise.resolve(CIRCLE({ joined: false })) })
   const s = createStore(ipc)
+  // 先 start()：joined 这道门的真相必须来自启动拉取。不 start 就直接调 shareArrived 的话，
+  // 测试只是碰巧落在 initialState 的 joined:false 上，证明不了门认的是圈子状态。
+  await s.start()
   await s.shareArrived({ text: 'hi', files: [] })
   assert.equal(s.state.share, null)
   assert.equal(s.state.notice, '你还没加入圈子——先加入一个圈子，才能把分享的东西发出去')
@@ -1689,14 +1695,18 @@ test('shareSend 先文本后文件、一条失败即停，全成才清意图', a
   const sent = []
   const { ipc } = fakeIpc({
     sendText: (t, b) => { sent.push(['text', t, b]); return Promise.resolve([]) },
-    sendFile: (t, p) => { sent.push(['file', t, p]); return p.endsWith('bad') ? Promise.reject('发不出去') : Promise.resolve([]) },
+    // 哨兵串：断言「Rust 的成品句原样穿过 attempt」必须用 fake 自己抛的那串，
+    // 不许用与期望相同的中文——否则一个「硬编码文案而不透传」的实现也能通过。
+    sendFile: (t, p) => { sent.push(['file', t, p]); return p.endsWith('bad') ? Promise.reject('SENTINEL-发不出去') : Promise.resolve([]) },
   })
   const s = createStore(ipc)
+  await s.start() // shareArrived 认 joined、shareSend 认名单——两者的真相都由这次启动拉取给出
   await s.shareArrived({ text: 'hi', files: [{ name: 'a', path: '/d/a', size: 1 }, { name: 'b', path: '/d/bad', size: 1 }] })
   assert.equal(s.state.share !== null, true)
   const ok = await s.shareSend('dev-2')
   assert.equal(ok, false, '第二条失败 → 这一发没发完')
   assert.deepEqual(sent, [['text', 'dev-2', 'hi'], ['file', 'dev-2', '/d/a'], ['file', 'dev-2', '/d/bad']])
+  assert.equal(s.state.notice, 'SENTINEL-发不出去', '失败句原样进 notice：一次动作一处写（裁决 3）')
   assert.equal(s.state.share !== null, true, '没发完就把意图留着，让用户决定重发还是丢弃')
 })
 
@@ -1704,9 +1714,9 @@ test('shareSend 对着不在名单的目标：一句门，一条都不发', asyn
   const sent = []
   const { ipc } = fakeIpc({
     sendText: (t, b) => { sent.push(['text', t, b]); return Promise.resolve([]) },
-    peers: () => Promise.resolve([PEER('dev-2')]),
   })
   const s = createStore(ipc)
+  await s.start() // 默认 peers() 就是 [PEER('dev-2')]：名单里有 dev-2、没有 dev-9
   await s.shareArrived({ text: 'hi', files: [] })
   const ok = await s.shareSend('dev-9')
   assert.equal(ok, false)
@@ -1720,7 +1730,7 @@ cd /Users/alleyfrost/projects/apps/os-chat/crates/app/ui
 node --test test/store.test.js 2>&1 | tail -22
 ```
 
-Expected: 四条 FAIL，`s.shareArrived is not a function`（第一条 FAIL 在 `s.state.share` 为 `undefined`）。
+Expected: 四条 FAIL。第一条红在 `calls` 为空（`start()` 里还没人取 `pendingShare`），另三条红在 `s.shareArrived is not a function`。
 
 - [ ] **Step 6: store.js 实现**
 
@@ -1785,14 +1795,13 @@ Modify `crates/app/ui/src/store.js`。三个动作里 `shareArrived` 被 `start(
 - [ ] **Step 7: 全绿 + Commit**
 
 ```bash
-cd /Users/alleyfrost/projects/apps/os-chat/crates/app/ui
-node --test 2>&1 | tail -14
 cd /Users/alleyfrost/projects/apps/os-chat
+npm test --prefix crates/app/ui 2>&1 | tail -8
 git add crates/app/ui
 git commit -m "feat(m3c): 分享意图进前端状态层——normalizeShare 判据 + shareSend 绝不自动发 + 启动一次性取用"
 ```
 
-Expected: `# fail 0`；相对 Task 0 基线净增 **9**（state 5 条 + store 4 条；ipc 那条只是改名不计数）。**把实际 `# pass` 数字抄进 ledger**——之后每次复量都对照它，不是凭记忆。
+Expected: `ℹ fail 0`；**node 判据 = 87 + 9 = 96**（Task 4 落地后 `npm test` 实测 87，本任务净增 9：state 5 条 + store 4 条，ipc 那条只换标题不计数）。只用 npm 口径——`npm test` 的脚本是 `node --test test/*.test.js`，裸 `node --test` 会把 `test/fixtures.js` 多算成一条文件级测试（Task 4 已裁定），中途换方法会凭空多一条。node 24 打的是 `ℹ pass N`，不是 `# pass N`。**把实际 `ℹ pass` 数字抄进 ledger**——之后每次复量都对照它，不是凭记忆。
 
 ---
 
