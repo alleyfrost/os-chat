@@ -2608,7 +2608,7 @@ Expected: 一行 64 个小写十六进制字符（`wc -c` = 65，多的那一发
 - 同段里 `签名算法名称: SHA256withRSA` **不会**被抓住——模式要的是 `SHA256:` 这个紧接冒号的形状，`SHA256withRSA` 后面没有冒号。
 - `SHA1:` 行也不会——模式锚定在行首（允许前导空白），`SHA1` 不等于 `SHA256`。
 
-**口径**：fixture 取的是 `keytool` 那侧的 `SHA256:` 行，release 门（Task 13）比的是 `apksigner verify --print-certs` 那侧的 `certificate SHA-256 digest:` 行——**两份工具对同一张证书给同一串字节**这一点今天没有读数，所以 Task 13 Step 1 的第一发就是把这两行并排打出来核对；不一致就以 apksigner 的形态重写 fixture，并把这个差别写进 m3-acceptance（不留在计划正文里当断言）。
+**口径**：fixture 取的是 `keytool` 那侧的 `SHA256:` 行，release 门（Task 13）比的是 `apksigner verify --print-certs` 那侧的 `certificate SHA-256 digest:` 行——**两份工具对同一张证书给同一串字节**这一点今天没有读数，所以 Task 13 那扇 release 门的 ④ 段第一发就是把这两行并排打出来核对（`指纹并排：apksigner=… fixture=…` 那一行）；不一致就以 apksigner 的形态重写 fixture，并把这个差别写进 m3-acceptance（不留在计划正文里当断言）。
 
 - [ ] **Step 7: 卫生复量 + Commit**
 
@@ -2854,15 +2854,18 @@ git commit -m "test(m3c): merged manifest 三条判据抽成 manifest_checks.mjs
 
 ---
 
-### Task 13: 工具链预检抽成一份 + 新建 `scripts/m3/android_apk_release.sh` + 首次 release 构建
+### Task 13: 工具链预检与包内字节断言各抽成一份 + 新建 `scripts/m3/android_apk_release.sh` + 首次 release 构建
 
 **Files:**
 - Create: `scripts/m3/toolchain_check.sh`（从 `android_apk.sh:24-57` **逐字**搬，不改判据）
+- Create: `scripts/m3/apk_payload_checks.sh`（从 `android_apk.sh:73-101` **逐字**搬：abi 取份 + JNI + 内嵌 `/index.html`）
 - Create: `scripts/m3/android_apk_release.sh`
-- Modify: `scripts/m3/android_apk.sh`（`:24-25`、`:27`、`:31-57` 换成一次 `source`）
+- Modify: `scripts/m3/android_apk.sh`（`:24-25`、`:27`、`:31-57` 换成一次 `source`；`:73-101` 换成另一次 `source`）
 
 **Interfaces:**
 - Consumes: `manifest_checks.mjs`（Task 12）、`scripts/m3/release-signer-fixture.txt` 与 `keystore.properties` 的存在性（Task 11）。
+- Consumes(2): `toolchain_check.sh` 与 `apk_payload_checks.sh` 是**被 source** 的两份，本任务把它们交给 debug 门与 release 门共用——
+  后者吃调用方钉好的 `$APK`，导出 `$PKG_SO`（解包副本），调用方的指纹/shasum 读数要用它。
 - Produces: release APK 的路径与指纹读数、`merged_manifest/universalRelease` 的三条判据读数、R8 到底跑没跑的读数（`mapping.txt` 在场与否）——这四样是 Task 15 回填 spec §6.4 那一格「必须先复量」的事实来源。
 
 - [ ] **Step 1: `scripts/m3/toolchain_check.sh`（逐字搬，只动「谁拥有它」）**
@@ -2901,7 +2904,8 @@ grep -Fxq aarch64-linux-android <<<"$RT" \
 CS=$(grep -oE 'compileSdk *= *[0-9]+' crates/app/gen/android/app/build.gradle.kts | grep -oE '[0-9]+' || true)
 test -n "$CS" || { echo "gen/android 的 compileSdk 读不出来——init 生成物没入仓？"; exit 1; }
 # SDK 仓库不再发布裸 `platforms;android-37`，在位目录是 android-37.0 → 前缀 glob，不钉死小版本。
-ls -d "$ANDROID_HOME"/platforms/android-${CS}* >/dev/null 2>&1 || { echo "platforms;android-$CS.* 未装（以 init 生成物为准，spec §2）"; exit 1; }
+ls -d "$ANDROID_HOME"/platforms/android-${CS}* >/dev/null 2>&1 \
+  || { echo "platforms;android-$CS.* 未装（以 init 生成物为准，spec §2）"; exit 1; }
 APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
 test -n "$APKSIGNER" || { echo "build-tools 未装（$ANDROID_HOME/build-tools 下没有 apksigner）"; exit 1; }
 echo "compileSdk=$CS apksigner=$APKSIGNER"
@@ -2925,7 +2929,76 @@ bash -c 'set -euo pipefail; cd /Users/alleyfrost/projects/apps/os-chat; source s
 
 Expected: 预检那一段自己就能跑完并打 `compileSdk=37 apksigner=…`——**这是抽脚本前后唯一的等价性证据**，读数抄进 ledger 与 `android_apk.sh` 上一次真跑门时①段 stdout 对照。
 
-- [ ] **Step 2: `scripts/m3/android_apk_release.sh`（全文）**
+- [ ] **Step 2: `scripts/m3/apk_payload_checks.sh` —— 包内字节那份判据也只留一份（Task 12 刚立的规矩，当场用上）**
+
+**为什么这一发在同车清单里，不是节外生枝**：spec §6.2 第 4 条那句「两处各写一遍必然漂」管的不只是 manifest 判据。
+计划第一版让 release 门的 ⑥ 段把 `android_apk.sh:73-101` 那三条（abi 恰好一个 / JNI 入口 / 内嵌 `/index.html`）**再抄一遍**——
+同一份判据从此在两道门上各活各的，正是 §7.3(e) 那格活到今天的成因。所以先抽成一份，两道门各自 `source`。
+**这一步有现成的等价性证据**（不必等 Task 14 重编）：磁盘上有上一次构建的 debug APK，抽完直接对它跑共享脚本，
+读数和门里 ④ 段上一次真跑的数应当一字不差（2026-10-16 预检实跑：JNI 22 / index.html 6 / 解包 631,909,456 B）。
+
+```bash
+#!/usr/bin/env bash
+# M3c：APK **包里那份** libapp.so 的两条字节断言，debug 门与 release 门共用一份（spec §6.2 的「两处各写一遍必然漂」同一条理由）。
+# 被 source，不独立跑：调用方先把 $APK 钉好自己的产物路径，本文件用 $APK 解包、判两条，并导出 PKG_SO
+# （临时目录里那份解包副本）给调用方的指纹/新鲜度读数用。TMP 的 EXIT trap 由本文件持有——
+# 调用方**之后不要再设 EXIT trap**（bash 的 EXIT trap 后来者覆盖前者，设了就把这份的清理顶掉了）。
+# 判据、注释、踩坑记录逐字不动：搬自 scripts/m3/android_apk.sh 的 debug ④ 段（M3b 登记缺陷 ① 的现场就在注释里）。
+
+# 两条字节断言跑**包里那份** libapp.so，不跑 target/ 下的散装 cdylib（M3b 登记缺陷 ①）。
+# 归档那一轮就是错位现场：APK mtime 18:14:23 vs SO mtime 18:38:04——PASS 断言的字节在 APK 封板后
+# 23 分 41 秒被重链过，门守的从来不是装到手机上的那一份。
+# nm/strings 只吃文件参数（BSD nm 不吃 stdin），所以 unzip -p 落进临时目录，门退出时删。
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+# abi 目录必须恰好一个 arm64-v8a：今天成立（实测），但没有东西让它继续成立——
+# 一旦多出一个 abi，下面按名字取条目就不再是「唯一那一份」，两条断言会静默跑错字节。
+ABIS=$(unzip -Z1 "$APK" 'lib/*' | sed -nE 's#^lib/([^/]+)/.*#\1#p' | sort -u || true)
+test "$ABIS" = "arm64-v8a" || { echo "APK 里的 abi 目录不是恰好一个 arm64-v8a：[$ABIS]"; exit 1; }
+ENTRY=lib/arm64-v8a/libapp.so
+# 单条 listing 精确比对，不写 `unzip -Z1 … | grep -q`：grep -q 首命中即退出会让 unzip 收 SIGPIPE(141)。
+ENT=$(unzip -Z1 "$APK" "$ENTRY" || true)
+test "$ENT" = "$ENTRY" || { echo "APK 里没有 $ENTRY 这一条目"; exit 1; }
+PKG_SO="$TMP/libapp.so"
+unzip -p "$APK" "$ENTRY" > "$PKG_SO"
+
+# 断言 1：Android JNI 入口必须在被编进 cdylib 的 lib 里出生（Task 2 round 1 的堵点，round 2 的修法）。
+# 族名来自 tao 的 android_fn!（app_tauri→com.oschat.app.Rust），不是 MainActivity——后者字面命中恒 0。
+JNI=$(nm -D "$PKG_SO" | grep -c 'Java_com_oschat_app_Rust' || true)
+echo "JNI 入口符号（Java_com_oschat_app_Rust*）= $JNI"
+test "$JNI" -gt 0 || { echo "APK 里的 $ENTRY 没有 Rust JNI 入口——mobile_entry_point 没编进 cdylib，装机必白屏"; exit 1; }
+
+# 断言 2：custom-protocol 把前端 dist 嵌进 libapp.so（**不是** APK 的 assets/）——嵌不上就是白屏。
+# 实修（对 brief 的唯一偏离）：grep -q 首命中即退出 → strings 收 SIGPIPE(141)，pipefail 下永远假红；
+# 改计数式（grep -c 读尽输入不死管），且能在 stdout 留下命中数读数。
+HITS=$(strings -a "$PKG_SO" | grep -cF '/index.html' || true)
+echo "内嵌 assets：APK 里的 libapp.so 命中 /index.html 次数 = $HITS"
+test "$HITS" -gt 0 || { echo "APK 里的 $ENTRY 没有内嵌的 /index.html——custom-protocol 未生效，装机即白屏"; exit 1; }
+```
+
+`android_apk.sh` 侧：把 `:73-101` 整段换成一次 source（`APK=` 在 `:69`、`ls -lh`/`apksigner verify` 在 `:70-71`，都在那段的**上面**，不动；`:103` 起的 manifest 三条判据与 `:141` 起的指纹读数在它的**下面**，也不动）：
+
+```bash
+# 两条字节断言 + abi/条目的取份判据在 scripts/m3/apk_payload_checks.sh 一份里（debug 与 release 共用）。
+# 它导出 PKG_SO 给下面的指纹/shasum 读数；TMP 与它的 EXIT trap 由那份文件自己持有。
+source "$(dirname "$0")/apk_payload_checks.sh"
+```
+
+等价性复量（不重编、不跑整道门）：
+
+```bash
+cd /Users/alleyfrost/projects/apps/os-chat
+bash -n scripts/m3/apk_payload_checks.sh && bash -n scripts/m3/android_apk.sh && echo "两份 bash 语法 ok"
+( set -euo pipefail
+  APK=crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+  source scripts/m3/apk_payload_checks.sh
+  echo "PKG_SO 字节 = $(wc -c <"$PKG_SO" | tr -d ' ')" )
+```
+
+Expected：`JNI 入口符号（Java_com_oschat_app_Rust*）= 22`、`内嵌 assets：APK 里的 libapp.so 命中 /index.html 次数 = 6`、`PKG_SO 字节 = 631909456`。
+**这两个计数与 debug 门上一次真跑 ④ 段打出来的同源**——Task 14 复跑门时再对一次；本步不许为了「再对一次」去重编。
+
+- [ ] **Step 3: `scripts/m3/android_apk_release.sh`（全文）**
 
 ```bash
 #!/usr/bin/env bash
@@ -3027,21 +3100,9 @@ if [ -n "$MAP" ]; then
 fi
 
 step "⑥ 包内字节两条断言（跑包里那份，不跑 target/ 的散装 cdylib）"
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-ABIS=$(unzip -Z1 "$APK" 'lib/*' | sed -nE 's#^lib/([^/]+)/.*#\1#p' | sort -u || true)
-test "$ABIS" = "arm64-v8a" || { echo "APK 里的 abi 目录不是恰好一个 arm64-v8a：[$ABIS]"; exit 1; }
-ENTRY=lib/arm64-v8a/libapp.so
-ENT=$(unzip -Z1 "$APK" "$ENTRY" || true)
-test "$ENT" = "$ENTRY" || { echo "APK 里没有 $ENTRY 这一条目"; exit 1; }
-PKG_SO="$TMP/libapp.so"
-unzip -p "$APK" "$ENTRY" > "$PKG_SO"
-JNI=$(nm -D "$PKG_SO" | grep -c 'Java_com_oschat_app_Rust' || true)
-echo "JNI 入口符号（Java_com_oschat_app_Rust*）= $JNI"
-test "$JNI" -gt 0 || { echo "APK 里的 $ENTRY 没有 Rust JNI 入口——mobile_entry_point 没编进 cdylib，装机必白屏"; exit 1; }
-HITS=$(strings -a "$PKG_SO" | grep -cF '/index.html' || true)
-echo "内嵌 assets：APK 里的 libapp.so 命中 /index.html 次数 = $HITS"
-test "$HITS" -gt 0 || { echo "APK 里的 $ENTRY 没有内嵌的 /index.html——custom-protocol 未生效，装机即白屏"; exit 1; }
+# 判据在 scripts/m3/apk_payload_checks.sh 一份里，与 debug 门共用（Step 2 抽的就是它）。
+# 它吃 $APK、导出 $PKG_SO（下面指纹/shasum 的读数要用），自己持有 TMP 与 EXIT trap。
+source "$(dirname "$0")/apk_payload_checks.sh"
 # 指纹与新鲜度读数（断言之后才打，理由同 debug 门：产物缺失时先由断言给人话）。
 # release 的 cdylib 路径**不作断言**：target/<triple>/release/ 这一格今天没有读数，读不到就只报读不到。
 SO=$(find target/aarch64-linux-android/release -maxdepth 1 -name libapp.so 2>/dev/null | head -1 || true)
@@ -3052,7 +3113,7 @@ echo
 echo "M3c RELEASE GATE PASS: 六步全绿（真机验收 U66/U68 归 m3-acceptance.md，release APK 装机那一发另计）"
 ```
 
-- [ ] **Step 3: 首次 release 构建 = 这一发的探针**
+- [ ] **Step 4: 首次 release 构建 = 这一发的探针**
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat
@@ -3062,7 +3123,7 @@ bash scripts/m3/android_apk_release.sh 2>&1 | tee /tmp/m3c-release-1.txt | tail 
 Expected: 第一次跑**允许**红在④的产物目录那一格（`release 产物目录不在位` + 紧跟的 `outputs/apk 下的全部 APK` 全量读数）。那时：**照那行读数改 `REL_DIR`（以及 variant 名若与 `universalRelease` 不符）后重跑**，不许放宽成通配。构建本身耗时明显长于 debug（R8 + release profile 的 cargo），红在④之前都属正常路径。
 其余每一格的红各归自己那一格：⑤ 报 keep 规则不在场 → 回 Task 11 Step 1；④ 报指纹不符 → 回 Task 11 Step 6 复量并排那两行；`分享的 <intent-filter> 应为恰好一条…0 条` → 说明第③步用的还是 Task 6 之前的壳配置，先复量 `AndroidManifest.xml` 在不在工作树里再重跑。
 
-- [ ] **Step 4: 全绿 + 读数归档（临时，正式归档在 Task 16）**
+- [ ] **Step 5: 全绿 + 读数归档（临时，正式归档在 Task 16）**
 
 ```bash
 grep -nE 'R8|指纹并排|service 声明|share filter|uses-permission|MM=|PASS' /tmp/m3c-release-1.txt | tail -20
@@ -3070,11 +3131,11 @@ grep -nE 'R8|指纹并排|service 声明|share filter|uses-permission|MM=|PASS' 
 
 Expected: 六行判据齐、末行 `M3c RELEASE GATE PASS`。**`R8 跑过` 还是 `没有产出 mapping.txt` 这一条是 spec §6.4 「必须先复量」那一格的答案**——当场抄进 ledger，Task 15 回填 spec 时用它，不许回头改脚本凑成想要的那一边。
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat
-git add scripts/m3/toolchain_check.sh scripts/m3/android_apk_release.sh scripts/m3/android_apk.sh
+git add scripts/m3/toolchain_check.sh scripts/m3/apk_payload_checks.sh scripts/m3/android_apk_release.sh scripts/m3/android_apk.sh
 git commit -m "test(m3c): 工具链预检抽成 toolchain_check.sh + 新建 release 门——签名配置/恰好一个 APK/非 unsigned/指纹逐字/variant 显式钉/R8 读数"
 ```
 
@@ -3137,7 +3198,7 @@ Expected: 三条各自 PASS，数字与 Task 0 基线一致（这三条本轮没
 
 - [ ] **Step 4: ledger 收账**
 
-把这几样写进 `<workspace>/progress.md`：debug 门五步的 stdout 关键行（含 (e)/(f) 那两处）、release 门的 R8 答案（Task 13 Step 4）、四组净增数字、`ui_budget` 的 gzip 读数、APK 的 size/mtime/两份 sha256。**不写设备序列号、不写任何 env 值**。
+把这几样写进 `<workspace>/progress.md`：debug 门五步的 stdout 关键行（含 (e)/(f) 那两处）、release 门的 R8 答案（Task 13 Step 5 归档的那一发）、四组净增数字、`ui_budget` 的 gzip 读数、APK 的 size/mtime/两份 sha256。**不写设备序列号、不写任何 env 值**。
 
 - [ ] **Step 5: 若有回填则 Commit**
 
@@ -3179,7 +3240,7 @@ git status --porcelain -uall
 
 - [ ] **Step 2: spec §6.4 —— 「必须先复量的一格」换成答案**
 
-§6.4 末段那句「**必须先复量的一格**：……`mapping.txt`（或 `usage.txt`）**存不存在**」留着当历史（那是 spec 起草时的开放问题），在它后面紧跟一行实测答案，二选一地按 Task 13 Step 4 抄进 ledger 的那一发写：
+§6.4 末段那句「**必须先复量的一格**：……`mapping.txt`（或 `usage.txt`）**存不存在**」留着当历史（那是 spec 起草时的开放问题），在它后面紧跟一行实测答案，二选一地按 Task 13 Step 5 抄进 ledger 的那一发写：
 
 ```markdown
   **M3c 实测答案**：`build/outputs/mapping/**/mapping.txt` <在位 / 不在位>（读数见 `m3-acceptance.md` §8 的 U68 那一行）
