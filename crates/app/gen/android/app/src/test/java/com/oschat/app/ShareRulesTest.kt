@@ -2,6 +2,7 @@ package com.oschat.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -55,6 +56,26 @@ class ShareRulesTest {
     assertEquals("text", ShareRules.kindOf(null, false))
     assertEquals("none", ShareRules.kindOf("image/png", false))
     assertEquals("none", ShareRules.kindOf(null, true))
+    // */* 是 buildPayload 的 else 分支唯一的真实入口，那一支今天零覆盖（Task 1 评审裁定）。
+    assertEquals("none", ShareRules.kindOf("*/*", true))
+  }
+
+  @Test
+  fun joinedTextPutsExtraFirstThenItemsAndNullWhenNothing() {
+    // EXTRA_TEXT 与文本流同时到场时：extra 在前，流按到达顺序拼在后面。
+    assertEquals("a", ShareRules.joinedText("a", listOf()))
+    assertEquals("x\ny", ShareRules.joinedText(null, listOf("x", "y")))
+    assertEquals("a\nb", ShareRules.joinedText("a", listOf("b")))
+    // 空串与 null 都不算「有内容」：一条都没有时返回 null，让调用方判「这发没东西可发」。
+    assertNull(ShareRules.joinedText(null, listOf()))
+    assertNull(ShareRules.joinedText("", listOf("")))
+    assertEquals("x", ShareRules.joinedText("", listOf("x")))
+    assertEquals("x", ShareRules.joinedText(null, listOf("x", "")))
+  }
+
+  @Test
+  fun textCapIsSixtyFourKiB() {
+    assertEquals(65536, ShareRules.TEXT_CAP)
   }
 
   @Test

@@ -90,6 +90,7 @@ object ShareRules {
   // EXTRA_TEXT（无流）与 EXTRA_STREAM（有流）的分工：
   // 有流时 mime 缺失或 `*/*` 一律判 none（不猜，整批丢弃）；text/* 归 text，其余归 files。
   // 无流时只可能是文本；给了非文本 mime 说明调用方传错了，判 none 而不是假装能发。
+  // 返回值集合钉死为 "text" | "files" | "none"——跨语言契约（Task 5 的 buildPayload 按字面量分支），不能只由注释暗示。
   fun kindOf(mime: String?, hasStream: Boolean): String =
     if (hasStream) {
       when {
@@ -101,4 +102,16 @@ object ShareRules {
     } else {
       if (mime == null || mime.startsWith("text/")) "text" else "none"
     }
+
+  // 文本流内联成聊天文本的上限：超过就当文件发。64 KiB 是「一条消息不该是论文」的口径，
+  // 也是这条档里唯一的容量常数——改动它必须同时改上面那条钉它的测试。
+  const val TEXT_CAP = 65536
+
+  // 把 EXTRA_TEXT 与若干文本流拼成一条消息：extra 在前，items 按到达顺序在后；全空返回 null。
+  fun joinedText(extra: String?, items: List<String>): String? {
+    val parts = mutableListOf<String>()
+    if (!extra.isNullOrEmpty()) parts.add(extra)
+    parts.addAll(items.filter { it.isNotEmpty() })
+    return if (parts.isEmpty()) null else parts.joinToString("\n")
+  }
 }
