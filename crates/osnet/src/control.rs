@@ -581,15 +581,34 @@ impl ControlEngine {
     fn check_staleness(&self) {
         let lim = self.hb.stale_limit();
         let mut fired = Vec::new();
+        let mut stale_hosts = Vec::new();
         {
             let mut l = self.links.lock().unwrap();
             for (h, st) in l.iter_mut() {
                 let now_online = st.last_alive.is_some_and(|t| t.elapsed() < lim);
+                if !now_online {
+                    stale_hosts.push(h.clone());
+                }
                 if st.online && !now_online {
                     st.online = false;
                     // F-8 取证：失联翻转必须留痕，否则「发送后 10s 才到」中间的等待无从解释。
                     tracing::debug!("链路失联 {h}：{}s 无入向帧", lim.as_secs());
                     fired.push(PeerEvent::Offline(h.clone()));
+                }
+            }
+        }
+        // §7.3(h)：失联且已不在名单的链路从 links 摘掉，否则 peers() 的并集永远留着这条幽灵。
+        // 只在锁外查名单（source_lookup 会取 source 的锁，不能嵌在 links 锁里）。
+        // 在线的一律不摘——「对方先拨我、我还没拉到名单」那条腿靠 touch() 重新插回。
+        let gone: Vec<String> = stale_hosts
+            .into_iter()
+            .filter(|h| self.source_lookup(h).is_none())
+            .collect();
+        if !gone.is_empty() {
+            let mut l = self.links.lock().unwrap();
+            for h in &gone {
+                if l.remove(h).is_some() {
+                    tracing::debug!("链路移除 {h}：失联且已不在名单");
                 }
             }
         }

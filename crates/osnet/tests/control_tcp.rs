@@ -6,7 +6,7 @@ use osnet::transport::{TcpTransport, Transport};
 use osshare_proto::{decode, encode, KnownMsg, Msg, PROTO_VERSION};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -83,6 +83,54 @@ impl PeerSource for ProbeSource {
     }
     fn refresh(&self) {
         self.refreshes.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// 名单会收缩的源：退圈/被移出这一条腿在测试里的唯一可观测口
+/// （`InMemoryPeerSource`/`ProbeSource` 的 rows 建好就不再变，画不出「名单里少了一个」）。
+/// rows 在 `Mutex` 后 ⇒ `peers()` 读到收缩后的名单；watch 同批发出去，与真 roster 的收缩形状一致。
+struct MutablePeerSource {
+    rows: Mutex<Vec<(String, SocketAddr, String)>>,
+    tx: watch::Sender<(u64, Vec<(String, SocketAddr)>)>,
+}
+
+impl MutablePeerSource {
+    fn new(rows: Vec<(String, SocketAddr, String)>) -> Arc<Self> {
+        let peers: Vec<_> = rows.iter().map(|(h, a, _)| (h.clone(), *a)).collect();
+        let (tx, _rx) = watch::channel((1, peers));
+        Arc::new(Self { rows: Mutex::new(rows), tx })
+    }
+
+    /// 模拟一次 poll 拉到「这个人已经不在了」的名单。
+    fn remove(&self, hostname: &str) {
+        let peers = {
+            let mut rows = self.rows.lock().unwrap();
+            rows.retain(|(h, _, _)| h != hostname);
+            rows.iter().map(|(h, a, _)| (h.clone(), *a)).collect()
+        };
+        let _ = self.tx.send((2, peers));
+    }
+}
+
+impl PeerSource for MutablePeerSource {
+    fn peers(&self) -> Vec<(String, SocketAddr)> {
+        self.rows
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(h, a, _)| (h.clone(), *a))
+            .collect()
+    }
+    fn display_name(&self, hostname: &str) -> Option<String> {
+        self.rows
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(h, _, _)| h == hostname)
+            .map(|(_, _, d)| d.clone())
+    }
+    fn watch(&self) -> watch::Receiver<(u64, Vec<(String, SocketAddr)>)> {
+        self.tx.subscribe()
     }
 }
 
@@ -666,4 +714,68 @@ async fn dial_link_staleness_grace_is_bounded_then_redials() {
         "redial grace must not flip online either"
     );
     e.stop();
+}
+
+/// 退圈（或被移出）的设备必须**从快照里消失**，而不是留成一行 offline。
+/// 设备轮实测到的反面形态：手机 11:04:38 退圈、服务端 devices 已只剩圈主、圈主也 poll 到了不含它的名单，
+/// 那个常驻进程仍每 5s 打 `STATE dev-2 Phone offline rtt=110ms`，一直到进程被停掉（整份日志 1914 行）。
+/// 根因是快照取法「名单 ∪ links.keys()」而 links 从不摘除——本测试钉的是修好之后的语义。
+#[tokio::test]
+async fn departed_peer_leaves_the_snapshot() {
+    const P_A: u16 = 21056;
+    const P_B: u16 = 21057;
+    let hb = fast_hb();
+    let addr_a: SocketAddr = format!("127.0.0.1:{P_A}").parse().unwrap();
+    let addr_b: SocketAddr = format!("127.0.0.1:{P_B}").parse().unwrap();
+
+    // A = dev-2（pinger，dev-2 < dev-3），名单可变；B = dev-3，静态名单即可。
+    let src_a = MutablePeerSource::new(vec![("dev-3".into(), addr_b, "Mock-Three".into())]);
+    let ea = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_a.clone(),
+        LocalInfo {
+            hostname: "dev-2".into(),
+            display_name: "Two".into(),
+        },
+        hb.clone(),
+        P_A,
+    );
+    let src_b = InMemoryPeerSource::new(vec![("dev-2".into(), addr_a, "Mock-Two".into())]);
+    let eb = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_b,
+        LocalInfo {
+            hostname: "dev-3".into(),
+            display_name: "Three".into(),
+        },
+        hb.clone(),
+        P_B,
+    );
+    ea.start();
+    eb.start();
+
+    // 先证明这条链路真的建起来过（不然是「从没出现过」的假绿）。
+    wait_state(&ea, "dev-3", true).await;
+
+    // 退圈：服务端删行 → 本机名单收缩；手机侧网络面随之拆除。
+    ea.peers()
+        .into_iter()
+        .find(|p| p.hostname == "dev-3")
+        .expect("dev-3 in roster before the exit");
+    src_a.remove("dev-3");
+    eb.stop();
+
+    // 名单已不含它且链路已失联 ⇒ 快照里不该再有这一行（offline 也不行）。
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if !ea.peers().iter().any(|p| p.hostname == "dev-3") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "dev-3 已不在名单且已失联，却仍留在快照里（幽灵成员）"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    ea.stop();
 }
