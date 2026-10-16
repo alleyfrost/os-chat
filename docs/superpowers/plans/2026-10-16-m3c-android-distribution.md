@@ -1028,6 +1028,11 @@ cd /Users/alleyfrost/projects/apps/os-chat/crates/app/gen/android
 
 Expected: `unresolved reference: joinedText`。
 
+同车带走 Task 1 评审的两条裁定（都落在这一步，别另开一次 gradle 周期）：
+
+1. 在既有的 `kindOfFollowsMimeAndStreamPresence`（`ShareRulesTest.kt:52`）里补一条 `assertEquals("none", ShareRules.kindOf("*/*", true))` —— `*/*` 那一支今天零覆盖，而它是 `buildPayload` 的 `else` 分支唯一的真实入口。
+2. Step 2 在 `kindOf` 上方那行注释里写死返回值集合：`"text" | "files" | "none"`。跨语言契约不能只由注释暗示。
+
 - [ ] **Step 2: 实现 `joinedText` 与 `TEXT_CAP`**
 
 Modify `ShareRules.kt`，在 `kindOf` 之后（`}` 之前）加：
@@ -1051,7 +1056,7 @@ cd /Users/alleyfrost/projects/apps/os-chat/crates/app/gen/android
 ./gradlew :app:testUniversalDebugUnitTest 2>&1 | tail -15
 ```
 
-Expected: 10 passed / 0 failed。
+Expected: 12 passed / 0 failed（`ShareRulesTest` 9 条 = 原 7 + `joinedText` + `TEXT_CAP`；`SaveRulesTest` 3 条。Step 1 补的 `*/*` 断言长在已有方法里，不计数）。
 
 - [ ] **Step 3: 写 `SharePlugin.kt`**
 
@@ -1068,7 +1073,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.ValueCallback
@@ -1088,7 +1092,10 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
 
   // 「最后一发未消费」槽（spec §3）：页面还没准备好（冷启动、或 JS 钩子还没注上）时留在这里，
   // 由 Rust 在启动完成时经 takePendingShare 取一次。这是**一次性取用**，不是轮询。
-  private var pending: JSONObject? = null
+  // @Volatile 是因为这个槽有两个线程：主线程（load/onNewIntent → intake/deliver）写，
+  // 插件命令线程（takePendingShare）读——JVM 不保证跨线程可见性，不写 volatile 可能永远读到 null。
+  // 不配锁：这条槽最坏情况是「取到 null，下一发 intent 再给」，不是数据损坏。
+  @Volatile private var pending: JSONObject? = null
 
   override fun load(webView: WebView) {
     this.webView = webView
@@ -1099,10 +1106,18 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     intake(intent)
   }
 
+  // 框架的两个派发点（PluginManager.onNewIntent:102-104、onWebViewCreated:171-174）都没有 try/catch，
+  // 插件抛出去就是整个 app 崩——冷启动那一发（load → intake）尤其要包。这里只留一句固定文案的告警：
+  // 异常原文、文件名、uri 一概不进日志（spec §3 末的日志口径）。
   private fun intake(intent: Intent?) {
     val action = intent?.action ?: return
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
-    val payload = buildPayload(intent)
+    val payload = try {
+      buildPayload(intent)
+    } catch (e: Exception) {
+      Log.w(TAG, "share intake failed")
+      null
+    }
     if (payload == null) {
       Log.i(TAG, "share intake dropped")
       return
@@ -1119,7 +1134,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     val taken = mutableSetOf<String>()
     for ((index, uri) in uris.withIndex()) {
       val rawName = displayName(uri)
-      val name = ShareRules.disambiguate(taken, ShareRules.storedName(rawName, (index + 1).toLong()))
+      // 顺序钉死：storedName → capBytes → disambiguate，绝不反过来、也不在 disambiguate 之后再 cap。
+      // capBytes 是必需的：safeName 的 MAX_NAME=120 数的是 UTF-16 char，120 个汉字是 360 字节，
+      // ext4/f2fs 的单个路径组件上限是 255 字节——不截字节就会在 stage() 的 FileOutputStream 上炸。
+      val name = ShareRules.disambiguate(
+        taken,
+        ShareRules.capBytes(ShareRules.storedName(rawName, (index + 1).toLong()))
+      )
       val staged = stage(uri, name) ?: return null
       taken.add(name)
       val size = staged.length()
@@ -1158,6 +1179,11 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     return o
   }
 
+  // intent 里的流有两个来源：clipData（多发时的权威形状）与 EXTRA_STREAM。EXTRA_STREAM 的形状
+  // 跟着 action 变：ACTION_SEND 是单个 Uri，ACTION_SEND_MULTIPLE 是 ArrayList<Uri>。
+  // getParcelableExtra(EXTRA_STREAM, Uri::class.java) 在多发 intent 上会抛 ClassCastException，
+  // 而框架派发点不接异常（见 intake 的注释）——所以这里按 extra 的**实际类型**分流：
+  // 既不按 action 猜，也不需要 SDK 版本分支，两条 action 走同一段代码。
   private fun collectStreams(intent: Intent): List<Uri> {
     val out = mutableListOf<Uri>()
     val clip: ClipData? = intent.clipData
@@ -1166,12 +1192,18 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
         clip.getItemAt(i).uri?.let { out.add(it) }
       }
     }
-    // TIRAMISU(33) 起 getParcelableExtra 要求显式 Class；两条重载按 SDK 分流（低版上的 deprecation 是必然的）。
+    // Bundle.get(String) 的 deprecation 说的正是「不做类型检查」，而这里要的恰恰就是拿到原始对象
+    // 再自己判类型，所以这条 suppression 是这条路形的必然，不是遗漏。
     @Suppress("DEPRECATION")
-    val single: Uri? =
-      if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-      else intent.getParcelableExtra(Intent.EXTRA_STREAM)
-    if (single != null && single !in out) out.add(single)
+    val raw: Any? = try { intent.extras?.get(Intent.EXTRA_STREAM) } catch (e: Exception) { null }
+    val extra: List<Uri> = when (raw) {
+      is Uri -> listOf(raw)
+      is ArrayList<*> -> raw.filterIsInstance<Uri>()
+      else -> emptyList() // null、字符串、别的 Parcelable：不是收得进来的形状，整条当没有
+    }
+    for (uri in extra) {
+      if (uri !in out) out.add(uri)
+    }
     return out
   }
 
@@ -1247,7 +1279,7 @@ cd /Users/alleyfrost/projects/apps/os-chat/crates/app/gen/android
 ./gradlew :app:testUniversalDebugUnitTest 2>&1 | tail -12
 ```
 
-Expected: 两条都 `BUILD SUCCESSFUL`；单测 10 passed / 0 failed。若 `compileUniversalDebugKotlin` 报 `@TauriPlugin` 需要的构造签名不匹配，照 `PlatformPlugin.kt` 的形状对齐（`private val activity: Activity) : Plugin(activity)`）——那是这个壳里唯一验证过的插件构造形态。
+Expected: 两条都 `BUILD SUCCESSFUL`；单测 12 passed / 0 failed；编译输出无 unused import 警告（`collectStreams` 改成按类型分流后 `android.os.Build` 在本文件已无用处，所以 import 表里没有它）。若 `compileUniversalDebugKotlin` 报 `@TauriPlugin` 需要的构造签名不匹配，照 `PlatformPlugin.kt` 的形状对齐（`private val activity: Activity) : Plugin(activity)`）——那是这个壳里唯一验证过的插件构造形态。
 
 - [ ] **Step 5: Commit**
 
@@ -1424,7 +1456,7 @@ cargo check -p app --lib --target aarch64-linux-android 2>&1 | tail -8
 cd crates/app/gen/android && ./gradlew :app:testUniversalDebugUnitTest 2>&1 | tail -12
 ```
 
-Expected: `cargo test --workspace` 净增 1（extract_pending 那条）0 failed；android target check `Finished` 0 warning；Kotlin 单测仍 10 passed。
+Expected: `cargo test --workspace` 净增 1（extract_pending 那条）0 failed；android target check `Finished` 0 warning；Kotlin 单测仍 12 passed（Task 5 后的数）。
 
 - [ ] **Step 7: Commit**
 
@@ -2075,7 +2107,7 @@ cd /Users/alleyfrost/projects/apps/os-chat/crates/app/gen/android
 ./gradlew :app:testUniversalDebugUnitTest 2>&1 | tail -8
 ```
 
-Expected: 两条 `BUILD SUCCESSFUL`；单测条数与 Task 5 之后的读数一致（**10 条**：`ShareRulesTest` 6+2=8、`SaveRulesTest` 2）。**这一步不重编 APK**（集中在 Task 14）。
+Expected: 两条 `BUILD SUCCESSFUL`；单测条数与 Task 5 之后的**实测**读数一致（本档计划形状：Task 2 后 10 = `ShareRulesTest` 7 + `SaveRulesTest` 3，Task 5 加 `joinedText` + `TEXT_CAP` 两条 ⇒ 12；Task 9 本身不加测试，所以这条门只验「没弄坏」）。抄 ledger 里 Task 5 的实测数，别按这条凑数。**这一步不重编 APK**（集中在 Task 14）。
 
 - [ ] **Step 5: Commit**
 
@@ -2795,8 +2827,8 @@ bash scripts/m2/ui_budget.sh 2>&1 | tail -6
 
 Expected（每条都对照 Task 0 抄进 ledger 的基线，**不许写「大致一样”**）：
 - `cargo test --workspace`：相对基线净增 **6**（Task 3 实测 +4：platform 3 条〔两条 brief 的 + `SaveToMediaArgs` 键名那条裁定〕+ dto 净 +1；Task 6 的 `extract_pending` 那一条表测 +1；Task 10 的 `keep_alive_args_wire_key_is_exactly_on` +1），0 failed，0 warning。基线 222 ⇒ **228**。
-- `npm test --prefix crates/app/ui`：净增 **9**（Task 4：ipc 1 + state 1（替换不增）+ store 2 → 实际 ipc +1、state 0（整条替换）、store +2；Task 7：ipc 表那条只是改名 +0、state +5、store +4）。**这条算式在 Task 4/7 落地时各抄一次实测数字，到这一步只核对总账**——净增不等于 9 就回那两个任务复量，不在这里调测试凑数。基线 85（复量值，不是正文原先写的 82）⇒ **94**。
-- gradle 单测：**13 条**全过（实测形状：Task 2 后 10 = `ShareRulesTest` 7 + `SaveRulesTest` 3，Task 5 按计划 +3 ⇒ 13。正文原先写的「`ShareRulesTest` 8 + `SaveRulesTest` 2」两处配平都是错的复量。Task 5 落地时抄当时的实测，别按这条凑数）。
+- `npm test --prefix crates/app/ui`：判定用 **87 + Task 7 的实测净增**（Task 4 落地实测 npm 口径 85→87；Task 7 的计划投影是 +9 ⇒ 94，其中 ipc 那条是改表不新增）。**这条算式在 Task 7 落地时抄一次实测数字，到这一步只核对总账**——不等于 87+实测 就回 Task 7 复量，不在这里调测试凑数。基线 85（复量值，不是正文原先写的 82）⇒ 计划投影 **94**。只用 npm 口径跑（裸 `node --test` 多算 `fixtures.js` 一条，换方法会凭空多 1）。
+- gradle 单测：全过，条数 = **Task 5 落地后的实测**（Task 9/10 不加 Kotlin 测试）。计划投影 12：Task 2 后 10 = `ShareRulesTest` 7 + `SaveRulesTest` 3，Task 5 加 `joinedText` + `TEXT_CAP` 两条。正文原先写的「`ShareRulesTest` 8 + `SaveRulesTest` 2」和「Task 5 +3 ⇒ 13」两处配平都是错的复量，已按实测改定。
 - `ui_budget.sh`：仍 `<200KB`；新加的 `ShareSheet.vue` + 玻璃层进了预算，把这一次的 gzip 读数记进 ledger（超预算就是红线，回 Task 8 削样式，不加依赖）。
 
 - [ ] **Step 2: 那一发重编（debug 门全跑）**
