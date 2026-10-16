@@ -2639,7 +2639,7 @@ git commit -m "build(m3c): release 签名与 R8 反射面配置——按注解�
 
 **Interfaces:**
 - Consumes: 一个 merged manifest 路径（debug 侧由 `:109` 的 `MM=` 给出，release 侧 Task 13 自己钉 `merged_manifest/universalRelease` 那一份）。
-- Produces: `node scripts/m3/manifest_checks.mjs <MM>`——stdout 三条读数（权限集 / service 声明 / share filter），任一判据不成立即 stderr 一句人话 + exit 1。**Task 13 的 release 门调的就是这一个脚本、同一套判据**（spec §6.2 第 4 条：两处各写一遍必然漂，这就是 §7.3(e) 那格活到今天的成因）。
+- Produces: `node scripts/m3/manifest_checks.mjs <MM>`——任一判据不成立即 stderr 一句人话 + exit 1；**三条判据全过才一次性打 stdout**，失败那发 stdout 必须 0 字节（边判边打会把红读成绿，见 Step 2 末的门级复现）。绿 stdout 是五条读数：权限集 / service 声明 / `<service>` 元素总量 / share filter / intent-filter 总量。**Task 13 的 release 门调的就是这一个脚本、同一套判据**（spec §6.2 第 4 条：两处各写一遍必然漂，这就是 §7.3(e) 那格活到今天的成因）。
 
 - [ ] **Step 1: 写 `scripts/m3/manifest_checks.mjs`（全文）**
 
@@ -2649,12 +2649,19 @@ git commit -m "build(m3c): release 签名与 R8 反射面配置——按注解�
 // 口径沿用 M3b 那两条教训：只按**元素整体**匹配（[^>] 能吃换行），不假设属性顺序、
 // 不假设 `.KeepAliveService` 的相对形式（合并器可能补全成全限定名）。
 // .mjs 后缀 = 不依赖任何 package.json 就是 ESM（scripts/ 下没有 package.json，crates/app/ui 那份不归它管）。
+//
+// 出话时机是本脚本的判据之一：**三条判据全过才一次性打 stdout**，失败只走 stderr、stdout 保持 0 字节。
+// 原因（Task 12 评审实测的回归）：门里那道 `CHK=$(node … || true)` 形状以前能成立，靠的是旧的
+// 内联 `node -e` 失败时一个字节都不往 stdout 吐；一旦脚本边判边打，删掉 <service> 那发红会带着
+// 前半截读数出去，`test -n "$CHK"` 就把红读成绿、门照 PASS。门现在改成吃 exit code，但这条纪律留着——
+// 第二个调用方（release 门）拿到的还是「stdout 非空 ⇔ 三条全绿」这个不变量。
 import fs from 'node:fs';
 
 const file = process.argv[2];
 if (!file) { console.error('用法：node scripts/m3/manifest_checks.mjs <merged manifest 路径>'); process.exit(2); }
 const xml = fs.readFileSync(file, 'utf8');
 const fail = (msg) => { console.error(msg); process.exit(1); };
+const readings = [];
 
 // ① 权限集。REQUIRED 逐条点名——「白名单只拦多、不拦少」是 M3b F-1 踩过的假绿（删掉 INTERNET 门照绿）。
 const REQUIRED = [
@@ -2674,10 +2681,14 @@ for (const p of REQUIRED) {
 }
 const extra = perms.filter(p => !ALLOWED.includes(p));
 if (extra.length) fail(`多出未申请过的权限（spec §4 红线）：${extra.join(', ')}`);
-console.log(`uses-permission 申请集（${perms.length} 条）：\n${perms.join('\n')}`);
+readings.push(`uses-permission 申请集（${perms.length} 条）：\n${perms.join('\n')}`);
 
-// ② <service>：§7.3(e) 那一格。今天只断「同时含那三项的恰好一条」，
+// ② <service>：§7.3(e) 那一格。以前只断「同时含那三项的恰好一条」，
 // 于是「只带两项、或三项都不带的第二条」落不进 hit，门照绿——补的就是 tags.length 这一句。
+// 总量读数在**绿**的那侧也要打：spec §7 的 U67 写的是「门的输出里有 tags.length 断言」，
+// 只把总量塞进失败话里，绿的那发就没有可抄的读数，那一格等于没验收。
+// 诚实登记一处脆：这一句假定整个合并产物只有一个 <service>。今天成立（merged 实测 1 条），
+// 将来某个依赖若合进来第二条 service，这一发会假红——那时改成点名白名单，不许把这一句删掉。
 const svcTags = xml.match(/<service\b[^>]*>/g) || [];
 const svcHit = svcTags.filter(t => t.includes('KeepAliveService')
   && t.includes('android:exported="false"')
@@ -2688,11 +2699,14 @@ if (svcHit.length !== 1) {
 if (svcTags.length !== 1) {
   fail(`<service> 元素应恰好一条，实际 ${svcTags.length} 条——多出来那条没被断言就等于没管（§7.3(e)）`);
 }
-console.log(`service 声明 = ${svcHit[0].replace(/\s+/g, ' ')}`);
+readings.push(`service 声明 = ${svcHit[0].replace(/\s+/g, ' ')}`);
+readings.push(`<service> 元素总量断言：共 ${svcTags.length} 条（应为 1）`);
 
-// ③ 分享的 <intent-filter>（spec §5 末）：**新增的面必须有断言**——今天这道门对分享声明一条都不数，删掉 filter 也不会红。
+// ③ 分享的 <intent-filter>（spec §5 末）：**新增的面必须有断言**——以前的门对分享声明一条都不数，删掉 filter 也不会红。
 // 判据按内容匹配、不按位置/类名：合并器会重排，而 MAIN/LAUNCHER 那条 filter 与这一条在同一个 activity 下。
 // SEND 要带尾引号：`android.intent.action.SEND` 是 SEND_MULTIPLE 的前缀，不带引号的那句恒真、等于没判。
+// 总量（filters.length）**不判**：合并器会从依赖里带进额外 filter（实测 merged 里 6 条 vs 源码 2 条），
+// 判总量会假红；这一格要保的是「分享那条恰好一条」，所以只把总量作为读数打出来供 U67 抄。
 const filters = xml.match(/<intent-filter\b[^>]*>[\s\S]*?<\/intent-filter>/g) || [];
 const share = filters.filter(f => f.includes('android.intent.action.SEND"')
   && f.includes('android.intent.action.SEND_MULTIPLE"')
@@ -2700,7 +2714,10 @@ const share = filters.filter(f => f.includes('android.intent.action.SEND"')
 if (share.length !== 1) {
   fail(`分享的 <intent-filter> 应为恰好一条（SEND + SEND_MULTIPLE + */*），实际命中 ${share.length} 条 / intent-filter 共 ${filters.length} 条`);
 }
-console.log(`share filter = ${share[0].replace(/\s+/g, ' ')}`);
+readings.push(`share filter = ${share[0].replace(/\s+/g, ' ')}`);
+readings.push(`intent-filter 总量读数：共 ${filters.length} 条（不判，见 §7.3(e) 的合并器注）`);
+
+console.log(readings.join('\n'));
 ```
 
 - [ ] **Step 2: 读数——两份绿的、三发红（本任务的 RED/GREEN 靠变异副本，不靠陈旧产物）**
@@ -2720,9 +2737,10 @@ node scripts/m3/manifest_checks.mjs "$MM"; echo "② merged rc=$?"
 ```
 
 Expected（**两条都是 rc=0**，这是判据在真实两份产物上的绿基线）：
-- ① 源码：三条读数齐。实测底数 = `uses-permission` **4** 条、`<service>` **1** 条、`<intent-filter>` **2** 条（MAIN/LAUNCHER + Task 6 的分享）。
+- ① 源码：五条读数齐（实测 9 行 / 726 字节：权限 4 行 + `service 声明 =` + `<service> 元素总量断言：共 1 条（应为 1）` + `share filter =` + `intent-filter 总量读数：共 2 条`）。底数 = `uses-permission` **4** 条、`<service>` **1** 条、`<intent-filter>` **2** 条（MAIN/LAUNCHER + Task 6 的分享）。
 - ② merged：同样 rc=0，但读数不同——`uses-permission` **5** 条（多出来的是 androidx 的 `com.oschat.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，
-  白名单认它一条）、`<service>` **1** 条、`<intent-filter>` **6** 条（androidx.profileinstaller 带进 4 条）。
+  白名单认它一条）、`<service>` **1** 条、`<intent-filter>` **6** 条（androidx.profileinstaller 带进 4 条）。实测 10 行 / 796 字节；
+  `service 声明 =` 那行读作全限定名 `com.oschat.app.KeepAliveService`，正是脚本头「不假设 `.KeepAliveService` 的相对形式」那句的现场依据。
   **这格就是 `filters.length` 不能当判据的原因**：合并器会带进库的 filter，只有「按内容匹配分享那一条恰好一条」站得住；service 那两条今天恰好都是 1，
   但计划不押它——`svcTags.length` 的断言只在本仓源码今天为 1 这件事上成立，库若带进 service 就会假红，**这是登记给 Task 15 的一条已知脆弱位**。
 
@@ -2747,10 +2765,31 @@ sed '/android.permission.POST_NOTIFICATIONS/d' "$MM" > /tmp/red3.xml
 grep -c 'POST_NOTIFICATIONS' /tmp/red3.xml          # 预检实测：0
 node scripts/m3/manifest_checks.mjs /tmp/red3.xml; echo "RED-3 rc=$?"
 # 期望 stderr：`merged manifest 里没有 android.permission.POST_NOTIFICATIONS——网络面/前台服务/通知起不来（spec §5 那四条申请少了这一条）`
-rm -f /tmp/red1.xml /tmp/red2.xml /tmp/red3.xml
+# 三份副本**先不删**：下面那发门级复量还要用。
 ```
 
 三发里任何一发**绿**了，就是脚本没写对（或者那条 `sed` 没命中——先看上面的 `grep -c` 复核数，再怀疑判据）。不许把红的期望调低。
+
+**第四发复量打在门上，不打在脚本上**（Task 12 评审轮的 Critical，计划第一版漏了它）：脚本 `rc=1` 不等于门红——
+门以前那对 `CHK=$(node … || true)` + `test -n "$CHK"` 判的是「stdout 空不空」，而这个脚本一过①就打印权限读数，
+于是②③的红会带着前半截读数出去、被门读成绿。**这是回归**：旧的 `node -e` 失败时吐 0 字节（实测 rc=1 / stdout 0 B），所以 service 那条判据在门里是活的。
+评审实测的旧形状读数：RED-1 那族（删 service / 去掉 remoteMessaging）stdout 255 字节、RED-2 族 404 字节 → 门 `rc=0` 一路走到 PASS 行；只有 RED-3（权限，死在第一条 console.log 之前）真的红。
+
+```bash
+cd /Users/alleyfrost/projects/apps/os-chat
+run_gate() { ( set -euo pipefail
+  node scripts/m3/manifest_checks.mjs "$1" || { echo "④ merged manifest 的三条判据没过（上一条 node 的 stderr 就是原因）"; exit 1; }
+  echo "GATE WOULD CONTINUE TO PASS LINE" ) ; }
+for f in "$MM" /tmp/red1.xml /tmp/red2.xml /tmp/red3.xml; do
+  out=$(run_gate "$f" 2>&1); rc=$?            # rc 必须**立刻**存进变量：echo 里先写 $(basename "$f") 会把 $? 洗成 basename 的 0
+  echo "门级 $f rc=$rc 末行：$(echo "$out" | tail -1)"
+done
+rm -f /tmp/red1.xml /tmp/red2.xml /tmp/red3.xml
+```
+
+Expected：`$MM`（绿基线）那发 `rc=0` 且末行是 `GATE WOULD CONTINUE TO PASS LINE`；`red1`/`red2`/`red3` 三发**都必须 `rc=1` 且末行是「三条判据没过」那句**，
+出现 `GATE WOULD CONTINUE` 就是门在吞红——修门的形状（Step 3），不许改脚本把读数咽回去凑绿。
+顺带把脚本那侧的不变量也读一遍：`node scripts/m3/manifest_checks.mjs /tmp/red1.xml >/tmp/o 2>/tmp/e; echo $? $(wc -c </tmp/o)` 必须是 `1 0`。
 
 - [ ] **Step 3: `android_apk.sh` 换判据（`:103-155` 整段替换）**
 
@@ -2767,12 +2806,14 @@ rm -f /tmp/red1.xml /tmp/red2.xml /tmp/red3.xml
 #   两侧不带斜杠会同时命中、head -1 取哪份看运气；步骤③只产 universal 变体，将来出别的 variant 目录就会拿错那份去数。
 MM=$(find crates/app/gen/android/app/build/intermediates/merged_manifest/universalDebug -name AndroidManifest.xml | head -1 || true)
 test -n "$MM" || { echo "找不到 merged manifest，三条判据无法判"; exit 1; }
-CHK=$(node scripts/m3/manifest_checks.mjs "$MM" || true)
-test -n "$CHK" || { echo "④ 没能确认 merged manifest 的三条判据（上一条 node 的报错就是原因）"; exit 1; }
-echo "$CHK"
+# 这一道吃 node 的 **exit code**，不吃「stdout 空不空」：脚本过了①就会把权限读数打到 stdout，
+# 拿 `|| true` + `test -n "$CHK"` 的老形状判它，删掉 <service> 那发红也会因 stdout 非空而被读成绿、门一路走到 PASS 行
+# （Task 12 评审实测的回归；旧的 `node -e` 失败时吐 0 字节，所以那个形状以前是活的）。
+node scripts/m3/manifest_checks.mjs "$MM" || { echo "④ merged manifest 的三条判据没过（上一条 node 的 stderr 就是原因）"; exit 1; }
 ```
 
-三条纪律：`|| true` + `test -n "$CHK"` 这一对是既有门的人话形状（`⑤` 段 `DEV_HOOK` 在 `:184` 同形），红话来自 node 的 stderr、门只补一句「没能确认」；
+三条纪律：门的**人话形状**还在（红话来自 node 的 stderr、门只补一句「没过」），但判的是 exit code 而不是 stdout 长度——
+`⑤` 段 `DEV_HOOK` 那种 `|| true` + `test -n` 只适用于「失败即 0 字节」的 `node -e`，搬到有真实 exit code 的脚本上就是吞红；
 `BAD`/`PERMS`/`SVC` 三个变量连同 `for` 循环与两段 node -e 一起消失——**别在脚本里再留第二份权限判据**；
 被删掉的 `:131-140` 那段注释里有一句「把末行 PASS 的『U48–U55』括注改成平台面口径」——那是 §7.3(f) 的**第三个**「U48–U55」现场，它随本段一起消失，
 所以 Step 4 只剩 `:10` 与 `:188` 两处，别再去找第三处。
@@ -2950,9 +2991,9 @@ test "$FP" = "$WANT" \
 MM=$(find crates/app/gen/android/app/build/intermediates/merged_manifest/universalRelease -name AndroidManifest.xml | head -1 || true)
 test -n "$MM" || { echo "找不到 release 的 merged manifest（钉的是 merged_manifest/universalRelease 那一格；目录名变了就照读数改，别放宽成 merged_manifest*）"; exit 1; }
 echo "MM=$MM"
-CHK=$(node scripts/m3/manifest_checks.mjs "$MM" || true)
-test -n "$CHK" || { echo "④ 没能确认 release 的 merged manifest 三条判据（上一条 node 的报错就是原因）"; exit 1; }
-echo "$CHK"
+# 与 debug 门（`android_apk.sh:115`）同形：吃 node 的 exit code，不吃 stdout 长度。
+# 这一发以前抄的是 `|| true` + `test -n "$CHK"`，那个形状对**会先打出前半截读数**的脚本等于吞红（Task 12 评审实测）。
+node scripts/m3/manifest_checks.mjs "$MM" || { echo "④ release 的 merged manifest 三条判据没过（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "⑤ R8 跑没跑 + 按注解的 keep 规则在场"
 # spec §6.4 那一格「必须先复量」的事实：今天 release 块写的是 optimization{enable=true}（AGP 9 的形状），
@@ -3075,9 +3116,11 @@ bash scripts/m3/android_apk.sh 2>&1 | tee /tmp/m3c-debug-gate.txt | tail -30
 
 Expected: 末行 `M3 APK GATE PASS: 五步全绿（真机验收 U48–U69 归 m3-acceptance.md）`（Task 12 换的那句 (f) 输出面**在这一发才验得**——这正是 §7.3(f) 与 (e) 一起登记给本次重跑的理由）。④ 段的 stdout 里必须出现：
 - `uses-permission 申请集（5 条）`——4 条我们的 + 合并器那条 `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`；**若还是 4 条说明合并器行为变了**，照读数判，不放宽白名单；
-- `<service> 元素共 1 条`（Task 12 补的 (e) 总量格，今天由新鲜产物第一次真绿）；
+- `<service> 元素总量断言：共 1 条（应为 1）`（Task 12 补的 (e) 总量格，**绿 stdout 里的这一行就是 U67 要抄的读数**）；
+- `intent-filter 总量读数：共 6 条（不判…）`（合并器带进库的 filter，所以它只报数不判——U67 同格的另一半读数）；
 - `share filter = <intent-filter … SEND … SEND_MULTIPLE … */* …>` 一行；
-- Task 12 Step 2 那条预期红（陈旧 merged 里的 0 条）**在这里转绿**——把两次读数并排抄进 ledger，那一格才算闭环。
+- 重编前后 merged 的两份读数并排抄进 ledger：Task 12 的绿基线打在**当时**那份 merged 上（它会跟着 gradle 编译门走，不是陈旧产物），
+  这一发打在重编后的那份上——两次都绿、且 `uses-permission`/`<service>`/filter 三条计数一致，§7.3(e) 那一格才算在新鲜产物上闭环。
 
 红在任何一步：先读那一步给的人话，按它回对应任务；**不许**为了过门改判据（Task 12/13 的判据是本轮要交付的断言，不是障碍）。
 
@@ -3326,7 +3369,7 @@ adb install -r "$REL_APK"      # 预期：**被拒**，报签名不符——这�
   ```
   (b) 那一发：把 app 划到后台再回前台，`$OUT/logcat.txt` 里应出现 `oschat-service: foreground up` 这一发（第二次起）——它是回前台重发 `set_keep_alive(desired)` 的落点证据。(c) 无独立真机读数（服务在跑就等于键名对），由 Task 10 的字节钉测担保。(g) 就是 `oschat-service` 那两行**真的存在**——这一格在 M3b 是恒 0 行，本档第一次有 call site。
   **⚠ 这一发的 `start-foreground-service` 在 API 31 上可能被拒**（Android 12 起后台起前台服务受限）；拒的话读数记成「拒」，(a) 的 null-intent 分支由**代码形状 + 门内不崩**担保，别硬凑一条绿。
-- **U67 门读数档 (e)(f)**：直接取 `"$OUT/gate.txt"` 的两行——④ 段的 `<service> 元素共 1 条`（(e) 的 `tags.length` 断言在场）与末行 `M3 APK GATE PASS: 五步全绿（真机验收 U48–U69 …）`（(f) 两处括注已换口径）。
+- **U67 门读数档 (e)(f)**：直接取 `"$OUT/gate.txt"` 的三行——④ 段的 `<service> 元素总量断言：共 1 条（应为 1）` 与 `intent-filter 总量读数：共 N 条`（(e) 的 `tags.length` 断言在场，且总量读数在**绿**的那侧看得见），加末行 `M3 APK GATE PASS: 五步全绿（真机验收 U48–U69 …）`（(f) 两处括注已换口径）。
 - **U67 登记档 (d)**：装机是 API 31，`POST_NOTIFICATIONS` 那一支不触发 ⇒ **按 §7.2 的 L-4 口径登记为「不判」**，不许写 PASS。
 - **U69（幽灵成员进包）**：手机点「退出圈子」→ Mac 侧两条读数并排：
   ```bash

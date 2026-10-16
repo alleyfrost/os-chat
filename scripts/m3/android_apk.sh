@@ -3,7 +3,7 @@
 #   ① 工具链预检（java 17 / ANDROID_HOME+NDK / tauri-cli ~2.12 / rustup target / init 生成物的 compileSdk）
 #   ② vite build（APK 内嵌 dist，先产）
 #   ③ cargo tauri android build --apk --debug --target aarch64（custom-protocol 必须开——debug 不开读 devUrl，装机即白屏）
-#   ④ APK 存在 + apksigner verify + 三条产物断言（JNI 符号 / 内嵌 assets / uses-permission 集合）
+#   ④ APK 存在 + apksigner verify + 三条产物断言（JNI 符号 / 内嵌 assets / merged manifest 的三条判据：权限集 + <service> 总量 + 分享 filter）
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
 #      外加「APK 里只有 arm64-v8a 一个 abi 目录」这条不变量。
 #   ⑤ 桌面 dev hook 的静态断言（M3b：门以前不覆盖 `cargo tauri dev` 那条路径；只读配置，不起 dev server）
@@ -109,9 +109,10 @@ test "$HITS" -gt 0 || { echo "APK 里的 $ENTRY 没有内嵌的 /index.html—�
 #   两侧不带斜杠会同时命中、head -1 取哪份看运气；步骤③只产 universal 变体，将来出别的 variant 目录就会拿错那份去数。
 MM=$(find crates/app/gen/android/app/build/intermediates/merged_manifest/universalDebug -name AndroidManifest.xml | head -1 || true)
 test -n "$MM" || { echo "找不到 merged manifest，三条判据无法判"; exit 1; }
-CHK=$(node scripts/m3/manifest_checks.mjs "$MM" || true)
-test -n "$CHK" || { echo "④ 没能确认 merged manifest 的三条判据（上一条 node 的报错就是原因）"; exit 1; }
-echo "$CHK"
+# 这一道吃 node 的 **exit code**，不吃「stdout 空不空」：脚本过了①就会把权限读数打到 stdout，
+# 拿 `|| true` + `test -n "$CHK"` 的老形状判它，删掉 <service> 那发红也会因 stdout 非空而被读成绿、门一路走到 PASS 行
+# （Task 12 评审实测的回归；旧的 `node -e` 失败时吐 0 字节，所以那个形状以前是活的）。
+node scripts/m3/manifest_checks.mjs "$MM" || { echo "④ merged manifest 的三条判据没过（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 # 产物指纹放在三条断言**之后**：产物缺失时先由断言给人话，`stat`/`shasum` 的工具报错不会抢在门前出结论。
 # 断言跑在字节上、不负责新鲜度（顶注），陈旧至少在这儿看得见。
