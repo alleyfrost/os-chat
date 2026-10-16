@@ -519,15 +519,21 @@ Modify `crates/app/src/platform.rs`，在 `mod tests`（`:106`）里 `notify_pay
             SAVE_MEDIA_FAILED,
             SAVE_MEDIA_NO_DIALOG,
         ];
-        for a in all {
-            for b in all {
-                assert_ne!(a, b);
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                assert_ne!(all[i], all[j], "第 {i} 句与第 {j} 句不该同文");
             }
             // 文案里不出现路径分隔符与异常原文的形状（spec §9：上屏的只有固定中文）。
-            assert!(!a.contains('/') && !a.contains(':'), "文案不该带路径: {a}");
+            assert!(
+                !all[i].contains('/') && !all[i].contains(':'),
+                "文案不该带路径: {}",
+                all[i]
+            );
         }
     }
 ```
+
+（这一发 originally 写的是 `for a in all { for b in all { assert_ne!(a, b); } }`——它拿每句和**它自己**比，第一趟就 panic，永远跑不出「四句互不相同」这条性质。上三角才是那个性质的形状。Task 3 的实现方按性质替换、并在报告里声明了偏离；正文回填在 `70002a3` 之后。）
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat
@@ -619,7 +625,7 @@ cd /Users/alleyfrost/projects/apps/os-chat
 cargo test -p app --lib platform:: 2>&1 | tail -12
 ```
 
-Expected: `test result: ok`，platform 模块 4 passed（原 2 + 新 2）。
+Expected: `test result: ok`，platform 模块 5 passed（原 2 + 新 3：brief 的两条，加上控制裁定补的 `SaveToMediaArgs` 键名字节钉那条——见 Step 2 之后）。
 
 - [ ] **Step 3: dto 的三值表——先替换那条测试**
 
@@ -753,7 +759,7 @@ npm test --prefix crates/app/ui 2>&1 | tail -10
 ```
 
 Expected:
-- `cargo test --workspace`：0 failed。相对 Task 0 基线**净增 3**（platform +2，dto 1 换 2 净 +1）。
+- `cargo test --workspace`：0 failed。相对 Task 0 基线**净增 4**（platform +3，dto 1 换 2 净 +1）。platform 那第三条是控制裁定补的 `save_to_media_args_serializes_to_exact_src_name_keys`：Kotlin 的 `parseArgs` 关着 `FAIL_ON_UNKNOWN_PROPERTIES`，键拼错不报错、`lateinit` 在 resolve 之前抛 ⇒ 症状是无声失败，所以序列化字节必须钉死（这一条同时要求 `SaveToMediaArgs` 不再被 `cfg(target_os = "android")` 硬关，否则宿主机上没有这个类型，见地基读数 7 与 spec §7.3(c)）。
 - `cargo check --target aarch64-linux-android`：`Finished`、0 warning。
 - `node --test`：此时**仍全绿**——`test/state.test.js` 与 `Conversation.vue` 还在读 `saveBlocked`，而前端测试自己造 `CIRCLE({ saveBlocked: … })`，不看 Rust 侧字段。这句不一致由 Task 4 消掉；中间没有重编也没有装机，所以没有任何真实包处于「dto 改了、前端没改」的状态。抄进 ledger。
 
@@ -2784,9 +2790,9 @@ bash scripts/m2/ui_budget.sh 2>&1 | tail -6
 ```
 
 Expected（每条都对照 Task 0 抄进 ledger 的基线，**不许写「大致一样”**）：
-- `cargo test --workspace`：相对基线净增 **4**（Task 3 的 `save_mode_for` 两条 + Task 6 的 `extract_pending` 那一条表测 + Task 10 的 `keep_alive_args_wire_key_is_exactly_on`），0 failed，0 warning。
-- `npm test --prefix crates/app/ui`：净增 **9**（Task 4：ipc 1 + state 1（替换不增）+ store 2 → 实际 ipc +1、state 0（整条替换）、store +2；Task 7：ipc 表那条只是改名 +0、state +5、store +4）。**这条算式在 Task 4/7 落地时各抄一次实测数字，到这一步只核对总账**——净增不等于 9 就回那两个任务复量，不在这里调测试凑数。
-- gradle 单测：**10 条**（`ShareRulesTest` 8 + `SaveRulesTest` 2）全过。
+- `cargo test --workspace`：相对基线净增 **6**（Task 3 实测 +4：platform 3 条〔两条 brief 的 + `SaveToMediaArgs` 键名那条裁定〕+ dto 净 +1；Task 6 的 `extract_pending` 那一条表测 +1；Task 10 的 `keep_alive_args_wire_key_is_exactly_on` +1），0 failed，0 warning。基线 222 ⇒ **228**。
+- `npm test --prefix crates/app/ui`：净增 **9**（Task 4：ipc 1 + state 1（替换不增）+ store 2 → 实际 ipc +1、state 0（整条替换）、store +2；Task 7：ipc 表那条只是改名 +0、state +5、store +4）。**这条算式在 Task 4/7 落地时各抄一次实测数字，到这一步只核对总账**——净增不等于 9 就回那两个任务复量，不在这里调测试凑数。基线 85（复量值，不是正文原先写的 82）⇒ **94**。
+- gradle 单测：**13 条**全过（实测形状：Task 2 后 10 = `ShareRulesTest` 7 + `SaveRulesTest` 3，Task 5 按计划 +3 ⇒ 13。正文原先写的「`ShareRulesTest` 8 + `SaveRulesTest` 2」两处配平都是错的复量。Task 5 落地时抄当时的实测，别按这条凑数）。
 - `ui_budget.sh`：仍 `<200KB`；新加的 `ShareSheet.vue` + 玻璃层进了预算，把这一次的 gzip 读数记进 ledger（超预算就是红线，回 Task 8 削样式，不加依赖）。
 
 - [ ] **Step 2: 那一发重编（debug 门全跑）**
