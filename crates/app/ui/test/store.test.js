@@ -659,6 +659,14 @@ test('启动时取一次 pending_share：有货就摆进 state.share，只取一
   assert.deepEqual(s.state.share, { text: '冷启动那一发', files: [] })
 })
 
+test('桌面启动不回 pending_share：那道平台门反向钉一次', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({ pendingShare: () => { calls.push(1); return Promise.resolve(null) } })
+  const s = createStore(ipc)
+  await s.start()
+  assert.deepEqual(calls, [], '删掉 start() 里 platform === "android" 那一层，这一句就会红——门没了没人知道')
+})
+
 test('未入网时的分享只出一句门，不摆弹层', async () => {
   const { ipc } = fakeIpc({ circleStatus: () => Promise.resolve(CIRCLE({ joined: false })) })
   const s = createStore(ipc)
@@ -680,13 +688,32 @@ test('shareSend 先文本后文件、一条失败即停，全成才清意图', a
   })
   const s = createStore(ipc)
   await s.start() // shareArrived 认 joined、shareSend 认名单——两者的真相都由这次启动拉取给出
-  await s.shareArrived({ text: 'hi', files: [{ name: 'a', path: '/d/a', size: 1 }, { name: 'b', path: '/d/bad', size: 1 }] })
+  // /d/c 排在 /d/bad **之后**：它是「一条失败即停」那条 break 的唯一证据。
+  // 三个文件都在 bad 之前时，删掉 break 的实现发出的序列一模一样，测试红不出来。
+  await s.shareArrived({ text: 'hi', files: [{ name: 'a', path: '/d/a', size: 1 }, { name: 'b', path: '/d/bad', size: 1 }, { name: 'c', path: '/d/c', size: 1 }] })
   assert.equal(s.state.share !== null, true)
   const ok = await s.shareSend('dev-2')
   assert.equal(ok, false, '第二条失败 → 这一发没发完')
-  assert.deepEqual(sent, [['text', 'dev-2', 'hi'], ['file', 'dev-2', '/d/a'], ['file', 'dev-2', '/d/bad']])
+  assert.deepEqual(sent, [['text', 'dev-2', 'hi'], ['file', 'dev-2', '/d/a'], ['file', 'dev-2', '/d/bad']], '第三条不许再发')
   assert.equal(s.state.notice, 'SENTINEL-发不出去', '失败句原样进 notice：一次动作一处写（裁决 3）')
   assert.equal(s.state.share !== null, true, '没发完就把意图留着，让用户决定重发还是丢弃')
+})
+
+test('shareSend 文本就没发出去：一条文件都不发', async () => {
+  const sent = []
+  const { ipc } = fakeIpc({
+    // 哨兵串同上一条的理由：这里断言的是「Rust 那句原样穿过 attempt」，不是 store 自己拼的。
+    sendText: (t, b) => { sent.push(['text', t, b]); return Promise.reject('SENTINEL-文本没出去') },
+    sendFile: (t, p) => { sent.push(['file', t, p]); return Promise.resolve([]) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  await s.shareArrived({ text: 'hi', files: [{ name: 'a', path: '/d/a', size: 1 }] })
+  const ok = await s.shareSend('dev-2')
+  assert.equal(ok, false)
+  assert.deepEqual(sent, [['text', 'dev-2', 'hi']], '文本失败即停：文件一条都不碰')
+  assert.equal(s.state.notice, 'SENTINEL-文本没出去')
+  assert.equal(s.state.share !== null, true, '没发完就把意图留着')
 })
 
 test('shareSend 对着不在名单的目标：一句门，一条都不发', async () => {

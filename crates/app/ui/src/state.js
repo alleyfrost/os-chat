@@ -299,6 +299,8 @@ export function clearShare(s) {
 
 // 弹层上那一行摘要：文件优先显示「N 个文件」，纯文本显示前 60 字。内容不进日志（spec §3 末），
 // 这只是屏幕上的一次呈现。
+// 入参契约：必须是 normalizeShare 的输出（或 state.share 本身）——text 是 string|null、files 恒为数组。
+// 传原始载荷进来就是调用方的错，这里不做第二遍净化。
 export function shareSummary(share) {
   if (!share) return ''
   const parts = []
