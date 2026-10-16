@@ -186,7 +186,8 @@ pub fn share_init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 /// 从 `takePendingShare` 的回包里取载荷。空对象 / null / `payload: null` 三种都判 None。
-/// 不带 cfg——这条判据在哪个平台都该成立，桌面 stub 也走它（见下面那条 not(android)）。
+/// 不带 cfg——这条判据与平台无关，钉它的单测在桌面跑。（桌面的 `take_pending_share` stub 直接回 None：
+/// 那边没有 Kotlin 槽可取，不是「也走这条判据」。）
 pub fn extract_pending(resp: &serde_json::Value) -> Option<serde_json::Value> {
     let payload = resp.get("payload")?;
     if payload.is_null() {

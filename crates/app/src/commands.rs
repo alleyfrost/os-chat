@@ -1,4 +1,5 @@
-//! 25 条 #[tauri::command]（圈子面 16 条 + M5 局域网面 9 条）。三条统一纪律：
+//! 本模块的 `#[tauri::command]` 分两面：圈子面与 M5 局域网面（条数会随任务变，所以这里不记数——
+//! 权威的清单是 `lib.rs` 的 `generate_handler!`，两边必须逐条对上）。三条统一纪律：
 //! 1. **出错只返回固定中文**：`user_copy(token)` / `onboard` 的 `friendly_error` 产物 / 本模块常量。
 //!    `ShareError.detail`、reqwest 错误、文件路径统统只进 tracing（spec §9）。
 //! 2. **未就绪 = `state.hub()?`**，即 `NET_NOT_READY` 一句；不是 panic，也不是空列表。
