@@ -63,17 +63,24 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
       )
     }
     // §7.3(d)：API 33 起 manifest 里那条 POST_NOTIFICATIONS 只是「我要用」，不弹授权框就一条通知都不出（L-4）。
-    // 为什么走 Activity 平台 API 直发、不用框架那套：Plugin.requestPermissions(invoke)（Plugin.kt:293）与
-    // PluginHandle.requestPermissions(invoke, permissions, callbackName)（PluginHandle.kt:70）都**要一发 JS Invoke**
-    // 加 @TauriPlugin(permissions=[...]) 的别名表才起得来——这一发是 load() 里主动要的，没有 invoke 传进去。
+    // 框架有三条口（本轮通读 tauri 2.12.3 mobile/android 全仓）：Plugin.requestPermissions(invoke)（Plugin.kt:293）
+    // 与 PluginHandle.requestPermissions(invoke, permissions, callbackName)（PluginHandle.kt:70）都**要一发 JS Invoke**
+    // 加 @TauriPlugin(permissions=[...]) 的别名表才起得来——这一发是 load() 里主动要的，没有 invoke 可传。
+    // 第三条 PluginManager.requestPermissions(permissionStrings, callback)（PluginManager.kt:162）确实不要 Invoke，
+    // 但它是全局单槽回调（后注册顶掉前一个），为一条**只看一次、结果不接**的请求去占那个槽不值。
     // 壳里的 PermissionHelper 通读四条是 hasPermissions / hasDefinedPermission / hasDefinedPermissions /
-    // getUndefinedPermissions，全是**查**的口子，没有**要**的口子。所以只发一次请求、不接结果。
+    // getUndefinedPermissions，全是**查**的口子，没有**要**的口子。所以走 Activity 的平台 API 直发、不接结果。
     // 装机是 API 31，这一支今天不触发 ⇒ U67 按「登记档」判，不写 PASS。
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
         PackageManager.PERMISSION_GRANTED
     ) {
-      activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_PERM_REQ)
+      try {
+        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_PERM_REQ)
+      } catch (e: Exception) {
+        // 固定短语，不打 e.message（spec §8）。被拒只是这一发弹不出授权框，通知路径照旧走 U58 那条抑制判断。
+        Log.w(TAG, "notification permission request rejected")
+      }
     }
   }
 

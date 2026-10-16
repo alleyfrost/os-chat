@@ -30,8 +30,13 @@ class KeepAliveService : Service() {
       return START_NOT_STICKY
     }
     // 必须在 startForegroundService 之后 5s 内起前台，否则系统 ANR/崩——这里放在开跑第一行。
-    // §7.3(a) 的第二半截：起前台失败不许崩在 service 里。stopSelf() 在 5s 时限内会把那条超时一并取消，
-    // 所以捕获之后**必须**停自己，不能只是 return。
+    // §7.3(a) 的第二半截：起前台失败不许崩在 service 里，所以捕获之后**必须**停自己，不能只是 return。
+    // 为什么超时不再响：startForeground 一进 AMS（setServiceForegroundInnerLocked）就先清 fgRequired
+    // 并撤掉那条 SERVICE_FOREGROUND_TIMEOUT_MSG，清完才去判「允许不允许」、抛 ForegroundServiceStartNotAllowedException。
+    // 不是 stopSelf() 取消了它——fgRequired 还挂着的时候 stopSelf() 走的是另一条：bringDownServiceLocked
+    // 见到 fgRequired 为真会改发 SERVICE_FOREGROUND_CRASH_MSG。
+    // 残口（诚实登记）：如果异常出在 startForeground 之前（渠道/通知那几步），义务还在挂着，这一发 stopSelf()
+    // 就正好落进那条崩支。窗口窄、且只有真机能验 ⇒ U67 取那一发 logcat，不在这里假设它不会发生。
     try {
       asForeground()
     } catch (e: Exception) {
@@ -87,7 +92,7 @@ class KeepAliveService : Service() {
   companion object {
     const val KEEPALIVE_CHANNEL = "oschat_keepalive"
     private const val NOTIF_ID = 4_711
-    // §7.3(g)：这个 tag 在 `m3-acceptance.md` §7.1 的 logcat 过滤器里已经加宽了，但文件里一条 Log 都没有，
+    // §7.3(g)：这个 tag 在 `m3-acceptance.md` §7.1 的 logcat 过滤器里已经加宽了，加宽之前这个文件一条 Log 都没有，
     // 那一格恒 0 行——0 行不等于抓到干净。上面三条分支就是它的 call site。
     private const val TAG = "oschat-service"
   }
