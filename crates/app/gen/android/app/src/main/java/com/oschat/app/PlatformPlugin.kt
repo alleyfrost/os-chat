@@ -51,6 +51,7 @@ class NotifyArgs {
   lateinit var body: String
 }
 
+@Keep            // M3b spec :207 承诺的那一条，本档落实；spec §6.4 的三条按注解 keep 是主力，这一条是双保险
 @TauriPlugin
 class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
 

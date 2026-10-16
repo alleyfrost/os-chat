@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.ValueCallback
 import android.webkit.WebView
+import androidx.annotation.Keep
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -21,6 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+@Keep
 @TauriPlugin
 class SharePlugin(private val activity: Activity) : Plugin(activity) {
   private var webView: WebView? = null
