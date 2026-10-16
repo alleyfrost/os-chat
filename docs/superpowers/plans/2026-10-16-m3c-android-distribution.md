@@ -2322,51 +2322,104 @@ git commit -m "fix(m3c): §7.3(b)(c) 落码——WindowEvent::Resumed 重发 set
 
 - [ ] **Step 1: `proguard-rules.pro` —— 按注解保，不按类名枚举**
 
-追加（spec §6.4 那三条 + 第四条是它的承重前提）。**注意 `proguard-rules.pro` 当前末尾没有换行**（实测：最后一行是 `#-renamesourcefileattribute SourceFile`，20 个换行、该行无尾换行），所以第一发 `cat >>` 前要先补一个空行，否则新内容会粘在那行注释尾巴上。
+追加 spec §6.4 那块修法。**注意 `proguard-rules.pro` 当前末尾没有换行**（实测：最后一行是 `#-renamesourcefileattribute SourceFile`，20 个换行、该行无尾换行），所以第一发 `cat >>` 前要先补一个空行，否则新内容会粘在那行注释尾巴上。
 
 两条既有事实，省掉本步的两项疑似前置工作（实测过，不是推测）：
 - **不需要动 gradle 把规则接上**：`build.gradle.kts` 的 release 块今天就是 `proguardFiles(*fileTree(".") { include("**/*.pro") exclude("build/**") }.files.toTypedArray())`——`app/` 目录下任何 `.pro` 都自动进列表，`proguard-rules.pro` 与生成物 `proguard-tauri.pro` 都在内。
 - **R8 确实在跑**：release 块里的 `optimization { enable = true }`（`:42-44`，AGP 9.3.1 的新 DSL，取代旧的 `isMinifyEnabled`）就是混淆开关；debug 块显式 `isMinifyEnabled = false`。所以这四条规则只在 release 起作用，改它不影响 debug 那条路。
 
-要追加的内容（spec §6.4 那三条 + 第四条是它的承重前提）：
+要追加的内容（四条；第四条与前三条**不是前提关系**，是「收缩期怎么匹配」与「运行时能不能读到注解」两回事）：
 
 ```pro
 # M3c（spec §6.4）：Rust→Kotlin 的插件派发面全靠反射按名字找——
-# PluginManager 扫 @Command 方法名（setKeepAlive / notifyMessage / saveToMedia / takePendingShare），
-# Invoke.parseArgs 用 Jackson 按 @InvokeArg 载荷类的字段名绑（KeepAliveArgs.on、NotifyArgs.title/body、SaveToMediaArgs.src/name）。
+# PluginHandle.kt:38 用 getAnnotation(TauriPlugin::class)、:163-173 用 isAnnotationPresent(Command::class) 逐个方法筛
+# （PluginManager.kt 自己零次注解读取），Invoke.parseArgs 则用 Jackson 按 @InvokeArg 载荷类的字段名绑
+# （KeepAliveArgs.on、NotifyArgs.title/body、SaveToMediaArgs.src/name）。
 # R8 一旦改名或裁掉，编译不报错、门不报错，症状是前台服务与通知在 release 装机上静默失效。
 # 所以按注解保，不枚举类名——枚举会在加第三个插件那天漏掉一条。
 #
 # 注解在 keep 规则里**写在哪一位**决定它筛什么：写在 `class` 之前筛**类注解**，写在成员类型之前筛**成员注解**。
-# 放错位的规则不报错，只是静默匹配空集——本档第一版就是把 @InvokeArg（@Target 只有 CLASS，
-# tauri-2.12.3 mobile/android/.../annotation/InvokeArg.kt:8）写在成员位、把 @Command（挂在方法上）写在 class 位，
-# 两条都是死规则，而 `@Keep` 只在 SaveToMediaArgs 上，于是 on/title/body 三个键其实没人保。按下面这个形状才是对的：
+# 放错位的规则不报错，只是静默匹配空集——本档第一版就错了两位：@InvokeArg 只能挂类（InvokeArg.kt:8 的
+# @Target(AnnotationTarget.CLASS)）却被写在成员位，@Command 挂在方法上（PluginMethod.kt:8 声明的
+# annotation class Command 无 @Target）却被写在 class 位。2026-10-16 用 SDK 自带的 r8.jar 喂 app+tauri 两份真实
+# class 输入复量：错位的两条各自报 `Proguard configuration rule does not match anything`，下面这三条一条都不报。
 #
-# 1) 插件类本身 + 它的全部成员（@Command 的方法名由这一条保住）。TauriPlugin 无 @Target、挂在类上。
+# 框架自己带了一份规则（tauri-2.12.3/mobile/android/consumer-rules.pro:19-25 保 @TauriPlugin 类的 @Command 方法、
+# :27-29 保 @InvokeArg 类的全部成员，经同目录 build.gradle.kts:16 的 consumerProguardFiles 挂上）。它是否真的进到
+# app 这一侧的 R8 配置**今天没有读数**：:tauri-android 是 tauri.settings.gradle 里的**源码 project 依赖**，
+# AGP 对源码依赖是否传播 consumer 规则未验。下面这几条不押在那份文件上——它在仓外的 cargo registry 里，
+# 版本一动就变，而这一格要的是自己看得见、且 R8 亲口说匹配得上的保证。
+#
+# 1) 插件类本身 + 它的全部成员（本档两个插件的 @Command 方法名由这一条保住）。
 -keep @app.tauri.annotation.TauriPlugin class * { *; }
-# 2) @InvokeArg 的载荷类 + 全部成员——Jackson 读的是字段/getter 的名字，改名即静默降级。
-#    用 -keep 而不是 -keepclassmembers：后者的成员只在「类已被保住」时才保住，而今天只有 SaveToMediaArgs
-#    靠类上的 @Keep 蹭到那条（androidx 自带的 -keep @androidx.annotation.Keep class * {*;}），
-#    KeepAliveArgs / NotifyArgs 并没有别的保类规则，不该把它们的存续押在「class 字面量恰好可直达」上。
+# 2) @InvokeArg 的载荷类 + 全部成员。载荷类由 Jackson 反射实例化，没有静态可达的 new，所以用 -keep
+#    连类本身一起保住；-keepclassmembers 只在类已被别处保住时才起作用，对它们是空转。
 -keep @app.tauri.annotation.InvokeArg class * { *; }
-# 3) 成员位的 @Command 显式保一遍方法名。今天它是冗余的（规则 1 已经保了插件类的全部成员），
-#    留着是为了「命令方法不在 @TauriPlugin 类里」那天还成立，并且让上面那句注释有一条对得上的规则。
-#    这一发的形状抄 androidx 自己随包带的那份（annotation-jvm 的 META-INF/proguard/androidx-annotations.pro:4-6
-#    就是 -keepclasseswithmembers class * { @androidx.annotation.Keep <methods>; }），所以语法成立不是赌的。
+# 3) 这一条**承重**，不是冗余：规则 1 只覆盖带 @TauriPlugin 的类，而框架基类 app.tauri.plugin.Plugin
+#    （Plugin.kt:45，没有 @TauriPlugin）自己挂了 4 个 @Command——registerListener/removeListener/
+#    checkPermissions/requestPermissions（:233/:247/:267/:292），同样走反射派发。同一次 A/B 读数：
+#    去掉本条 mapping 出 `app.tauri.plugin.Plugin -> app.tauri.plugin.e`，留着出 `-> app.tauri.plugin.Plugin`。
+#    形状抄 androidx 随包带的那份（annotation-jvm-1.9.1 的 META-INF/proguard/androidx-annotations.pro:4-6）。
 -keepclasseswithmembers class * { @app.tauri.annotation.Command <methods>; }
-# 4) 运行时反射读注解（框架的 PluginManager 用 getAnnotations()/isAnnotationPresent）要求注解留在 dex 里；
-#    这条与上面三条是「静态匹配」与「运行时可见」两回事，缺了它前三条在收缩期照样生效、装机后框架扫不到。
-#    诚实登记：AGP 9.3.1 的默认 proguard 配置里是否**已经**带同名规则，今天没有读数（release 还没构建过），
-#    所以这条按双保险留着——Task 13 首次 release 构建时把 default_proguard_files 里那份 keepattributes 抄进 m3-acceptance。
+# 4) 上面三条管**收缩期怎么匹配**，这一条管**运行时反射能不能在 dex 里读到注解**，两回事：
+#    缺了它前三条在收缩期照样生效，装机后 PluginHandle 的 getAnnotation/isAnnotationPresent 却扫到空集。
+#    AGP 9.3.1 的默认配置里是否已经带同名规则，今天同样没有读数（release 还没构建过），按双保险留着——
+#    Task 13 首次 release 构建时和上面那段一起取证：读 mapping/universalRelease/configuration.txt。
 -keepattributes *Annotation*
 ```
 
-**这一格是本档评审轮改过的计划缺陷（Task 11 首轮照计划抄了死规则，评审抛回框架源码才定案）**：
-`@InvokeArg` 只能挂类（`InvokeArg.kt:8` 的 `@Target(AnnotationTarget.CLASS)`），`@Command` 挂在方法上（`PluginMethod.kt:8` 声明 `annotation class Command`，无 `@Target`）
-⇒ 计划第一版的 `-keepclassmembers class * { @InvokeArg *; }`（成员位筛类注解）与 `-keepclassmembers @Command class * { *; }`（class 位筛方法注解）**两条都匹配空集**，
-而 `KeepAliveArgs.on` / `NotifyArgs.title` / `NotifyArgs.body` 当时**没有任何规则保**（`SaveToMediaArgs` 只靠类上那颗 `@Keep` 蹭到 androidx 的 `-keep @androidx.annotation.Keep class * {*;}`）。
-今天的门拦不住这一格：`.pro` 只在 release 的 R8 阶段被解析，而 debug 门永远不跑 R8——所以定案靠的是 `@Target` 读数，不是构建读数；
-剩最后一格留给 Task 13 的 release 构建（`build/outputs/mapping/**/mapping.txt` 里 `KeepAliveArgs.on` 必须不出现改名）。
+**这一格是本档评审轮改过的计划缺陷（Task 11 首轮照计划抄了死规则），而且第一版修法自己又错了两处**：
+计划第一版的 `-keepclassmembers class * { @InvokeArg *; }`（成员位筛类注解）与 `-keepclassmembers @Command class * { *; }`（class 位筛方法注解）
+**两条都匹配空集**——依据不只是 `@Target` 读数，SDK 自带的 `r8.jar` 就能当场判（见下面那发探针）。评审抛回源码后控制器改成了上面这四条，
+但注释里跟着写了两句新的假话，第二轮评审才发现：
+- **「规则 3 今天是冗余的」——假**。规则 1 只覆盖 `@TauriPlugin` 类，而框架基类 `app.tauri.plugin.Plugin`（`Plugin.kt:45`，无 `@TauriPlugin`）
+  带 4 个 `@Command` 方法，`consumer-rules.pro:19-25` 那条同样只筛 `@TauriPlugin`，所以它今天**只由规则 3 保着**。A/B：去掉规则 3 → `Plugin -> app.tauri.plugin.e`。
+- **「载荷类当时没有任何规则保」——也不成立**。框架自带的 `consumer-rules.pro:27-29` 就是 `-keep @InvokeArg public class * { *; }`。
+  但 `:tauri-android` 是**源码 project 依赖**，AGP 是否把它的 consumer 规则喂进 app 的 R8 配置**没有读数**——所以正确说法不是「没人保」，
+  而是「保不保押在一份仓外、随版本漂移的文件上」，本档的规则把这一格改成自己看得见、且 R8 亲口说匹配得上的。
+
+**探针（2026-10-16 实测，本档第一个能读 `.pro` 的门）**：`~/Library/Android/sdk/cmdline-tools/latest/lib/r8.jar`（R8 8.2.33）在，
+`~/.gradle/caches` 里反而没有独立的 r8 jar。喂真实 class 输入才有意义——只喂配置、不给输入时**每条**规则都会报 `does not match anything`，
+那读数是空的、不能当判据：
+
+```bash
+CP=$HOME/Library/Android/sdk/cmdline-tools/latest/lib/r8.jar
+LIB=$HOME/Library/Android/sdk/platforms/android-37.0/android.jar
+APP=$PWD/crates/app/gen/android/app/build/tmp/kotlin-classes/universalDebug   # 需要先有一次 debug 编译
+TAURI=$(echo $HOME/.cargo/registry/src/index.crates.io-*/tauri-2.12.3/mobile/android/build/intermediates/runtime_library_classes_dir/debug/bundleLibRuntimeToDirDebug)
+mkdir -p /tmp/r8probe/out
+# 目录不能直接当 program input（R8 报 Unsupported source file type），必须先各自 zip：
+(cd "$APP" && zip -qr /tmp/r8probe/app.jar .) && (cd "$TAURI" && zip -qr /tmp/r8probe/tauri.jar .)
+# 只喂规则行 + `-dontwarn **`：androidx/jackson/kotlin-stdlib 不在 program 里，缺类警告会让编译中止；这条不影响匹配读数。
+sed 's/#.*//' crates/app/gen/android/app/proguard-rules.pro | grep -v '^[[:space:]]*$' > /tmp/r8probe/probe.pro
+printf '%s\n' '-dontwarn **' >> /tmp/r8probe/probe.pro
+java -cp "$CP" com.android.tools.r8.R8 --output /tmp/r8probe/out --lib "$LIB" \
+  --pg-conf /tmp/r8probe/probe.pro /tmp/r8probe/app.jar /tmp/r8probe/tauri.jar 2>&1 \
+  | grep -E 'does not match anything|^Error'
+```
+
+要读 A/B（规则 3 到底承不承重）就再加一发带 `--pg-map-output` 的对照，两份配置只差那一行：
+
+```bash
+printf '%s\n' '-keep @app.tauri.annotation.TauriPlugin class * { *; }' \
+  '-keep @app.tauri.annotation.InvokeArg class * { *; }' \
+  '-keepattributes *Annotation*' '-dontwarn **' > /tmp/r8probe/no3.pro
+mkdir -p /tmp/r8probe/out_n3
+java -cp "$CP" com.android.tools.r8.R8 --classfile --output /tmp/r8probe/out_n3 --lib "$LIB" \
+  --pg-conf /tmp/r8probe/no3.pro --pg-map-output /tmp/r8probe/map_no3.txt \
+  /tmp/r8probe/app.jar /tmp/r8probe/tauri.jar >/dev/null 2>&1
+grep -n '^app\.tauri\.plugin\.Plugin ->' /tmp/r8probe/map_no3.txt
+```
+
+注意 `--classfile` 与 `--min-api` **不能同时给**（R8 直接报 `does not support --min-api when compiling to class files`），
+且 `--output` 必须是**已存在的目录**（否则 `Invalid output`）——这两发都是今天踩出来的读数，不是推测。
+
+Expected（今天实测的读数）：当前四条 **零行 `does not match anything`、零 `Error`**；把规则 2/3 换回计划第一版的错位写法 →
+**恰好两条**报错（`-keepclassmembers @app.tauri.annotation.Command class *` 与 `-keepclassmembers class * { @…InvokeArg *; }`）。
+判据口径写清楚：这发探针证的是**语法有效 + 这四条在 debug 变体的 class 集合上确实匹配得上**，
+它**不**证 release 的最终配置合并（AGP 的 `default_proguard_files`、consumer 规则传播、完整 classpath 都不在里面）——那一格仍归 Task 13。
+登记给 **Task 13** 的两格取证因此变成三条：`mapping/universalRelease/configuration.txt` 里 (a) AGP 默认配置带不带 `*Annotation*`、
+(b) tauri 的 `consumer-rules.pro` 有没有出现在合并列表里；`mapping.txt` 里 (c) `KeepAliveArgs.on` 与 `app.tauri.plugin.Plugin` 必须不出现改名。
 
 - [ ] **Step 1b: 类上的 `@Keep` —— 把 M3b spec `:207` 那句超前于实现的话落实**
 
@@ -2868,6 +2921,24 @@ if [ -n "$MAP" ]; then
   echo "R8 跑过：$(stat -f '%N %z B mtime=%Sm' "$MAP")"
 else
   echo "R8 没有产出 mapping.txt：release 今天不混淆。keep 规则照落（按注解保不依赖混淆开着），这一格登记成事实不是假设。"
+fi
+
+# ⑤ 的三格取证（Task 11 评审轮登记，spec §6.4 末段）：AGP 默认配置带不带 *Annotation*、
+# tauri 的 consumer-rules.pro 对**源码 project 依赖**是否真的传播进 app 的合并配置、mapping 里那三个反射按名字找的名字还在不在。
+# 这三格**今天都没有读数**（release 从没构建过，连 configuration.txt 是不是这个文件名都没验），所以只报读数、不判红——
+# 读到什么就往 m3-acceptance 的 U68 那一行抄什么；抄不满就不许在本档写「已确认」。
+CFG=$(find crates/app/gen/android/app/build/outputs/mapping -name 'configuration.txt' 2>/dev/null | sort | head -1 || true)
+if [ -n "$CFG" ]; then
+  echo "合并配置：$(stat -f '%N %z B' "$CFG")"
+  echo "  keepattributes 含 Annotation 的行数 = $(grep -c 'keepattributes.*Annotation' "$CFG" || true)"
+  echo "  consumer-rules 进合并列表的行数 = $(grep -c 'consumer-rules' "$CFG" || true)"
+else
+  echo "configuration.txt 读不到（AGP 9.3.1 是否产出这份文件没有读数；只报读不到，不判红）"
+  find crates/app/gen/android/app/build/outputs/mapping -maxdepth 3 -type f 2>/dev/null | head -10
+fi
+if [ -n "$MAP" ]; then
+  echo "mapping.txt 里反射按名字找的那三段原文（名字被改即反射失联，`on -> a` 这种就是坏了）："
+  grep -A6 -E '^(com\.oschat\.app\.(KeepAliveArgs|NotifyArgs)|app\.tauri\.plugin\.Plugin) ->' "$MAP" || echo "  三个类头一条都没命中——把 mapping.txt 的头 50 行抄进 acceptance 再判"
 fi
 
 step "⑥ 包内字节两条断言（跑包里那份，不跑 target/ 的散装 cdylib）"

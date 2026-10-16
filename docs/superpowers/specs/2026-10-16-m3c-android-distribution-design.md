@@ -167,11 +167,22 @@ release 块（`build.gradle.kts:41-51`，`optimization{enable=true}` + `proguard
 - `app/proguard-tauri.pro` 只保 `TauriActivity.getPluginManager()` 一条成员（`:3-4`）；
 - `app/proguard-rules.pro` 通篇是 AGP 模板注释，**零条规则**。
 
-⇒ 三条里没有一条触及插件的 `@Command` 方法或 `@InvokeArg` 字段，**这一格今天是敞开的**。敞开的后果：
+⇒ 我们自己那三份文件对这一格的贡献是**零**，反射派发面在**本仓的配置里**今天没有保证。敞开的后果：
 `PlatformPlugin` / 新增的 `SharePlugin` 的 `@Command` 方法名（`setKeepAlive`、`notifyMessage`、`saveToMedia`、`takePendingShare`）
-和 `@InvokeArg` 类的字段（`KeepAliveArgs.on`）都是**反射按名字找的**（`PluginManager` 靠注解扫描方法、`invoke.parseArgs` 靠 Jackson 按字段名绑），
+和 `@InvokeArg` 类的字段（`KeepAliveArgs.on`）都是**反射按名字找的**（`PluginHandle.kt:38` 读 `getAnnotation(TauriPlugin::class)`、
+`:163-173` 逐个方法 `isAnnotationPresent(Command::class)`；`invoke.parseArgs` 靠 Jackson 按字段名绑。注意 `PluginManager.kt` 全文零次注解读取，
+本档第一版把反射记在 `PluginManager` 名下是错的），
 R8 改名或裁掉之后**编译不报错、门不报错**，症状是前台服务与通知在 release 装机上静默失效——
 而 §7.3(c) 已经登记过「键名不匹配会静默降级成 `on = false` 并照报成功」，混淆是同一格的第二个触发源。
+
+**一处必须收窄的口径（Task 11 评审轮读到的框架侧事实）**：敞开的不是「全世界没人保」，而是「本仓的配置里没人保」。
+tauri 自己随库带了一份 `mobile/android/consumer-rules.pro`，`:19-25` 就是 `-keep @TauriPlugin public class * { @Command public <methods>; … }`、
+`:27-29` 就是 `-keep @InvokeArg public class * { *; }`，经同目录 `build.gradle.kts:16` 的 `consumerProguardFiles` 挂上。
+所以本节真正要保的不是「从无到有」，而是**不把这一格押在一份仓外、随 cargo 版本漂移、且对源码依赖是否真传播尚未验证的文件上**
+（`:tauri-android` 是 `tauri.settings.gradle` 里的源码 project 依赖，AGP 对它是否传播 consumer 规则**没有读数**，Task 13 读合并配置）。
+另外那份框架规则**覆盖不到**的一格今天确实敞开：框架基类 `app.tauri.plugin.Plugin`（`Plugin.kt:45`）**没有** `@TauriPlugin`，
+却带 4 个走反射派发的 `@Command`（`registerListener`/`removeListener`/`checkPermissions`/`requestPermissions`，`:233/:247/:267/:292`）
+——它只由下面第三条规则保着，所以第三条**承重**、不是冗余（A/B 读数见计划 Task 11 Step 1）。
 另有一条要一起处理：M3b spec `:207` 写着「类上带 `@Keep`」——**插件类上没有**（本轮 grep 过 `PlatformPlugin.kt`：只有 `@TauriPlugin`），
 那句是 spec 超前于实现的登记，本档把它落实。
 （落实时的现场校正，2026-10-16 Task 11 预检复量：这句「全文无 `Keep` 注解」已被本档 Task 2 推翻——`PlatformPlugin.kt:20` 有 `import androidx.annotation.Keep`、`:37` 有 `@Keep`，但两条都服务于 `SaveToMediaArgs` 那个 `@InvokeArg` 载荷类，**插件类 `:54` 依旧只有 `@TauriPlugin`**，所以「落实」这一格仍然成立；`SharePlugin.kt` 则是 import 与注解两条都缺。留下的教训：「全文无 X」这种全称断言只在写下的那一刻有效，加一个注解就过期，要写就写成「哪一格没有」。）
@@ -185,17 +196,21 @@ R8 改名或裁掉之后**编译不报错、门不报错**，症状是前台服�
 -keepattributes *Annotation*
 ```
 
-（`@InvokeArg` 那条保的是 Jackson 要按名字读的字段。**注解在 keep 规则里写在哪一位决定它筛什么**：写在 `class` 之前筛**类注解**，
+（`@InvokeArg` 那条保的是 Jackson 要按名字读的字段；`<methods>` 那条保的是框架基类 `Plugin` 的 4 个反射命令，见上。**注解在 keep 规则里写在哪一位决定它筛什么**：写在 `class` 之前筛**类注解**，
 写在成员类型之前筛**成员注解**；放错位的规则不报错、只是静默匹配空集。本档第一版正是错位的——
-`-keepclassmembers class * { @InvokeArg *; }` 与 `-keepclassmembers @Command class * { *; }` 两条都是死规则，
-依据是框架源码里的 `@Target`：`annotation/InvokeArg.kt:8` 是 `@Target(AnnotationTarget.CLASS)`（**只**能挂类，
-所以永远匹配不到成员），`annotation/PluginMethod.kt:8` 声明的 `annotation class Command` 无 `@Target`、我们的代码把它挂在方法上
-（所以 class 位匹配不到任何类）。这条教训在 Task 11 的评审轮才发现，已按上面的形状落码。）
+`-keepclassmembers class * { @InvokeArg *; }` 与 `-keepclassmembers @Command class * { *; }` 两条都是死规则。
+依据有两层，第二层是今天才补上的硬读数：
+① 框架源码的 `@Target`——`annotation/InvokeArg.kt:8` 是 `@Target(AnnotationTarget.CLASS)`（**只**能挂类，所以永远匹配不到成员），
+`annotation/PluginMethod.kt:8` 声明的 `annotation class Command` 无 `@Target`、我们的代码把它挂在方法上（所以 class 位匹配不到任何类）；
+② **R8 自己会报死规则**——`~/Library/Android/sdk/cmdline-tools/latest/lib/r8.jar`（8.2.33）喂上 app + tauri 两份真实 class 输入后，
+那两条各自打出 `Proguard configuration rule does not match anything`，而上面这四条**一条都不打**。这条探针的完整命令与口径限制在计划 Task 11 Step 1，
+它证「语法有效 + 这四条确实匹配得上」，不证 release 的最终合并配置。）
 
 `-keepattributes *Annotation*` 与前三条是两回事：前三条管**收缩期怎么匹配**，这一条管**运行时反射能不能在 dex 里读到注解**
-（框架 `PluginManager` 用 `getAnnotations()`/`isAnnotationPresent` 扫）。AGP 9.3.1 的默认 proguard 配置里是否已经带同名规则，
-**今天没有读数**（release 尚未构建过），所以按双保险留着，并把「把 `default_proguard_files` 里那份的 `keepattributes` 行抄进 m3-acceptance」
-登记成 Task 13 首次 release 构建的取证点。
+（`PluginHandle.kt:38/163-173` 用 `getAnnotation()`/`isAnnotationPresent` 扫）。AGP 9.3.1 的默认 proguard 配置里是否已经带同名规则，
+**今天没有读数**（release 尚未构建过），所以按双保险留着。Task 13 首次 release 构建的取证点因此是三条，都读 `build/outputs/mapping/universalRelease/`：
+`configuration.txt` 里 (a) AGP 默认配置带不带 `*Annotation*`、(b) tauri 那份 `consumer-rules.pro` 有没有进合并列表，`mapping.txt` 里 (c) `KeepAliveArgs.on`
+与 `app.tauri.plugin.Plugin` 必须不出现改名。
 
 **必须先复量的一格**：release 块今天写的是 `optimization { enable = true }`（AGP 9 的形状，`build.gradle.kts:41-51`），
 而 debug 块显式 `isMinifyEnabled = false`（`:33`）。`optimization.enable` 是否等价于旧的 `isMinifyEnabled = true`、
