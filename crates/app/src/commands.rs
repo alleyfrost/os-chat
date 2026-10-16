@@ -42,11 +42,11 @@ const NO_FILE_TO_SEND: &str = "要发送的文件不存在或已被移动，请�
 // 出路只能指向圈主的设备——本机没有这个能力，不是网络坏了。
 const NEED_CIRCLE_CODE: &str = "你还没加入圈子——先创建一个圈子，才有匹配码可以给别人";
 const NOT_OWNER_CODE: &str = "这台设备不是圈主，刷不了匹配码——请圈主在他那台设备上点「刷新匹配码」，再把新码告诉你";
-// M3a（spec §4 勘误后）：Android 没有「另存到公开目录」的出口（MediaStore 归 M3b）。
-// 前端入口由 circle_status.saveBlocked 灰掉；这条常量是兜底门（绕过 UI 直调 IPC 也是同一句人话），
-// 经 dto.rs 的 save_blocked_for 上屏——不进 ShareToken 协议表（那是分享线协议，UI 门不塞协议枚举）。
-pub(crate) const SAVE_NOT_ON_ANDROID: &str =
-    "本机不支持另存到公共目录——文件保留在收件箱（应用私有目录）里，导出到系统目录要等后续版本";
+// M3c（spec §5.1）：Android 有了「存到手机」这条出口，于是 `save_to`（自定义路径 + 保存面板）
+// 变成桌面专属。这条常量是绕过 UI 直调 IPC 时的兜底门——门留着，只换了句子；
+// 删门等于开一条没人验收的写入路（裁决记在计划 Task 3 Step 5 之后）。
+const SAVE_TO_DESKTOP_ONLY: &str =
+    "另存到指定位置只在桌面端提供——手机上请用「存到手机」，文件会进系统的下载目录";
 
 /// `ShareError` → 人话：只用 token，`detail`（上游原文）进日志（spec §9）。
 fn share_msg(ctx: &str, e: &ShareError) -> String {
@@ -369,7 +369,7 @@ pub async fn outbox_retry(
 pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Result<(), String> {
     // M3a spec §4：Android 上另存无出口。UI 入口已灰，这里兜底——绕过界面的调用拿同一句话。
     if std::env::consts::OS == "android" {
-        return Err(SAVE_NOT_ON_ANDROID.to_string());
+        return Err(SAVE_TO_DESKTOP_ONLY.to_string());
     }
     let hub = state.hub()?;
     let row = hub
@@ -399,6 +399,31 @@ pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Re
         SAVE_WRITE_FAILED.to_string()
     })?;
     Ok(())
+}
+
+/// 收件条目存到手机的公开位置（M3c spec §5.1）。源 = 库里的 `blob_path`，与 `save_to` 同一个
+/// `blob_source` 门；目标由 Kotlin 决定（MediaStore 或应用外置目录），前端从不传路径——
+/// 所以这条命令没有「写进数据目录」的风险面，也不需要 `outside_data_dir` 那道检查。
+/// 回包是 `platform` 表上的成品句，前端原样上屏。
+#[tauri::command]
+pub async fn save_to_media(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    let hub = state.hub()?;
+    let row = hub
+        .store
+        .inbox_get(&id)
+        .await
+        .map_err(|e| share_msg("inbox_get", &e))?
+        .ok_or_else(|| ENTRY_GONE.to_string())?;
+    let src = blob_source(&row)?;
+    // 显示名只能来自 DTO：`InboxRow` 里没有这一格（地基读数 10），走 `dto::entry` 才是同源。
+    let name = crate::dto::entry(&row)
+        .file_name
+        .unwrap_or_else(|| id.clone());
+    crate::platform::save_to_media(&app, &src, &name).await
 }
 
 /// 改设备显示名：PATCH intro-svc /v1/devices/me → 更新 config → 更新 Hub.cfg 内存值。

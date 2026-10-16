@@ -175,6 +175,7 @@ pub fn run() {
             app::commands::outbox_list,
             app::commands::outbox_retry,
             app::commands::save_to,
+            app::commands::save_to_media,
             app::commands::lan_scan,
             app::commands::lan_peers,
             app::commands::lan_interconnect,

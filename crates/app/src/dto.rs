@@ -35,9 +35,10 @@ pub struct CircleDto {
     /// F-4（spec §9）：LAN 面 bind 失败的降级人话——表驱动文案（LAN_NOT_READY 一句），
     /// **绝不是**上游原文。None = 局域网面正常。随 `circle_status`/`circle:changed` 出界。
     pub lan_error: Option<String>,
-    /// M3a（spec §4）：Android「另存」灰掉入口的表驱动文案（Some=那句人话，None=桌面有另存）。
-    /// 前端不建第二张表——`saveBlocked` 的**有无**就是入口状态，有则原样渲染。
-    pub save_blocked: Option<String>,
+    /// M3c（spec §5.1）：另存出口的形态。`"media"` = 手机存系统位置（`save_to_media`）；
+    /// `"dialog"` = 桌面走保存面板（`save_to`）；`None` = 两个都不给（未知平台）。
+    /// 前端不建第二张平台表——`saveMode` 的值就是按钮的形状（见 state.js / Conversation.vue）。
+    pub save_mode: Option<String>,
 }
 
 /// 左栏设备行。`last_error` 故意没有（裁决 D）。
@@ -116,15 +117,19 @@ pub fn circle_dto(
         recovered,
         error_copy,
         lan_error,
-        save_blocked: save_blocked_for(std::env::consts::OS),
+        save_mode: save_mode_for(std::env::consts::OS).map(str::to_string),
     }
 }
 
-/// 平台串 → 另存屏蔽文案（表驱动纯函数；dto 测试钉的是「android→commands 常量、其余→None」这条映射，
-/// 不是常量的字节——改文案不会掀测试，见台账 Task 5 Minor 1 的停车裁决）。与 `platform` 字段同源（编译目标），
-/// 不取 SavedConfig：未入网的第一屏也需要入口状态正确。
-fn save_blocked_for(platform: &str) -> Option<String> {
-    (platform == "android").then(|| crate::commands::SAVE_NOT_ON_ANDROID.to_string())
+/// 平台串 → 另存出口形态（表驱动纯函数，与 `platform` 字段同源取编译目标，不取 SavedConfig：
+/// 未入网的第一屏也需要入口形状正确）。成品句不在这张表里——`media` 的文案在
+/// `platform::save_media_copy`，`dialog` 的失败句在 `commands` 的常量表，两处各自单源。
+fn save_mode_for(platform: &str) -> Option<&'static str> {
+    match platform {
+        "android" => Some("media"),
+        "macos" | "windows" | "linux" => Some("dialog"),
+        _ => None,
+    }
 }
 
 /// 收件条目（`inbox_list` 的一项与 `inbox:new` 的载荷**同一个类型**，这是 Task 5 一条专测的对象）。
@@ -497,20 +502,26 @@ mod tests {
         assert!(j.contains(&format!("\"platform\":\"{}\"", std::env::consts::OS)), "{j}");
     }
 
-    /// M3a（spec §4 勘误后形态）：Android 另存屏蔽文案由平台串决定，
-    /// 桌面恒 None（saveBlocked:null 出界）；Some 时逐字等于 commands 常量（单源）。
+    /// M3c（spec §5.1）：另存入口从「屏蔽与否」的两个态变成三个态——
+    /// media（手机走系统存储）/ dialog（桌面走保存面板）/ None（既不存也不给面板）。
+    /// 第一条钉表本身，第二条钉 camelCase 出界形状。
     #[test]
-    fn save_blocked_only_for_android_platform() {
-        assert_eq!(
-            save_blocked_for("android").as_deref(),
-            Some(crate::commands::SAVE_NOT_ON_ANDROID)
-        );
-        for p in ["macos", "windows", "linux", "unknown", ""] {
-            assert_eq!(save_blocked_for(p), None, "{p} 不该屏蔽另存");
+    fn save_mode_table_is_platform_driven() {
+        assert_eq!(save_mode_for("android"), Some("media"));
+        for p in ["macos", "windows", "linux"] {
+            assert_eq!(save_mode_for(p), Some("dialog"), "{p} 该给保存面板");
         }
+        for p in ["freebsd", "unknown", ""] {
+            assert_eq!(save_mode_for(p), None, "{p} 两种出口都不该给");
+        }
+    }
+
+    #[test]
+    fn circle_dto_carries_save_mode_and_drops_the_legacy_field() {
         let d = circle_dto(None, false, true, false, None, None);
         let j = serde_json::to_string(&d).unwrap();
-        assert!(j.contains("\"saveBlocked\":null"), "{j}");
+        assert!(j.contains("\"saveMode\":"), "{j}");
+        assert!(!j.contains("saveBlocked"), "{j}：旧字段必须下线，不能两个都在");
     }
 
     fn row(kind: &str, meta: &str, blob: Option<&str>) -> InboxRow {

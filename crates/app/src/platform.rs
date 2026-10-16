@@ -5,18 +5,35 @@
 //! Rust→Kotlin 走 `PluginHandle::run_mobile_plugin_async`：异步变体；同步版内部是**没有超时**的
 //! `rx.recv()`（官方 dialog 插件因此把每次调用塞进 `std::thread::spawn`），泵与 setup 线程都不许被它堵住。
 
+use std::path::Path;
+
 use tauri::AppHandle;
 
-#[cfg(target_os = "android")]
 use serde::Serialize;
 #[cfg(target_os = "android")]
 use tauri::Manager;
 
 use crate::dto::InboxDto;
 
-/// 新消息通知的正文。用户可见文案在 Rust 侧一张表里（同 `SAVE_NOT_ON_ANDROID` / `LAN_NOT_READY` 的先例），
+/// 新消息通知的正文。用户可见文案在 Rust 侧一张表里（同 `SAVE_TO_DESKTOP_ONLY` / `LAN_NOT_READY` 的先例），
 /// 前端与 Kotlin 都不建第二张表——所以这句随载荷发过去（裁决 R-1）。
 pub const MSG_NOTIFY_BODY: &str = "发来了一条消息";
+
+/// 另存出向的四句人话（spec §5.1 的文案单源）。Kotlin 只回 `SaveRules` 那两个拼法，
+/// 表在这里——上屏的永远是这一份，不是任何上游文本。
+pub const SAVE_MEDIA_DOWNLOADS: &str = "已存到系统「下载」";
+pub const SAVE_MEDIA_APP_DIR: &str = "已存到 oschat 的应用目录";
+pub const SAVE_MEDIA_FAILED: &str = "手机拒绝了这次保存——请重试，或先在收件箱里删除这条";
+pub const SAVE_MEDIA_NO_DIALOG: &str = "桌面端请用「另存到…」的保存面板";
+
+/// placement 字面值 → 成品句的唯一查表。不在表上的一律 None（调用方据此判失败）。
+pub fn save_media_copy(placement: &str) -> Option<&'static str> {
+    match placement {
+        "downloads" => Some(SAVE_MEDIA_DOWNLOADS),
+        "app_dir" => Some(SAVE_MEDIA_APP_DIR),
+        _ => None,
+    }
+}
 
 /// Kotlin 侧 `com.oschat.app.PlatformPlugin` 的 Rust 句柄。它承担两条命令与两个渠道（spec §3/§4）。
 #[cfg(target_os = "android")]
@@ -102,6 +119,52 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
 #[cfg(not(target_os = "android"))]
 pub fn notify_new_message(_handle: &AppHandle, _dto: &InboxDto) {}
 
+#[derive(Serialize)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct SaveToMediaArgs {
+    src: String,
+    name: String,
+}
+
+/// 把收件里的文件存到手机的公开位置（spec §5.1）。**同步等回包**——这是用户点击触发的一次动作，
+/// 不在任何泵线程上；调用方（IPC 命令）本来就跑在 `async_runtime` 上。
+/// Kotlin 失败回空对象（地基读数 6：org.json 的 `put(key, null)` 是删键），所以 `get` 拿不到就是没存成。
+#[cfg(target_os = "android")]
+pub async fn save_to_media(handle: &AppHandle, src: &Path, name: &str) -> Result<String, String> {
+    let Some(platform) = handle.try_state::<Platform>() else {
+        tracing::warn!("keepalive 插件未注册");
+        return Err(SAVE_MEDIA_FAILED.to_string());
+    };
+    let platform = platform.inner().clone();
+    let args = SaveToMediaArgs {
+        src: src.to_string_lossy().into_owned(),
+        name: name.to_string(),
+    };
+    let resp = platform
+        .0
+        .run_mobile_plugin_async::<serde_json::Value>("saveToMedia", args)
+        .await
+        .map_err(|_e| {
+            // 通道级失败（Kotlin 抛在 resolve 之前）：日志只有事件名，没有异常原文。
+            tracing::warn!("saveToMedia 通道未回包");
+            SAVE_MEDIA_FAILED.to_string()
+        })?;
+    let placement = resp.get("placement").and_then(|v| v.as_str()).unwrap_or("");
+    save_media_copy(placement)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            tracing::warn!("saveToMedia 未给出可用 placement");
+            SAVE_MEDIA_FAILED.to_string()
+        })
+}
+
+/// 非 Android 没有这条路：`save_mode` 在那些平台上是 `dialog`，前端根本不会调这条命令。
+/// 留着这个 stub 是为了让 `commands.rs` 不需要在自己的函数体里再写一次 cfg。
+#[cfg(not(target_os = "android"))]
+pub async fn save_to_media(_handle: &AppHandle, _src: &Path, _name: &str) -> Result<String, String> {
+    Err(SAVE_MEDIA_NO_DIALOG.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,7 +195,53 @@ mod tests {
         assert_eq!(
             obj["body"].as_str(),
             Some("发来了一条消息"),
-            "body 钉字面：改文案必须显式改这条测试（同 SAVE_NOT_ON_ANDROID 的钉法）"
+            "body 钉字面：改文案必须显式改这条测试（同本模块 SAVE_MEDIA_* 的常量表纪律）"
         );
+    }
+
+    /// placement 字面值 ↔ 成品句的唯一一张表（spec §5.1）。Kotlin 的 SaveRules 只可能回这两个
+    /// 拼法；其余一律 None → 调用方拿「手机拒绝了」那句——空对象、错拼、大小写不同都算「没存成」。
+    #[test]
+    fn save_media_copy_table_is_the_two_placements_only() {
+        assert_eq!(save_media_copy("downloads"), Some(SAVE_MEDIA_DOWNLOADS));
+        assert_eq!(save_media_copy("app_dir"), Some(SAVE_MEDIA_APP_DIR));
+        for bad in ["", "Downloads", "downloads/", "app-dir", "unknown"] {
+            assert_eq!(save_media_copy(bad), None, "「{bad}」不在表上");
+        }
+    }
+
+    #[test]
+    fn save_media_strings_are_distinct_and_carry_no_path_shape() {
+        let all = [
+            SAVE_MEDIA_DOWNLOADS,
+            SAVE_MEDIA_APP_DIR,
+            SAVE_MEDIA_FAILED,
+            SAVE_MEDIA_NO_DIALOG,
+        ];
+        // 两两比对（上三角，不拿某句和它自己比——四句必须互不相同）。
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                assert_ne!(all[i], all[j], "第 {i} 句与第 {j} 句不该同文");
+            }
+            // 文案里不出现路径分隔符与异常原文的形状（spec §9：上屏的只有固定中文）。
+            assert!(
+                !all[i].contains('/') && !all[i].contains(':'),
+                "文案不该带路径: {}",
+                all[i]
+            );
+        }
+    }
+
+    /// 跨语言边界的键名是协议：Kotlin `parseArgs` 关着 FAIL_ON_UNKNOWN_PROPERTIES，键拼错不报错，
+    /// Jackson 只按字段名填——`lateinit` 拿不到值就在 resolve 之前抛，症状是无声失败。
+    /// 这里钉**序列化字节**：键必须恰好是 `src`、`name`（与 Kotlin SaveToMediaArgs 同名），顺序是声明序。
+    #[test]
+    fn save_to_media_args_serializes_to_exact_src_name_keys() {
+        let json = serde_json::to_string(&SaveToMediaArgs {
+            src: "/a/blobs/c/d.bin".into(),
+            name: "d.bin".into(),
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"src":"/a/blobs/c/d.bin","name":"d.bin"}"#);
     }
 }
