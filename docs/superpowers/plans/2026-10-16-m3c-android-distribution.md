@@ -153,7 +153,7 @@ class ShareRulesTest {
   @Test
   fun safeNameMakesPathTraversalImpossibleRatherThanRefusingIt() {
     // 斜杠/反斜杠/冒号被丢弃，点号是白名单字符——穿越「拼不出来」，这是设计性质，不是漏判。
-    assertEquals("........passwd", ShareRules.safeName("../../passwd"))
+    assertEquals("....passwd", ShareRules.safeName("../../passwd"))
     assertFalse(ShareRules.safeName("/a/../../b.txt").contains("/"))
     assertFalse(ShareRules.safeName("content://x/y").contains(":"))
   }
@@ -193,7 +193,7 @@ class ShareRulesTest {
 }
 ```
 
-测试与实现的对应关系只有一条需要说明：`safeName` 是**丢弃非白名单字符**，不是「检出非法就返回空」。所以 `"../../passwd"` 净化后是 `"........passwd"`——点号本身合法，斜杠没了，穿越拼不出来。返回 `""` 的条件只有一个：过滤后不含任何字母数字（纯点、纯符号、空白、null）。这让「净化后必可安全拼接」成为可单测的性质，而不是靠 if 分支拒绝。
+测试与实现的对应关系只有一条需要说明：`safeName` 是**丢弃非白名单字符**，不是「检出非法就返回空」。所以 `"../../passwd"` 净化后是 `"....passwd"`——点号本身合法，斜杠没了，穿越拼不出来。返回 `""` 的条件只有一个：过滤后不含任何字母数字（纯点、纯符号、空白、null）。这让「净化后必可安全拼接」成为可单测的性质，而不是靠 if 分支拒绝。
 
 - [ ] **Step 2: 跑测试，确认它因为「类不存在」而失败**
 
