@@ -273,6 +273,14 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.saveTo(id, dest))
       return r.ok
     },
+    // 手机的「存到手机」。成功句交给 onPlaced（Conversation 拿它写 notice），失败由 attempt 写 notice。
+    // 这里**不**调 setNotice：一次动作只有一处写 notice，成功走调用方、失败走 attempt——两处都写
+    // 就会出现「成功后闪一下旧错误」。
+    async saveToMedia(id, onPlaced) {
+      const r = await attempt(() => ipc.saveToMedia(id))
+      if (r.ok && onPlaced) onPlaced(r.value)
+      return r.ok
+    },
     // —— M5 局域网面动作（九个命令的前端对手；文案单源仍在 Rust 表里）
     async lanScan() {
       S.setLanScanning(state, true)

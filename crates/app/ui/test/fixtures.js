@@ -7,6 +7,7 @@ export const CIRCLE = (extra = {}) => ({
   hostname: 'dev-1',
   virtualIpv4: '10.126.10.1',
   platform: 'macos',
+  saveMode: 'dialog',
   currentCode: 'ABCDEF',
   recovered: false,
   errorCopy: null,

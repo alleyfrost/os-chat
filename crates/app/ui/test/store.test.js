@@ -25,6 +25,7 @@ function fakeIpc(over = {}) {
     outboxList: () => Promise.resolve([OUT('o9', 'dev-9')]),
     outboxRetry: () => Promise.resolve(null),
     saveTo: () => Promise.resolve(null),
+    saveToMedia: () => Promise.resolve('已存到系统「下载」'),
     // —— M5：lan_* 的静默默认成功回包。返回形状逐字对齐 commands.rs 的 lan_* 签名。
     lanScan: () => Promise.resolve([]),
     lanPeers: () => Promise.resolve([]),
@@ -251,6 +252,32 @@ test('saveTo 把保存面板给的绝对路径原样出界', async () => {
   assert.equal(ok, true)
   assert.equal(s.state.notice, null)
   assert.deepEqual(seen, [['i1', '/Users/me/Downloads/x.pdf']])
+})
+
+test('saveToMedia 把 Rust 的成品句交给 onPlaced，成功路径自己不再写 notice', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    saveToMedia: (id) => { calls.push(id); return Promise.resolve('已存到系统「下载」') },
+  })
+  const s = createStore(ipc)
+  const placed = []
+  const ok = await s.saveToMedia('i1', (copy) => placed.push(copy))
+  assert.equal(ok, true)
+  assert.deepEqual(calls, ['i1'])
+  assert.deepEqual(placed, ['已存到系统「下载」'], '成品句原样交出，前端不改写（裁决 3）')
+  assert.equal(s.state.notice, null, 'store.saveToMedia 自己不写 notice——写那句是调用方（Conversation）的动作')
+})
+
+test('saveToMedia 失败时 notice 是那句人话，且不叫 onPlaced', async () => {
+  const { ipc } = fakeIpc({
+    saveToMedia: () => Promise.reject('手机拒绝了这次保存——请重试，或先在收件箱里删除这条'),
+  })
+  const s = createStore(ipc)
+  const placed = []
+  const ok = await s.saveToMedia('i1', (copy) => placed.push(copy))
+  assert.equal(ok, false)
+  assert.deepEqual(placed, [], '失败不能也叫 onPlaced——那会把成功句贴在失败后面')
+  assert.equal(s.state.notice, '手机拒绝了这次保存——请重试，或先在收件箱里删除这条')
 })
 
 test('dismissBanner 只关横幅，不碰别的状态', async () => {

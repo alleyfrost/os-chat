@@ -32,13 +32,15 @@ test('applyCircle 合并 lanError：有则显人话，缺省 null 覆盖回正�
   assert.equal(s.circle.lanError, null, '降级恢复后事件覆盖回 null——一处口径随 circle_status 走')
 })
 
-test('applyCircle 合并 saveBlocked：Android 有这句，缺省 null 覆盖回正常（M3a §4）', () => {
+test('applyCircle 合并 saveMode：media/dialog/null 三态原样进状态（M3c §5.1）', () => {
   const s = initialState()
-  assert.equal(s.circle.saveBlocked, null, '初始态必须无屏蔽（桌面缺省）')
-  applyCircle(s, CIRCLE({ saveBlocked: '本机不支持另存到公共目录——文件保留在收件箱（应用私有目录）里，导出到系统目录要等后续版本' }))
-  assert.equal(s.circle.saveBlocked, '本机不支持另存到公共目录——文件保留在收件箱（应用私有目录）里，导出到系统目录要等后续版本')
-  applyCircle(s, CIRCLE({ saveBlocked: null }))
-  assert.equal(s.circle.saveBlocked, null, '桌面重推要把屏蔽位覆盖掉')
+  assert.equal(s.circle.saveMode, null, '初始态没有出口（Rust 还没推）')
+  applyCircle(s, CIRCLE({ saveMode: 'media' }))
+  assert.equal(s.circle.saveMode, 'media')
+  applyCircle(s, CIRCLE({ saveMode: 'dialog' }))
+  assert.equal(s.circle.saveMode, 'dialog', '重推要把出口形态换掉，不是取或')
+  applyCircle(s, CIRCLE({ saveMode: null }))
+  assert.equal(s.circle.saveMode, null, '未知平台两个出口都收掉')
 })
 
 test('applyPeers 全量替换且不重排（排序是 Rust 侧唯一职责）', () => {

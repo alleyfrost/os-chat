@@ -48,14 +48,18 @@ function snippet(raw) {
 }
 
 async function saveAs(row) {
-  // M3a spec §4：入口态由 Rust 下发的 saveBlocked 决定——前端不判平台、不写文案（裁决 3）。
-  // 在场就只出 notice 不弹系统选择器（「不弹选择器」是 spec 明写口径）。
-  if (state.circle.saveBlocked) {
-    store.setNoticeText(state.circle.saveBlocked)
+  // M3c（spec §5.1）：出口形态由 Rust 的 saveMode 决定，前端不判平台、不写文案（裁决 3）。
+  // media → save_to_media（成品句上屏）；dialog → 保存面板 + save_to；null → 一句兜底。
+  if (state.circle.saveMode === 'media') {
+    await store.saveToMedia(row.id, (copy) => store.setNoticeText(copy))
     return
   }
-  const dest = await host.chooseDest(row.fileName || row.id)
-  if (dest) await store.saveTo(row.id, dest)
+  if (state.circle.saveMode === 'dialog') {
+    const dest = await host.chooseDest(row.fileName || row.id)
+    if (dest) await store.saveTo(row.id, dest)
+    return
+  }
+  store.setNoticeText('这台设备没有可用的另存出口')
 }
 
 async function removeOne(it) {
@@ -99,7 +103,7 @@ async function removeOne(it) {
           </div>
 
           <span v-if="it.dir !== 'in'" :class="`chip ${chipClass(it.row)}`">{{ chipText(it.row, it.dir) }}</span>
-          <button v-else-if="it.row.hasBlob" class="act" @click="saveAs(it.row)">另存到…</button>
+          <button v-else-if="it.row.hasBlob" class="act" @click="saveAs(it.row)">{{ state.circle.saveMode === 'media' ? '存到手机' : '另存到…' }}</button>
           <span v-else></span>
 
           <button
