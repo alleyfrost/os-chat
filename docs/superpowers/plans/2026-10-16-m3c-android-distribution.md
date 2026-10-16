@@ -2056,8 +2056,8 @@ git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设
 ### Task 9: Kotlin 同车修复 —— §7.3 (a) 服务不自建通知 / (d) 通知权限运行时申请 / (g) 服务有日志
 
 **Files:**
-- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/KeepAliveService.kt`（`:2` 那句口径、`:18-26` 的 `onStartCommand`、`:69-72` 的 `companion`）
-- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt`（`:42-50` 的 `load`、`:118-122` 的 `companion`）
+- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/KeepAliveService.kt`（文件头 `:2` 那句口径、`onStartCommand`（现 `:22-26`）、`companion object`（现 `:69-72`））
+- Modify: `crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt`（`load`（现 `:55-63`）、`companion object`（现 `:206-210`））
 
 **Interfaces:**
 - Consumes: 无（这一格不改任何跨语言键名；`setKeepAlive` 的入参键仍是 `on`，Task 10 才钉它）。
@@ -2067,7 +2067,7 @@ git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设
 
 - [ ] **Step 1: `(a)` + `(g)` —— `KeepAliveService.onStartCommand` 的空 intent 分支、`startForeground` 的捕获、以及 TAG**
 
-把 `:18-26` 那一整段换成：
+把 `onStartCommand` 那**一个函数**（`:22-26`，`class` 声明在 `:18`、`onBind` 在 `:20`，**两条都不许动**——计划初稿把这段写成 `:18-26` 是错的复量，照它替换会把类头和 `onBind` 一起换掉）整段换成：
 
 ```kotlin
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -2118,13 +2118,16 @@ git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设
 
 - [ ] **Step 3: `(d)` —— `PlatformPlugin.load` 里申请 `POST_NOTIFICATIONS`**
 
-`PlatformPlugin.kt` 补两条 import（`android.Manifest`、`android.content.pm.PackageManager`），`load`（`:42-50`）在渠道块**之后**加：
+`PlatformPlugin.kt` 补两条 import（按本文件的 ASCII 序：`android.Manifest` 放在 `android.app.Activity` **之前**，`android.content.pm.PackageManager` 放在 `android.content.Intent` 与 `android.os.Build` 之间），`load`（`:55-63`）在渠道块**之后**加：
 
 ```kotlin
     // §7.3(d)：API 33 起 manifest 里那条 POST_NOTIFICATIONS 只是「我要用」，不弹授权框就一条通知都不出（L-4）。
-    // 只发一次请求、不接结果：框架的 Plugin 基类没有 onRequestPermissionsResult 的派发面（本轮读过 Plugin.kt 全文），
-    // 而壳里的 generated/PermissionHelper 只有 hasPermissions/hasDefinedPermissions 这类**查**的口子、没有**要**的口子，
-    // 所以走 Activity 的平台 API 直发。装机是 API 31，这一支今天不触发 ⇒ U67 按「登记档」判，不写 PASS。
+    // 为什么走 Activity 平台 API 直发、不用框架那套：Plugin.requestPermissions(invoke)（Plugin.kt:293）与
+    // PluginHandle.requestPermissions(invoke, permissions, callbackName)（PluginHandle.kt:70）都**要一发 JS Invoke**
+    // 加 @TauriPlugin(permissions=[...]) 的别名表才起得来——这一发是 load() 里主动要的，没有 invoke 传进去。
+    // 壳里的 PermissionHelper 通读四条是 hasPermissions / hasDefinedPermission / hasDefinedPermissions /
+    // getUndefinedPermissions，全是**查**的口子，没有**要**的口子。所以只发一次请求、不接结果。
+    // 装机是 API 31，这一支今天不触发 ⇒ U67 按「登记档」判，不写 PASS。
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
         PackageManager.PERMISSION_GRANTED
@@ -2133,7 +2136,7 @@ git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设
     }
 ```
 
-`companion`（`:118-122`）加一行：
+`companion object`（`:206-210`）加一行：
 
 ```kotlin
     private const val NOTIFY_PERM_REQ = 4_712
