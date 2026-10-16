@@ -2181,21 +2181,21 @@ git commit -m "fix(m3c): §7.3(a)(d)(g) 落码——空 intent 不再自建常�
 ### Task 10: Rust 同车修复 —— §7.3 (b) 回前台重发 / (c) `on` 键的字节钉测
 
 **Files:**
-- Modify: `crates/app/src/lib.rs`（`:193` 那个 `app.run(move |handle, event| {` 闭包的开头）
+- Modify: `crates/app/src/lib.rs`（`:197` 那个 `app.run(move |handle, event| {` 闭包的开头）
 - Modify: `crates/app/src/platform.rs`（`KeepAliveArgs` 的 cfg 形状 + `#[cfg(test)]` 新增一条字节断言）
 
 **Interfaces:**
 - Consumes: `app::state::AppState` 的 `has_hub()` / `error()`（`supervisor.rs:147-150` 已在用这一对）、`platform::keep_alive_desired` / `platform::set_keep_alive`、android 分支已有的 `slot_for_run`（`lib.rs:87`）。
 - Produces: 无新接口——这一格只是把**已有**的 `set_keep_alive(desired)` 多接一个生命周期事件，并给已有的键名加一条钉测。
 
-**为什么是 `RunEvent::WindowEvent { event: WindowEvent::Resumed }` 而不是 `RunEvent::Resumed`（这一格最容易踩空，先把证据摆全）**：`tauri-2.12.2/src/app.rs` 里两个 `Resumed` 是**不同的事件**——
+**为什么是 `RunEvent::WindowEvent { event: WindowEvent::Resumed }` 而不是 `RunEvent::Resumed`（这一格最容易踩空，先把证据摆全）**：`tauri-2.12.3/src/app.rs`（lock 版本，本轮逐行复量）里两个 `Resumed` 是**不同的事件**——
 - `RunEvent::Resumed`（`app.rs:252`）的文档是「Sent if the event loop is being resumed」，它由 `StartCause::Poll` 驱动（`app.rs:2750` 那一支从 `RuntimeRunEvent::Resumed` 映射），也就是**事件循环每轮空转都会发一次**。挂上去就是本档红线的那条「不要定时器轮询」，而且它在桌面也发。
 - `WindowEvent::Resumed`（`app.rs:169`）的文档逐字写着：**「Android: This is triggered by `onResume` method of the Activity. The first `onResume()` is ignored to match the iOS implementation, since that is called on activity creation.」** ⇒ 它只在**真正回到前台**时发，且冷启动那一发被框架自己吞掉了——这正好与 `supervisor.rs:147` 那次 bootstrap 调用互补（装配那一发负责首启，这一发负责回前台），不会重复发。
 - 它是 `#[cfg(mobile)]` 的变体（`app.rs:168` 那行注解），桌面**根本不存在这个变体** ⇒ 整块必须 `#[cfg(target_os = "android")]`，不许裸写。
 
 - [ ] **Step 1: `(c)` 先 RED —— 把 `on` 键钉成线上字节**
 
-`platform.rs` 现在 `KeepAliveArgs` 是 `#[cfg(target_os = "android")]` 的（文件顶部那两条 `use serde::Serialize;` / `use tauri::Manager;` 同样带 cfg），所以桌面上这个结构体**不存在**、测试写不出来。先把它改成不分平台的形状（属性从 `#[cfg(...)]` 换成 `#[cfg_attr(not(...), allow(dead_code))]`——桌面上它只是没人用，不是不该存在）：
+`platform.rs` 现在 `KeepAliveArgs` 是 `#[cfg(target_os = "android")]` 的（`:43-46`），所以桌面上这个结构体**不存在**、测试写不出来。先把它改成不分平台的形状（属性从 `#[cfg(...)]` 换成 `#[cfg_attr(not(...), allow(dead_code))]`——桌面上它只是没人用，不是不该存在）：
 
 ```rust
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -2205,7 +2205,7 @@ struct KeepAliveArgs {
 }
 ```
 
-并把文件顶部的 `#[cfg(target_os = "android")] use serde::Serialize;` 改成**不带 cfg** 的 `use serde::Serialize;`（`tauri::Manager` 那条保持带 cfg——它只在 android 那两只函数里用）。
+`use serde::Serialize;` **今天已经不带 cfg**（`platform.rs:12`，本轮复量：文件顶部唯一带 cfg 的是 `:13-14` 那条 `use tauri::Manager;`）——所以这一格什么都不用改，只要别把它「顺手」加上 cfg：结构体一旦不分平台，`Serialize` 就必须跟着不分平台，否则桌面编译缺 trait。`tauri::Manager` 那条保持带 cfg（它只在 android 那两只函数里用）。
 
 然后写测试（RED 的读数：现在跑的是绿，因为键名今天就叫 `on`——**这条测试不是要抓今天的错，是抓「改天改名就静默降级」那一格**，所以它的 RED 用「把字段临时改成 `on2` 看它红不红」验一次，改回来再交）：
 
@@ -2249,7 +2249,7 @@ Expected: 全绿、0 warning；相对 Task 0 基线**净增 1**（`keep_alive_ar
 
 - [ ] **Step 3: `(b)` —— run 闭包里加回前台那一发**
 
-`lib.rs:193` 那一行之后、`if let tauri::RunEvent::Exit = event {`（`:194`）**之前**插入整块：
+`lib.rs:197` 那一行之后、`if let tauri::RunEvent::Exit = event {`（`:198`）**之前**插入整块：
 
 ```rust
         // §7.3(b)：set_keep_alive 的三个调用点（装配轮 supervisor.rs:147、退圈 commands.rs:471、
@@ -2278,9 +2278,9 @@ Expected: 全绿、0 warning；相对 Task 0 基线**净增 1**（`keep_alive_ar
 ```
 
 三点都是踩过坑的形状，逐条钉住：
-1. **`slot_for_run` 已经在闭包里**（`:87` 克隆、`:206` 的 Exit 分支用它）——不要新造句柄、不要改成 `handle.state::<AppState>()` 二次查表（`lib.rs:79-81` 那段可见性纪律原话）。
+1. **`slot_for_run` 已经在闭包里**（`:87` 克隆、`:210` 的 Exit 分支用它）——不要新造句柄、不要改成 `handle.state::<AppState>()` 二次查表（`lib.rs:79-81` 那段可见性纪律原话）。
 2. **`drop(slot)` 必须在 `set_keep_alive` 之前**：那只函数内部 `tauri::async_runtime::spawn`，不阻塞，但持锁跨一次 IPC 投递是没必要的暴露面。
-3. **`handle` 直接传**，不写 `&handle`（闭包参数已经是 `&AppHandle`；`:198` 那句写 `&handle` 是 deref  coercion 侥幸过，本档新代码不留这个歧义形状——既有那一行**不改**，改了会让 Exit 分支的 diff 与这一格混在一起）。
+3. **`handle` 直接传**，不写 `&handle`（闭包参数已经是 `&AppHandle`；`:202` 那句写 `&handle` 是 deref  coercion 侥幸过，本档新代码不留这个歧义形状——既有那一行**不改**，改了会让 Exit 分支的 diff 与这一格混在一起）。
 
 - [ ] **Step 4: 双平台编译门**
 
