@@ -44,14 +44,22 @@ case "$APK" in
   *-unsigned*) echo "产物是未签名包：$APK —— signingConfig 没接上（看 build.gradle.kts 的 ksReady 与 gradle 那句 error）"; exit 1;;
 esac
 "$APKSIGNER" verify "$APK"
-# 指纹（spec §6.2 断言 3）：apksigner 那侧的标签今天读作「certificate SHA-256 digest:」，
-# fixture 那侧是 keytool 的 SHA256: 行归一化来的小写无冒号十六进制——两边同一串字节这一件事**没有读数**，
-# 所以先把两行并排打出来核对，再比。标签变了就红给人话，不许静默过。
+# 指纹（spec §6.2 断言 3）。**实测标签带签名方案前缀**：build-tools 37.0.0 打的是
+#   `V2 Signer: certificate SHA-256 digest: <hex>`
+# 行首直接是 `certificate` 的那个形状今天不存在（首发 release 实跑读到的就是带前缀这一种）。
+# fixture 那侧是 keytool 的 SHA256: 行归一化来的小写无冒号十六进制；**并排复量的结果是两边逐字相同**
+# （2026-10-16 首发实跑，同一串 64 位十六进制），所以放宽的只是抽取式的前缀，**值一位都没放宽**。
+# 前缀写成 `.*` 而不是钉死 `V2 Signer:`：真实那截里带一个冒号（`V2 Signer:`），`[^:]*` 吃不过去——
+# 抽取式实测错过一次就是这个原因。若多方案各打一行（V2+V3）就交给下面的「恰好一行」计数红给人话，
+# 那时取哪一份要重新判，不许静默选第一行。
 PRINCERTS=$("$APKSIGNER" verify --print-certs "$APK" || true)
 test -n "$PRINCERTS" || { echo "apksigner --print-certs 没出东西，签名读数无法判"; exit 1; }
-FP=$(sed -nE 's/^[[:space:]]*certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\1/p' <<<"$PRINCERTS" | tr -d ':' | tr 'A-Z' 'a-z')
+FP=$(sed -nE 's/^.*certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\1/p' <<<"$PRINCERTS" | tr -d ':' | tr 'A-Z' 'a-z')
+# 空串必须单独红：`grep -c '' <<<""` 数出 1 行，只看行数的话抽取失败会一路走到「指纹不符」那句，
+# 把人引向「有人换了 keystore」——而真实原因可能是标签又变了（首发实跑就是这么错的，别让它再骗一次）。
+test -n "$FP" || { echo "apksigner 的输出里一行 certificate SHA-256 digest 都没读到——标签形状变了，原始输出照抄如下："; echo "$PRINCERTS"; exit 1; }
 test "$(grep -c '' <<<"$FP" || true)" = 1 \
-  || { echo "apksigner 的输出里恰好要有一行 certificate SHA-256 digest，实际读到：" ; echo "$PRINCERTS"; exit 1; }
+  || { echo "apksigner 的输出里 certificate SHA-256 digest 恰好只能有一行（多签名方案各打一行时取哪份要重新判），实际读到：" ; echo "$PRINCERTS"; exit 1; }
 WANT=$(tr -d '[:space:]' < scripts/m3/release-signer-fixture.txt)
 echo "指纹并排：apksigner=$FP fixture=$WANT"
 test "$FP" = "$WANT" \
@@ -92,7 +100,9 @@ else
   find crates/app/gen/android/app/build/outputs/mapping -maxdepth 3 -type f 2>/dev/null | head -10
 fi
 if [ -n "$MAP" ]; then
-  echo "mapping.txt 里反射按名字找的那三段原文（名字被改即反射失联，`on -> a` 这种就是坏了）："
+  # **单引号**：双引号串里的反引号是命令替换，第一跑那句 `` `on -> a` `` 真被当成命令执行了
+  # （stderr 打「on: command not found」，读数本身没坏——R8 的判据靠的是上面 mapping.txt 的在场，不是这一行文案）。
+  echo 'mapping.txt 里反射按名字找的那三段原文（名字被改即反射失联，on -> a 这种就是坏了）：'
   grep -A6 -E '^(com\.oschat\.app\.(KeepAliveArgs|NotifyArgs)|app\.tauri\.plugin\.Plugin) ->' "$MAP" || echo "  三个类头一条都没命中——把 mapping.txt 的头 50 行抄进 acceptance 再判"
 fi
 

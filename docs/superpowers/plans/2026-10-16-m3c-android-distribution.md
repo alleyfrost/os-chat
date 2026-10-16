@@ -3047,14 +3047,22 @@ case "$APK" in
   *-unsigned*) echo "产物是未签名包：$APK —— signingConfig 没接上（看 build.gradle.kts 的 ksReady 与 gradle 那句 error）"; exit 1;;
 esac
 "$APKSIGNER" verify "$APK"
-# 指纹（spec §6.2 断言 3）：apksigner 那侧的标签今天读作「certificate SHA-256 digest:」，
-# fixture 那侧是 keytool 的 SHA256: 行归一化来的小写无冒号十六进制——两边同一串字节这一件事**没有读数**，
-# 所以先把两行并排打出来核对，再比。标签变了就红给人话，不许静默过。
+# 指纹（spec §6.2 断言 3）。**实测标签带签名方案前缀**：build-tools 37.0.0 打的是
+#   `V2 Signer: certificate SHA-256 digest: <hex>`
+# 行首直接是 `certificate` 的那个形状今天不存在（首发 release 实跑读到的就是带前缀这一种）。
+# fixture 那侧是 keytool 的 SHA256: 行归一化来的小写无冒号十六进制；**并排复量的结果是两边逐字相同**
+# （2026-10-16 首发实跑，同一串 64 位十六进制），所以放宽的只是抽取式的前缀，**值一位都没放宽**。
+# 前缀写成 `.*` 而不是钉死 `V2 Signer:`：真实那截里带一个冒号（`V2 Signer:`），`[^:]*` 吃不过去——
+# 抽取式实测错过一次就是这个原因。若多方案各打一行（V2+V3）就交给下面的「恰好一行」计数红给人话，
+# 那时取哪一份要重新判，不许静默选第一行。
 PRINCERTS=$("$APKSIGNER" verify --print-certs "$APK" || true)
 test -n "$PRINCERTS" || { echo "apksigner --print-certs 没出东西，签名读数无法判"; exit 1; }
-FP=$(sed -nE 's/^[[:space:]]*certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\1/p' <<<"$PRINCERTS" | tr -d ':' | tr 'A-Z' 'a-z')
+FP=$(sed -nE 's/^.*certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\1/p' <<<"$PRINCERTS" | tr -d ':' | tr 'A-Z' 'a-z')
+# 空串必须单独红：`grep -c '' <<<""` 数出 1 行，只看行数的话抽取失败会一路走到「指纹不符」那句，
+# 把人引向「有人换了 keystore」——而真实原因可能是标签又变了（首发实跑就是这么错的，别让它再骗一次）。
+test -n "$FP" || { echo "apksigner 的输出里一行 certificate SHA-256 digest 都没读到——标签形状变了，原始输出照抄如下："; echo "$PRINCERTS"; exit 1; }
 test "$(grep -c '' <<<"$FP" || true)" = 1 \
-  || { echo "apksigner 的输出里恰好要有一行 certificate SHA-256 digest，实际读到：" ; echo "$PRINCERTS"; exit 1; }
+  || { echo "apksigner 的输出里 certificate SHA-256 digest 恰好只能有一行（多签名方案各打一行时取哪份要重新判），实际读到：" ; echo "$PRINCERTS"; exit 1; }
 WANT=$(tr -d '[:space:]' < scripts/m3/release-signer-fixture.txt)
 echo "指纹并排：apksigner=$FP fixture=$WANT"
 test "$FP" = "$WANT" \
@@ -3095,7 +3103,9 @@ else
   find crates/app/gen/android/app/build/outputs/mapping -maxdepth 3 -type f 2>/dev/null | head -10
 fi
 if [ -n "$MAP" ]; then
-  echo "mapping.txt 里反射按名字找的那三段原文（名字被改即反射失联，`on -> a` 这种就是坏了）："
+  # **单引号**：双引号串里的反引号是命令替换，第一跑那句 `` `on -> a` `` 真被当成命令执行了
+  # （stderr 打「on: command not found」，读数本身没坏——R8 的判据靠的是上面 mapping.txt 的在场，不是这一行文案）。
+  echo 'mapping.txt 里反射按名字找的那三段原文（名字被改即反射失联，on -> a 这种就是坏了）：'
   grep -A6 -E '^(com\.oschat\.app\.(KeepAliveArgs|NotifyArgs)|app\.tauri\.plugin\.Plugin) ->' "$MAP" || echo "  三个类头一条都没命中——把 mapping.txt 的头 50 行抄进 acceptance 再判"
 fi
 
@@ -3123,13 +3133,23 @@ bash scripts/m3/android_apk_release.sh 2>&1 | tee /tmp/m3c-release-1.txt | tail 
 Expected: 第一次跑**允许**红在④的产物目录那一格（`release 产物目录不在位` + 紧跟的 `outputs/apk 下的全部 APK` 全量读数）。那时：**照那行读数改 `REL_DIR`（以及 variant 名若与 `universalRelease` 不符）后重跑**，不许放宽成通配。构建本身耗时明显长于 debug（R8 + release profile 的 cargo），红在④之前都属正常路径。
 其余每一格的红各归自己那一格：⑤ 报 keep 规则不在场 → 回 Task 11 Step 1；④ 报指纹不符 → 回 Task 11 Step 6 复量并排那两行；`分享的 <intent-filter> 应为恰好一条…0 条` → 说明第③步用的还是 Task 6 之前的壳配置，先复量 `AndroidManifest.xml` 在不在工作树里再重跑。
 
+**首发实跑的结局（2026-10-16/17，`/tmp/m3c-release-1.txt` 695 行 rc=1 → 修抽取式 → `/tmp/m3c-release-3.txt` 120 行 rc=0）**：
+- ②③ 一次跑通；④ 的产物目录**没有红**——`outputs/apk/universal/release/` 与 `merged_manifest/universalRelease/processUniversalReleaseMainManifest/AndroidManifest.xml` 都就是脚本钉的那两条，一字未改。
+- 真正红的是④的**指纹抽取式**（`指纹并排：apksigner=` 空 + 「与 fixture 不符」），原因不是换 keystore：`--print-certs` 实测打 **`V2 Signer: certificate SHA-256 digest: …`**，带前缀那截里含冒号。按旁路实测（同一发 APK、同一把 apksigner）两边字节**逐字相同**，于是只放宽抽取式前缀、并补 `test -n "$FP"` 那条独立红（`grep -c '' <<<""` 数 1 的假过就是那句误报的成因）。变异复量四条：真输出→等于 fixture；标签换成 SHA-1→FP 空且新判据红；V2+V3 双行→计数 2 红；`1234:5678:ABCD`→归一化 `12345678abcd`。
+
 - [ ] **Step 5: 全绿 + 读数归档（临时，正式归档在 Task 16）**
 
 ```bash
-grep -nE 'R8|指纹并排|service 声明|share filter|uses-permission|MM=|PASS' /tmp/m3c-release-1.txt | tail -20
+grep -nE 'R8|指纹并排|service 声明|share filter|uses-permission|MM=|PASS' /tmp/m3c-release-3.txt | tail -20
 ```
 
 Expected: 六行判据齐、末行 `M3c RELEASE GATE PASS`。**`R8 跑过` 还是 `没有产出 mapping.txt` 这一条是 spec §6.4 「必须先复量」那一格的答案**——当场抄进 ledger，Task 15 回填 spec 时用它，不许回头改脚本凑成想要的那一边。
+
+**实跑读数（第三发，全绿那一发；Task 15 回填与 Task 16 的 U68 就以这几行为事实）**：
+- ④ `指纹并排：apksigner=ce61cf57…ebcd fixture=ce61cf57…ebcd`（64 位逐字相等）；`uses-permission 申请集（5 条）`；`service 声明 = <service android:name="com.oschat.app.KeepAliveService" android:exported="false" android:foregroundServiceType="remoteMessaging" />`；`share filter = …SEND…SEND_MULTIPLE…*/*…`；`intent-filter 总量读数：共 6 条`。
+- ⑤ **`R8 跑过`**：`outputs/mapping/universalRelease/mapping.txt` **13,249,889 B**（mtime 2026-10-16 23:27:13，第一发起的，后两发 gradle up-to-date 没重跑）⇒ `optimization{enable=true}` 等价于旧 `isMinifyEnabled=true` 这一格的答案是**跑**。`configuration.txt` 也在场（**45,572 B**），`keepattributes` 含 Annotation 的行数 **6**、`consumer-rules` 进合并列表的行数 **1**（tauri 那份 consumer-rules 确实传播进了 app 的合并配置）。
+- ⑤ mapping 里三个反射按名字找的类头**都没被改名**：`app.tauri.plugin.Plugin -> app.tauri.plugin.Plugin:`、`com.oschat.app.KeepAliveArgs -> com.oschat.app.KeepAliveArgs:`（`getOn`/`setOn` 原样）、`com.oschat.app.NotifyArgs -> com.oschat.app.NotifyArgs:`（`getTitle`/`getBody`/`setTitle`/`setBody` 原样）。`proguard-rules.pro` 按注解的 keep 命中数 **3**。
+- ⑥ `JNI 入口符号（Java_com_oschat_app_Rust*）= 22`、`内嵌 assets：APK 里的 libapp.so 命中 /index.html 次数 = 6`（与 debug 门同源同数）；`app-universal-release.apk` **59,101,138 B**、`target/aarch64-linux-android/release/libapp.so` **57,395,160 B**，包内那份与 target 那份 **sha256 相同**（`8d99e37f…b8d618`）——M3b 登记缺陷 ① 那个「APK 与断言字节错位」的现场在 release 侧不存在。
 
 - [ ] **Step 6: Commit**
 
