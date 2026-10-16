@@ -180,12 +180,22 @@ R8 改名或裁掉之后**编译不报错、门不报错**，症状是前台服�
 
 ```pro
 -keep @app.tauri.annotation.TauriPlugin class * { *; }
--keepclassmembers @app.tauri.annotation.Command class * { *; }
--keepclassmembers class * { @app.tauri.annotation.InvokeArg *; }
+-keep @app.tauri.annotation.InvokeArg class * { *; }
+-keepclasseswithmembers class * { @app.tauri.annotation.Command <methods>; }
+-keepattributes *Annotation*
 ```
 
-（`@InvokeArg` 那条保的是 Jackson 要按名字读的字段；三条都**不假设语法有效**，以 release 构建实际跑通为准，
-报错就按报错调，不许「看着像」就交。）
+（`@InvokeArg` 那条保的是 Jackson 要按名字读的字段。**注解在 keep 规则里写在哪一位决定它筛什么**：写在 `class` 之前筛**类注解**，
+写在成员类型之前筛**成员注解**；放错位的规则不报错、只是静默匹配空集。本档第一版正是错位的——
+`-keepclassmembers class * { @InvokeArg *; }` 与 `-keepclassmembers @Command class * { *; }` 两条都是死规则，
+依据是框架源码里的 `@Target`：`annotation/InvokeArg.kt:8` 是 `@Target(AnnotationTarget.CLASS)`（**只**能挂类，
+所以永远匹配不到成员），`annotation/PluginMethod.kt:8` 声明的 `annotation class Command` 无 `@Target`、我们的代码把它挂在方法上
+（所以 class 位匹配不到任何类）。这条教训在 Task 11 的评审轮才发现，已按上面的形状落码。）
+
+`-keepattributes *Annotation*` 与前三条是两回事：前三条管**收缩期怎么匹配**，这一条管**运行时反射能不能在 dex 里读到注解**
+（框架 `PluginManager` 用 `getAnnotations()`/`isAnnotationPresent` 扫）。AGP 9.3.1 的默认 proguard 配置里是否已经带同名规则，
+**今天没有读数**（release 尚未构建过），所以按双保险留着，并把「把 `default_proguard_files` 里那份的 `keepattributes` 行抄进 m3-acceptance」
+登记成 Task 13 首次 release 构建的取证点。
 
 **必须先复量的一格**：release 块今天写的是 `optimization { enable = true }`（AGP 9 的形状，`build.gradle.kts:41-51`），
 而 debug 块显式 `isMinifyEnabled = false`（`:33`）。`optimization.enable` 是否等价于旧的 `isMinifyEnabled = true`、
