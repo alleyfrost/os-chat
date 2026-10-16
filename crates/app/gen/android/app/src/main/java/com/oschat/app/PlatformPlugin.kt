@@ -8,11 +8,14 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.provider.MediaStore
 import android.util.Log
 import android.webkit.WebView
+import androidx.annotation.Keep
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.tauri.annotation.Command
@@ -21,11 +24,20 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 @InvokeArg
 class KeepAliveArgs {
   var on: Boolean = false
+}
+
+@Keep
+@InvokeArg
+class SaveToMediaArgs {
+  // src 由 Rust 侧给出，永远是收件库里的 blob 绝对路径；前端从不持有路径，也就不可能注入。
+  lateinit var src: String
+  lateinit var name: String
 }
 
 @InvokeArg
@@ -103,6 +115,70 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
       Log.w(TAG, "message notify rejected")
     }
     invoke.resolve(JSObject())
+  }
+
+  // 另存出向（spec §5.1）。两条写路返回同一个 placement 字符串；任何失败 resolve 空对象，
+  // 由 Rust 侧的 save_media_copy 判「没有 placement」→ 固定人话。这里不打异常原文（spec §8）。
+  @Command
+  fun saveToMedia(invoke: Invoke) {
+    val placement = try {
+      val args = invoke.parseArgs(SaveToMediaArgs::class.java)
+      val src = File(args.src)
+      if (!src.isAbsolute || !src.isFile) throw IllegalArgumentException("src is not a file")
+      // 显示名在跨语言边界前再净化一次：Rust 侧给的是库里的 blob 名，但这条命令的门不建立在「上游一定干净」上。
+      // capBytes 是字节口径的第二道：safeName 的 120 是 char 数，120 个 CJK 字能到 360 字节，
+      // 而文件系统给单个路径分量的上限是 255 字节——两条写路都在这个 name 上取用，所以只削一次。
+      val name = ShareRules.capBytes(ShareRules.safeName(args.name).ifEmpty { "oschat-file" })
+      val picked = SaveRules.placementFor(Build.VERSION.SDK_INT)
+      if (picked == SaveRules.PLACEMENT_DOWNLOADS) writeViaMediaStore(name, src)
+      else writeViaAppDir(name, src)
+      picked
+    } catch (e: Exception) {
+      Log.w(TAG, "media save rejected")
+      null
+    }
+    if (placement == null) {
+      invoke.resolve(JSObject())
+    } else {
+      val resp = JSObject()
+      resp.put("placement", placement)
+      invoke.resolve(resp)
+    }
+  }
+
+  // API 29+：进公共「下载」。IS_PENDING 先置 1，写完才置 0——中途失败就 delete，
+  // 不给公共目录留半截文件（MediaStore 的 IS_PENDING 行在此期间对其他应用不可见，不必担心露出残品）。
+  // MediaStore.Downloads 是 API 29 的类，minSdk 24 下 lint 会报 NewApi；这里的把关是运行时的
+  // SaveRules.placementFor(Build.VERSION.SDK_INT) 分支，不是编译期注解，因此不加 @RequiresApi。
+  private fun writeViaMediaStore(name: String, src: File) {
+    val resolver = activity.contentResolver
+    val values = ContentValues()
+    values.put(MediaStore.Downloads.DISPLAY_NAME, name)
+    values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+    values.put(MediaStore.Downloads.RELATIVE_PATH, SaveRules.RELATIVE_PATH)
+    values.put(MediaStore.Downloads.IS_PENDING, 1)
+    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+      ?: throw IllegalStateException("insert refused")
+    try {
+      val out = resolver.openOutputStream(uri) ?: throw IllegalStateException("no stream")
+      out.use { o -> src.inputStream().use { i -> i.copyTo(o) } }
+      values.clear()
+      values.put(MediaStore.Downloads.IS_PENDING, 0)
+      resolver.update(uri, values, null, null)
+    } catch (e: Exception) {
+      resolver.delete(uri, null, null)
+      throw e
+    }
+  }
+
+  // API 24–28：公共目录要 WRITE_EXTERNAL_STORAGE（我们不声明），退到应用外置目录——
+  // 这条路不需要任何权限，文件在「Android/data/com.oschat.app/files/Download/」里，文件管理器能到。
+  private fun writeViaAppDir(name: String, src: File) {
+    val dir = activity.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+      ?: throw IllegalStateException("no external dir")
+    if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("mkdirs failed")
+    val dest = File(dir, name)
+    dest.outputStream().use { o -> src.inputStream().use { i -> i.copyTo(o) } }
   }
 
   // Notification.Builder 的渠道形是 API 26 才有的构造，minSdk 24 必须分支（spec §4）。

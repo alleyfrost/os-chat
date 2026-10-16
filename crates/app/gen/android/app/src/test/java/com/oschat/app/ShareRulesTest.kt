@@ -2,6 +2,7 @@ package com.oschat.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShareRulesTest {
@@ -54,5 +55,28 @@ class ShareRulesTest {
     assertEquals("text", ShareRules.kindOf(null, false))
     assertEquals("none", ShareRules.kindOf("image/png", false))
     assertEquals("none", ShareRules.kindOf(null, true))
+  }
+
+  @Test
+  fun capBytesTrimsByUtf8BytesNotCharsAndKeepsTheExtension() {
+    // MAX_NAME 数的是 UTF-16 char，文件系统数的是 UTF-8 字节（单个路径分量上限 255）。
+    // 120 个 CJK 字能到 360 字节，disambiguate 追加 "-N" 只会更长 ⇒ 写侧落盘前按字节再削一次。
+    assertEquals(200, ShareRules.MAX_NAME_BYTES)
+    val cjk = "报告文件".repeat(ShareRules.MAX_NAME / 4) + ".txt"
+    assertEquals(364, cjk.toByteArray(Charsets.UTF_8).size)
+    val capped = ShareRules.capBytes(cjk)
+    assertTrue(capped.toByteArray(Charsets.UTF_8).size <= ShareRules.MAX_NAME_BYTES)
+    // 削的是茎名不是扩展名。
+    assertTrue(capped.endsWith(".txt"))
+    // 只删不增：削完的茎名仍是原茎名的前缀，且字母数字没被削没。
+    assertTrue(cjk.startsWith(capped.removeSuffix(".txt")))
+    assertTrue(capped.any { it.isLetterOrDigit() })
+    // 无扩展名的超长名同样封顶（ASCII 下字节数 == char 数）。
+    val plain = ShareRules.capBytes("x".repeat(300))
+    assertEquals(ShareRules.MAX_NAME_BYTES, plain.toByteArray(Charsets.UTF_8).size)
+    // 代理对不许劈开：削完剩下的必须是完整 emoji，不是半个字符。
+    assertEquals("🙂".repeat(ShareRules.MAX_NAME_BYTES / 4), ShareRules.capBytes("🙂".repeat(100)))
+    // 本来就在上限内的名字原样通过。
+    assertEquals("报告.txt", ShareRules.capBytes("报告.txt"))
   }
 }
