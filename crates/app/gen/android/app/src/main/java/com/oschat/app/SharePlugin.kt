@@ -66,7 +66,13 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     val files = JSONArray()
     val texts = mutableListOf<String>()
     var totalBytes = 0L
-    val taken = mutableSetOf<String>()
+    // taken 从**磁盘上已在的暂存名**起步，不是每次从空集开始（Task 5 评审 Important，正文原缺陷）：
+    // 上一发分享的成品可能还躺在输入框里没发出去，同名再暂存会把它的字节直接覆盖掉——
+    // 于是「附件 A」发出去的是内容 B。本壳在另一条写路上已经钉过同一条不变式
+    // （`PlatformPlugin.kt:188`「同名不截断重写」也是从 `dir.list()` 起步）。
+    // `list()` 返回 null（目录还不存在，即首次分享）时退化成空集：第一条名字反正撞不上。
+    val taken: MutableSet<String> =
+      File(activity.filesDir, SHARE_DIR_NAME).list()?.toMutableSet() ?: mutableSetOf()
     for ((index, uri) in uris.withIndex()) {
       val rawName = displayName(uri)
       // 顺序钉死：storedName → capBytes → disambiguate，绝不反过来、也不在 disambiguate 之后再 cap。
