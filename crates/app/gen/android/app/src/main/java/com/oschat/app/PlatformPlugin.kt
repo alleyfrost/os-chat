@@ -3,6 +3,7 @@
 // 唯一用到的 androidx 类是已在依赖里的 lifecycle-process（前台抑制）。
 package com.oschat.app
 
+import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,6 +12,7 @@ import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
@@ -59,6 +61,19 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
         NotificationChannel(MESSAGES_CHANNEL, "oschat 消息", NotificationManager.IMPORTANCE_DEFAULT)
           .apply { lockscreenVisibility = Notification.VISIBILITY_PRIVATE }
       )
+    }
+    // §7.3(d)：API 33 起 manifest 里那条 POST_NOTIFICATIONS 只是「我要用」，不弹授权框就一条通知都不出（L-4）。
+    // 为什么走 Activity 平台 API 直发、不用框架那套：Plugin.requestPermissions(invoke)（Plugin.kt:293）与
+    // PluginHandle.requestPermissions(invoke, permissions, callbackName)（PluginHandle.kt:70）都**要一发 JS Invoke**
+    // 加 @TauriPlugin(permissions=[...]) 的别名表才起得来——这一发是 load() 里主动要的，没有 invoke 传进去。
+    // 壳里的 PermissionHelper 通读四条是 hasPermissions / hasDefinedPermission / hasDefinedPermissions /
+    // getUndefinedPermissions，全是**查**的口子，没有**要**的口子。所以只发一次请求、不接结果。
+    // 装机是 API 31，这一支今天不触发 ⇒ U67 按「登记档」判，不写 PASS。
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+    ) {
+      activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_PERM_REQ)
     }
   }
 
@@ -205,6 +220,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
 
   companion object {
     private const val TAG = "oschat-platform"
+    private const val NOTIFY_PERM_REQ = 4_712
     const val MESSAGES_CHANNEL = "oschat_messages"
     val MSG_ID = AtomicInteger(1)
   }
