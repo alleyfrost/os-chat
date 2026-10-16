@@ -367,7 +367,8 @@ pub async fn outbox_retry(
 /// 检查两道：`blob_source`（纯函数）+ `outside_data_dir`（解析后再比，要读文件系统，见其注释）；Step 1 各有表。
 #[tauri::command]
 pub async fn save_to(state: State<'_, AppState>, id: String, dest: String) -> Result<(), String> {
-    // M3a spec §4：Android 上另存无出口。UI 入口已灰，这里兜底——绕过界面的调用拿同一句话。
+    // M3c spec §5.1：Android 的另存出口换成了 `save_to_media`（写系统位置），这条只剩桌面保存面板那条路。
+    // 门留着是为了绕过界面的直接调用拿到同一句话，不是为了把手机用户挡在外面。
     if std::env::consts::OS == "android" {
         return Err(SAVE_TO_DESKTOP_ONLY.to_string());
     }
