@@ -23,4 +23,12 @@ const app = createApp(App)
 app.provide('store', store)
 app.provide('host', host)
 app.mount('#root')
+// M3c（spec §3）：分享入向的唯一 JS 入口，只注这一个（host.js 的注入缝纪律不变）。
+// Kotlin 那一发脚本是 `(function(){ if (window.__oschatShare) { window.__oschatShare(payload); return true } return false })()`
+// ——**ack 的判据是「钩子存在」，由 Kotlin 自己 return true**，不是本函数的返回值：
+// 回 false、回 undefined 都不影响它清槽，所以这里不装成 ACK。收到 true 才清挂起槽；
+// 钩子还没注上（冷启动）时那一发留在槽里，由 store.start() 里的 pending_share 取一次。
+window.__oschatShare = (payload) => {
+  void store.shareArrived(payload)
+}
 store.start()

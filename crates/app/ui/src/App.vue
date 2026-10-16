@@ -4,6 +4,7 @@ import { computed, inject, watch } from 'vue'
 import Scene from './Scene.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
+import ShareSheet from './ShareSheet.vue'
 
 const store = inject('store')
 const host = inject('host')
@@ -96,6 +97,9 @@ watch(
     </div>
 
     <Scene />
+
+    <!-- M3c：分享意图的「要发给谁」。z 11/12 压在抽屉(10)之上、既有浮层(20)之下。 -->
+    <ShareSheet />
 
     <!-- 点外部关抽屉：窄屏那 30px 场景边就是这条出口（z 9 在抽屉 10 之下、浮层 8 之上）。 -->
     <div v-if="state.active !== null" class="scrim scrim--drawer" @click="store.closePanel()"></div>

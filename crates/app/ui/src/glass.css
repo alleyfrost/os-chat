@@ -602,6 +602,109 @@ button.primary {
 .drawer-body,
 .drawer-foot { background: var(--panel-deep); }
 
+/* M3c 分享面：scrim 11 / sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，
+   与 drawer 那对（9/10）同一层差规则。 */
+.share-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 11;
+  background: rgba(6, 10, 24, 0.42);
+}
+
+/* 表面（半透明底 + 高光内描边 + 柔阴影）由模板里的 `class="panel share-sheet"` 提供，
+   这里**只覆盖底色**：--panel-solid（0.86）而不是 --panel（0.66）——浮在上层的东西要挡住下面的
+   会话流，半透明玻璃在这种时候是读不清（spec §7 钉的是配方，alpha 是数值，同 F-6 那条口径）。
+   同特异度下本条在 .panel 之后，覆盖成立；radius 18 同理。
+   bottom 带 safe-area：Android 壳是 edge-to-edge，写死 18px 会把「发给谁」那排按钮的一部分
+   落进系统手势条里——本文件对底边的既有写法就是 calc(<缝> + env(safe-area-inset-bottom, 0px))，
+   桌面 env() 取 0，读数不变。 */
+.share-sheet {
+  position: fixed;
+  z-index: 12;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  border-radius: 18px;
+  background: var(--panel-solid);
+}
+
+.share-sheet header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.share-sheet h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.share-summary {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.82;
+  word-break: break-word;
+}
+
+/* 与页面根上那条 .notice 同一句人话（同一个 state.notice，唯一写方仍是 attempt），
+   颜色口径也与它一致。 */
+.share-notice {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.share-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.share-files li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.share-files .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-files .size {
+  flex: none;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.share-empty {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+.share-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* —— 会话流 —— */
 .stream {
   flex: 1;
