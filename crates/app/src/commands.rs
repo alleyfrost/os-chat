@@ -427,6 +427,13 @@ pub async fn save_to_media(
     crate::platform::save_to_media(&app, &src, &name).await
 }
 
+/// 取那一发挂起的分享（M3c spec §3）。回包是 Kotlin 的载荷原样透传——
+/// 前端 `normalizeShare` 才是它的判据处，Rust 不解释内容、也不落日志（分享内容不进日志）。
+#[tauri::command]
+pub async fn pending_share(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
+    Ok(crate::platform::take_pending_share(&app).await)
+}
+
 /// 改设备显示名：PATCH intro-svc /v1/devices/me → 更新 config → 更新 Hub.cfg 内存值。
 /// 不停 plane/osnet——改名是数据层变更，不触碰组网拓扑。对端下次 roster poll 自然拉到新名。
 #[tauri::command]

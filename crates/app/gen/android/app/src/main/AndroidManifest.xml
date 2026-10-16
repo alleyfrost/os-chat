@@ -25,6 +25,16 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- M3c spec §3/§5：分享面板入向。**一条** filter 带两个 action——`*/*` 已经吞了
+                 text/plain，不照抄官方样例的第二条（那是把同一个匹配写两遍）。
+                 不接 SENDTO/VIEW：那是「用 oschat 打开这个文件」，语义是另一条产品线。
+                 零条 uses-permission。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <service android:name=".KeepAliveService" android:exported="false" android:foregroundServiceType="remoteMessaging" />

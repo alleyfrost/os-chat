@@ -165,6 +165,63 @@ pub async fn save_to_media(_handle: &AppHandle, _src: &Path, _name: &str) -> Res
     Err(SAVE_MEDIA_NO_DIALOG.to_string())
 }
 
+/// Kotlin 侧 `com.oschat.app.SharePlugin` 的 Rust 句柄（spec §2.1 路线 B）。
+/// 它与 `Platform` 是两个插件、两个类：一个管「我们往 Kotlin 发」（另存、前台、通知），
+/// 一个管「Kotlin 往我们这里存」（分享到达）。合在一起会让注册失败的影响面变大。
+#[cfg(target_os = "android")]
+#[derive(Clone)]
+struct Share(tauri::plugin::PluginHandle<tauri::Wry>);
+
+/// 分享插件本体。identifier `oschat_share`（spec §3）只在 `register_android_plugin` 里出现一次。
+#[cfg(target_os = "android")]
+pub fn share_init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("oschat_share")
+        .setup(|app, api| {
+            app.manage(Share(
+                api.register_android_plugin("com.oschat.app", "SharePlugin")?,
+            ));
+            Ok(())
+        })
+        .build()
+}
+
+/// 从 `takePendingShare` 的回包里取载荷。空对象 / null / `payload: null` 三种都判 None。
+/// 不带 cfg——这条判据在哪个平台都该成立，桌面 stub 也走它（见下面那条 not(android)）。
+pub fn extract_pending(resp: &serde_json::Value) -> Option<serde_json::Value> {
+    let payload = resp.get("payload")?;
+    if payload.is_null() {
+        return None;
+    }
+    Some(payload.clone())
+}
+
+/// 启动完成时取一次挂起的分享（spec §3：一次性取用，不是轮询）。
+/// 取到即清槽由 Kotlin 负责（`takePendingShare` 里那一行）。
+#[cfg(target_os = "android")]
+pub async fn take_pending_share(handle: &AppHandle) -> Option<serde_json::Value> {
+    let Some(share) = handle.try_state::<Share>() else {
+        tracing::warn!("oschat_share 插件未注册");
+        return None;
+    };
+    let share = share.inner().clone();
+    // 通道级失败（Kotlin 抛在 resolve 之前、插件未注册成功、方法名不匹配）只留固定事件名：
+    // 与同模块 `save_to_media` 的口径一致——异常原文绝不进日志，但静默 `.ok()?` 吞掉更不许。
+    let Ok(resp) = share
+        .0
+        .run_mobile_plugin_async::<serde_json::Value>("takePendingShare", serde_json::json!({}))
+        .await
+    else {
+        tracing::warn!("takePendingShare 通道未回包");
+        return None;
+    };
+    extract_pending(&resp)
+}
+
+#[cfg(not(target_os = "android"))]
+pub async fn take_pending_share(_handle: &AppHandle) -> Option<serde_json::Value> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +287,20 @@ mod tests {
                 all[i]
             );
         }
+    }
+
+    /// Kotlin 的空槽回包是 `{}`（org.json 的 `put(key, null)` 是删键，不是写 null——地基读数 6），
+    /// 而「有载荷」回 `{"payload":{…}}`。这四种形状都必须判对：把空对象当成有货，
+    /// 前端就会弹出一张空白的「要发给谁」。
+    #[test]
+    fn extract_pending_treats_every_empty_shape_as_none() {
+        assert!(extract_pending(&serde_json::json!({})).is_none());
+        assert!(extract_pending(&serde_json::Value::Null).is_none());
+        assert!(extract_pending(&serde_json::json!({ "payload": null })).is_none());
+        let got = extract_pending(&serde_json::json!({ "payload": { "text": "hi", "files": [] } }));
+        let got = got.expect("有 payload 就必须取到");
+        assert_eq!(got["text"].as_str(), Some("hi"));
+        assert_eq!(got["files"].as_array().map(|a| a.len()), Some(0));
     }
 
     /// 跨语言边界的键名是协议：Kotlin `parseArgs` 关着 FAIL_ON_UNKNOWN_PROPERTIES，键拼错不报错，

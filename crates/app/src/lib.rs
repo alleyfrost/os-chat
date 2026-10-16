@@ -90,6 +90,7 @@ pub fn run() {
     // 桌面链逐字不动；`#[cfg]` 只能这样贴在 let 语句上——方法链的一段不接受属性（rustc 实测）。
     // M3b（spec §3）：Android 多挂一个本地插件承担前台服务与消息通知；桌面 builder 一字不动，
     // 因为那两条命令在桌面是 no-op——挂上去只是把不存在的 Kotlin 类名塞进注册表。
+    // M3c（spec §3）：再挂一个 SharePlugin——分享 intent 由框架派发到插件，桌面同样没有这个类。
     #[cfg(not(target_os = "android"))]
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -97,7 +98,8 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(crate::platform::init());
+        .plugin(crate::platform::init())
+        .plugin(crate::platform::share_init());
 
     let app = builder
         .setup(move |app| {
@@ -176,6 +178,7 @@ pub fn run() {
             app::commands::outbox_retry,
             app::commands::save_to,
             app::commands::save_to_media,
+            app::commands::pending_share,
             app::commands::lan_scan,
             app::commands::lan_peers,
             app::commands::lan_interconnect,
