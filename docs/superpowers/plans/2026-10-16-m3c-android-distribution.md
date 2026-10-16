@@ -2638,7 +2638,7 @@ git commit -m "build(m3c): release 签名与 R8 反射面配置——按注解�
 - Modify: `scripts/m3/android_apk.sh`（`:103-155` 那两大块注释+判据换成一次 node 调用；`:10` 与 `:188` 两处「U48–U55」括注）
 
 **Interfaces:**
-- Consumes: 一个 merged manifest 路径（debug 侧由 `:109` 的 `MM=` 给出，release 侧 Task 13 自己钉 `merged_manifest/universalRelease` 那一份）。
+- Consumes: 一个 merged manifest 路径（debug 侧由 `MM=` 那行给出——**计划写下时它在 `:109`，Task 12 落码后实测在 `:110`，node 调用在 `:115`，PASS 行在 `:148`**；本档所有行号默认是写下时的现场，改动后以实测为准。release 侧 Task 13 自己钉 `merged_manifest/universalRelease` 那一份）。
 - Produces: `node scripts/m3/manifest_checks.mjs <MM>`——任一判据不成立即 stderr 一句人话 + exit 1；**三条判据全过才一次性打 stdout**，失败那发 stdout 必须 0 字节（边判边打会把红读成绿，见 Step 2 末的门级复现）。绿 stdout 是五条读数：权限集 / service 声明 / `<service>` 元素总量 / share filter / intent-filter 总量。**Task 13 的 release 门调的就是这一个脚本、同一套判据**（spec §6.2 第 4 条：两处各写一遍必然漂，这就是 §7.3(e) 那格活到今天的成因）。
 
 - [ ] **Step 1: 写 `scripts/m3/manifest_checks.mjs`（全文）**
