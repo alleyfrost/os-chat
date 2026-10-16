@@ -143,9 +143,13 @@ Rust 侧新增 `platform::save_to_media(src, name, mime)`（沿用 `set_keep_ali
 
 1. `keystore.properties` 存在 → 不存在直接给「release 门需要签名配置，仓里没有也不该有」并红；
 2. 产物 APK 存在且 `apksigner verify` 绿；
-3. **证书指纹**：`apksigner verify --print-certs` 里 `SHA-256 certificate fingerprint` 必须逐字等于
-   `scripts/m3/release-signer-fixture.txt`（入仓，只有指纹，不含私钥信息）——不等就是有人换了 keystore，
-   已装机的手机将升不了级；
+3. **证书指纹**：`apksigner verify --print-certs` 里 `certificate SHA-256 digest:` 那一行（标签名以实测为准，
+   M3c 首次 release 构建复量到的是这一串词，不是 spec 起草时写的 `SHA-256 certificate fingerprint`）
+   归一化成小写无冒号后必须逐字等于 `scripts/m3/release-signer-fixture.txt`（入仓，只有指纹，不含私钥信息）
+   ——不等就是有人换了 keystore，已装机的手机将升不了级；
+   （fixture 取自 `keytool -list -v` 的 `SHA256:` 行；两把工具对同一张证书给同一串字节**不是先验**，
+   所以门里 Step ④ 把两行并排打出来再比——第一次跑的并排读数就是这条等价性的证据，
+   首发 release 门实测两侧逐字相同：`ce61cf57da9e3a946017d9670215a780b46cc6eaa899781be661cc914d40ebcd`。）
 4. release 的 merged manifest 侧**再数一遍权限集**（与 debug 同一套判据，白名单一字不差）：
    今天 `android_apk.sh:109` 钉死 `merged_manifest/universalDebug`，release 是另一个 variant 目录 ⇒
    **两处都要显式钉 variant**，不许 `head -1` 在 variant 之间任选（这正是 §7.3(e) 同族的缺陷）。
@@ -217,6 +221,9 @@ tauri 自己随库带了一份 `mobile/android/consumer-rules.pro`，`:19-25` �
 `proguardFiles` 是否随之生效，**没有证据**——计划开工的第一发探针直接量：release 构建后 `build/outputs/mapping/**/mapping.txt`
 （或 `usage.txt`）**存不存在**。存在 = R8 跑过，本节是承重；不存在 = 今天 release 根本不混淆，三条 keep 规则**照样落**
 （按注解保不依赖混淆是否开着，代价是零），并把「release 未开混淆」登记成事实而不是假设。
+
+  **M3c 实测答案**：`build/outputs/mapping/**/mapping.txt` **在位**（读数见 `m3-acceptance.md` §8 的 U68 那一行）
+  ⇒ release 侧 R8 **跑过**（AGP 9.3.1 的 `optimization { enable = true }` 确实触发 R8），本节那三条按注解的 keep 规则**是承重**。
 
 **判据**：这一格的验收是本文 §7 表的 **U68** 那一行（四条同时绿才算过），判据只在那儿写一次，本节不建第二张。
 
