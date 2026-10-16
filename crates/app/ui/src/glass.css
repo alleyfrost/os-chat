@@ -552,6 +552,13 @@ button.primary {
     width: min(430px, 88vw);
     bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
+
+  /* 抽屉铺到底之后，输入区正好压在折成两行的底栏上——半透明面板会把「扫描局域网」那行字
+     透进「发送」键里（装机实拍）。窄屏这一档抽屉是聚焦视图：底栏本来也被遮罩接管、点不到，
+     与其透字不如收掉，关抽屉即回。`:has()` 在本文件已有先例（.stage:has(.dev-node:hover)）。 */
+  .shell:has(.panel-drawer) .toolbar {
+    display: none;
+  }
 }
 
 .drawer-head {
