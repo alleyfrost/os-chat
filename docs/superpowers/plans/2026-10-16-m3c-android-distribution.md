@@ -1309,7 +1309,7 @@ git commit -m "feat(m3c): 分享入向的 Kotlin 收流——intent 净化落盘
 
 **Interfaces:**
 - Consumes: Task 5 的 Kotlin 命令名 `takePendingShare` 与载荷形状
-- Produces: IPC 命令 `pending_share() -> Result<Option<serde_json::Value>, String>`；`platform::extract_pending(&serde_json::Value) -> Option<serde_json::Value>`；manifest 里那条 filter（Task 11 的门按它判据）
+- Produces: IPC 命令 `pending_share() -> Result<Option<serde_json::Value>, String>`；`platform::extract_pending(&serde_json::Value) -> Option<serde_json::Value>`；manifest 里那条 filter（**Task 12** 的 `manifest_checks.mjs` 按它判据；Task 11 只管 keep 规则与签名）
 
 - [ ] **Step 1: 先写 `extract_pending` 的失败测试**
 
@@ -1383,11 +1383,16 @@ pub async fn take_pending_share(handle: &AppHandle) -> Option<serde_json::Value>
         return None;
     };
     let share = share.inner().clone();
-    let resp = share
+    // 通道级失败（Kotlin 抛在 resolve 之前、插件未注册成功、方法名不匹配）只留固定事件名：
+    // 与同模块 `save_to_media` 的口径一致——异常原文绝不进日志，但静默 `.ok()?` 吞掉更不许。
+    let Ok(resp) = share
         .0
         .run_mobile_plugin_async::<serde_json::Value>("takePendingShare", serde_json::json!({}))
         .await
-        .ok()?;
+    else {
+        tracing::warn!("takePendingShare 通道未回包");
+        return None;
+    };
     extract_pending(&resp)
 }
 
@@ -1404,7 +1409,7 @@ cd /Users/alleyfrost/projects/apps/os-chat
 cargo test -p app --lib platform:: 2>&1 | tail -12
 ```
 
-Expected: 5 passed / 0 failed。
+Expected: 6 passed / 0 failed（Task 3 落地后 `platform::` 是 **5** 条：`keep_alive_desired_table`、`notify_payload_has_exactly_title_and_the_single_source_body`、`save_media_copy_table_is_the_two_placements_only`、`save_media_strings_are_distinct_and_carry_no_path_shape`、`save_to_media_args_serializes_to_exact_src_name_keys`；本任务加 `extract_pending_treats_every_empty_shape_as_none` 一条。正文原先写的 5 是 Task 3 之前的陈旧复量）。
 
 - [ ] **Step 3: commands.rs 命令**
 
