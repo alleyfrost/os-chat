@@ -1815,13 +1815,13 @@ Expected: `ℹ fail 0`；**node 判据 = 87 + 9 = 96**（Task 4 落地后 `npm t
 
 **Interfaces:**
 - Consumes: Task 7 的 `store.shareArrived` / `store.shareSend` / `store.dismissShare`、`S.shareSummary`、`state.share`、`state.peers`（`{hostname, displayName, online}`）
-- Produces: `window.__oschatShare(payload)`（Task 5 的 Kotlin 字符串逐字对应：`window.__oschatShare` + 返回布尔）
+- Produces: `window.__oschatShare(payload)`（Task 5 的 Kotlin 脚本逐字对应：它只判「这个钩子在不在」，ack 由 Kotlin 那段 IIFE 自己 `return true`，与本函数返回值无关）
 
 本任务没有 node 单测可写（这个仓不测 `.vue`，界面证据归 `narrow_viewport.sh` 与装机 U 项）。它的「红→绿」证据是 **vite 模板编译**：`npm run build` 在引用了还不存在的组件时必须失败。
 
 - [ ] **Step 1: 先在 App.vue 里引用尚未创建的组件，确认构建红**
 
-Modify `crates/app/ui/src/App.vue`：`import Composer from './Composer.vue'`（`:7`）之后加：
+Modify `crates/app/ui/src/App.vue`：`import Composer from './Composer.vue'`（当前在 `:6`）之后加：
 
 ```js
 import ShareSheet from './ShareSheet.vue'
@@ -1863,7 +1863,6 @@ const targets = computed(() =>
     .map((p) => ({ hostname: p.hostname, label: p.displayName || p.hostname })),
 )
 const summary = computed(() => shareSummary(state.share))
-const picked = computed(() => state.share !== null && targets.value.length > 0)
 
 async function send(hostname) {
   await store.shareSend(hostname)
@@ -1873,7 +1872,7 @@ async function send(hostname) {
 <template>
   <template v-if="state.share">
     <div class="share-scrim" @click="store.dismissShare()"></div>
-    <section class="share-sheet" aria-label="要发给谁">
+    <section class="panel share-sheet" aria-label="要发给谁">
       <header>
         <h2>要发给谁</h2>
         <button class="act close" @click="store.dismissShare()">取消</button>
@@ -1885,6 +1884,11 @@ async function send(hostname) {
           <span class="size">{{ formatSize(f.size) }}</span>
         </li>
       </ul>
+      <!-- 失败句必须在面里显示：send 没成时意图留着、弹层不关，而页面根上那条 .notice 落在
+           视口底部——正好被这张 bottom:18px 的 sheet 盖住， scrim 又把它压暗。用户点完按钮
+           只看到「弹层没关」，那就是界面上的静默失败。notice 的唯一写方仍是 attempt（裁决 3），
+           这里只是同一句人话的第二个视图。 -->
+      <p v-if="state.notice" class="share-notice">{{ state.notice }}</p>
       <p v-if="targets.length === 0" class="share-empty">圈里没有在线的设备——等它上线，或先取消这次分享。</p>
       <div v-else class="share-targets">
         <button v-for="t in targets" :key="t.hostname" class="act" @click="send(t.hostname)">
@@ -1896,7 +1900,7 @@ async function send(hostname) {
 </template>
 ```
 
-`picked` 这个 computed 写出来但模板没用——**删掉它**，不要留一格「以后可能用」。（YAGNI，评审会指出来。）
+这一段不写 `picked` 之类的「以后可能用」的 computed（YAGNI）：模板没引用的东西不进这一版。
 
 - [ ] **Step 3: 注全局钩子**
 
@@ -1904,11 +1908,12 @@ Modify `crates/app/ui/src/main.js`：把末尾的 `store.start()` 替换为：
 
 ```js
 // M3c（spec §3）：分享入向的唯一 JS 入口，只注这一个（host.js 的注入缝纪律不变）。
-// Kotlin 的 SharePlugin 用 evaluateJavascript 调它，返回值就是 ack——收到 true 才清挂起槽；
-// 这里还没跑到（冷启动）时那发留在槽里，由 store.start() 里的 pending_share 取一次。
+// Kotlin 那一发脚本是 `(function(){ if (window.__oschatShare) { window.__oschatShare(payload); return true } return false })()`
+// ——**ack 的判据是「钩子存在」，由 Kotlin 自己 return true**，不是本函数的返回值：
+// 回 false、回 undefined 都不影响它清槽，所以这里不装成 ACK。收到 true 才清挂起槽；
+// 钩子还没注上（冷启动）时那一发留在槽里，由 store.start() 里的 pending_share 取一次。
 window.__oschatShare = (payload) => {
   void store.shareArrived(payload)
-  return true
 }
 store.start()
 ```
@@ -1918,9 +1923,8 @@ store.start()
 Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之后加：
 
 ```css
-/* M3c 分享面：scrim 11 / sheet 12——压在抽屉(10)之上、既有浮层(20)之下，
-   与 drawer 那对（9/10）同一层差规则。底色用 --panel-solid（不是 --panel）：
-   浮在上层的东西要挡住下面的会话流，半透明玻璃在这种时候是读不清。 */
+/* M3c 分享面：scrim 11 / sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，
+   与 drawer 那对（9/10）同一层差规则。 */
 .share-scrim {
   position: fixed;
   inset: 0;
@@ -1928,11 +1932,18 @@ Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之
   background: rgba(6, 10, 24, 0.42);
 }
 
+/* 表面（半透明底 + 高光内描边 + 柔阴影）由模板里的 `class="panel share-sheet"` 提供，
+   这里**只覆盖底色**：--panel-solid（0.86）而不是 --panel（0.66）——浮在上层的东西要挡住下面的
+   会话流，半透明玻璃在这种时候是读不清（spec §7 钉的是配方，alpha 是数值，同 F-6 那条口径）。
+   同特异度下本条在 .panel 之后，覆盖成立；radius 18 同理。
+   bottom 带 safe-area：Android 壳是 edge-to-edge，写死 18px 会把「发给谁」那排按钮的一部分
+   落进系统手势条里——本文件对底边的既有写法就是 calc(<缝> + env(safe-area-inset-bottom, 0px))，
+   桌面 env() 取 0，读数不变。 */
 .share-sheet {
   position: fixed;
   z-index: 12;
   left: 50%;
-  bottom: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   width: min(520px, calc(100vw - 24px));
   display: flex;
@@ -1941,8 +1952,6 @@ Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之
   padding: 14px 16px 16px;
   border-radius: 18px;
   background: var(--panel-solid);
-  border: 1px solid var(--stroke);
-  box-shadow: var(--shadow);
 }
 
 .share-sheet header {
@@ -1962,6 +1971,15 @@ Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之
   margin: 0;
   font-size: 13px;
   opacity: 0.82;
+  word-break: break-word;
+}
+
+/* 与页面根上那条 .notice 同一句人话（同一个 state.notice，唯一写方仍是 attempt），
+   颜色口径也与它一致。 */
+.share-notice {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
   word-break: break-word;
 }
 
@@ -2009,17 +2027,17 @@ Modify `crates/app/ui/src/glass.css`：在 `.panel-drawer`（`:536` 那块）之
 }
 ```
 
-三处必须现场确认（Step 5 的构建 + 目测），不凭本计划写的字面值：`--panel-solid` / `--stroke` / `--shadow` 三个 token 名以 `glass.css:18-38` 的 `:root` 为准，`.act` 类是否已在这个作用域可用以既有 `.drawer-head .act` 的写法为准——若 `.act` 是带前缀的复合选择器，这里就照它补一层 `.share-sheet .act`。
+三处已由控制器现场确认（照抄即可，不必再猜）：`--panel-solid`（`glass.css:31`，rgba(14,16,20,0.86)）、`--stroke`（`:32`）、`--shadow`（`:34`）三个 token 名逐字存在；`.act` 是**裸类**（`:713` 只有 padding/radius/font-size）且全局 `button` 复位在 `:134`，所以 sheet 里的按钮不需要再补一层 `.share-sheet .act`；`.panel`（`:81-86`）给的是 background + border + radius + **inset 高光** + shadow，模板把 `panel` 与 `share-sheet` 两个类并写即可拿到配方。仍要**肉眼过一遍构建后的界面**：`width: min(520px, 100vw - 24px)` 与 `max-height: 30vh` 的文件列表在窄屏是否折得好看，属装机 U 项（Task 16），不在本任务判。
 
 - [ ] **Step 5: 构建 + 既有门复量**
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat/crates/app/ui
 npm run build 2>&1 | tail -12
-node --test 2>&1 | tail -10
+npm test 2>&1 | tail -8
 ```
 
-Expected: `✓ built`（无 `Could not resolve`）；`node --test` 与 Task 7 Step 7 的数字一致（本任务不加测试）。**这一步不重编 APK**——构建产物 `dist/` 只服务于 vite 的模板编译门，真正进包在 Task 14。
+Expected: `✓ built`（无 `Could not resolve`）；`npm test` 与 Task 7 落地后的实测一致——**`ℹ pass 98 / ℹ fail 0`**（本任务不加测试；`dist/` 已被根 `.gitignore:4` 忽略，构建不脏工作树）。**这一步不重编 APK**——构建产物 `dist/` 只服务于 vite 的模板编译门，真正进包在 Task 14。
 
 - [ ] **Step 6: Commit**
 
