@@ -218,6 +218,9 @@ pub async fn take_pending_share(handle: &AppHandle) -> Option<serde_json::Value>
     extract_pending(&resp)
 }
 
+/// 桌面没有这一发：分享入向是 Android 的 intent 语义，桌面既没有 `SharePlugin` 也没有挂起槽。
+/// 留着这个 stub 是为了让 `commands.rs::pending_share` 不需要在自己的函数体里再写一次 cfg
+/// （同下面那条 `save_to_media` 的 stub）。
 #[cfg(not(target_os = "android"))]
 pub async fn take_pending_share(_handle: &AppHandle) -> Option<serde_json::Value> {
     None
