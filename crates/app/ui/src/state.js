@@ -4,6 +4,12 @@
 
 export const ALL = 'all'
 
+// M3c（spec §3）：分享入向的两句门。文案单源在前端这一处是**例外**——
+// 它们不是「上游失败的翻译」（那是 Rust 表的地盘），而是「本机意图没条件落地」的说明，
+// 与 composerHint 同档。SHARE_TARGET_GONE 出现的唯一路径是名单在 sheet 打开期间变了。
+export const SHARE_NEED_CIRCLE = '你还没加入圈子——先加入一个圈子，才能把分享的东西发出去'
+export const SHARE_TARGET_GONE = '那台设备已经不在了，请重新选一台'
+
 const MAX_TS = Number.MAX_SAFE_INTEGER
 
 export function initialState() {
@@ -31,6 +37,9 @@ export function initialState() {
       // 前端不判平台、不建第二张表——这个值直接决定按钮的标签与走哪条命令。
       saveMode: null,
     },
+    // M3c（spec §3）：分享面板送进来的「意图」——{ text: string|null, files: [{name,path,size}] } | null。
+    // 它绝不自动发：只有用户在 ShareSheet 点名某台设备后 shareSend 才动传输。
+    share: null,
     peers: [],
     inbox: [],
     outbox: [],
@@ -260,4 +269,40 @@ export function composerHint({ isLan, linkReady, circleReady, platform }) {
   if (!circleReady) return '还没连上圈子'
   if (platform === 'android') return '输入后点发送'
   return '⌘/Ctrl + Enter 发送，文件可直接拖进窗口'
+}
+
+// —— M3c 分享入向（spec §3）。形状由 Kotlin 的 SharePlugin 决定（Task 5 的载荷约定），
+// 这里做三件事：不认的形状一律 null、缺 name 用路径末段兜、空意图不产生一张空白弹层。
+export function normalizeShare(payload) {
+  if (!payload || typeof payload !== 'object') return null
+  const files = Array.isArray(payload.files)
+    ? payload.files
+        .filter((f) => f && typeof f.path === 'string' && f.path.length > 0)
+        .map((f) => ({
+          name: typeof f.name === 'string' && f.name ? f.name : f.path.split('/').pop(),
+          path: f.path,
+          size: Number.isFinite(f.size) ? f.size : 0,
+        }))
+    : []
+  const text = typeof payload.text === 'string' && payload.text.length > 0 ? payload.text : null
+  if (text === null && files.length === 0) return null
+  return { text, files }
+}
+
+export function setShare(s, share) {
+  s.share = share
+}
+
+export function clearShare(s) {
+  s.share = null
+}
+
+// 弹层上那一行摘要：文件优先显示「N 个文件」，纯文本显示前 60 字。内容不进日志（spec §3 末），
+// 这只是屏幕上的一次呈现。
+export function shareSummary(share) {
+  if (!share) return ''
+  const parts = []
+  if (share.text !== null) parts.push(share.text.length > 60 ? `${share.text.slice(0, 60)}…` : share.text)
+  if (share.files.length > 0) parts.push(`${share.files.length} 个文件`)
+  return parts.join(' · ')
 }

@@ -5,7 +5,7 @@ import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN
 // Task 5 那张表的前端镜像：命令名 + JS 键逐字钉死。
 // 这条测试是整个前端的契约门——键名拼错在运行期只会变成「参数缺失」，
 // 而 Rust 侧 `Option` 收下 null，症状是「列表莫名其妙是空的」，那是最难查的一类 bug。
-test('14 条命令的命令名与入参键逐字对齐 Task 5', async () => {
+test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
   const calls = []
   const ipc = makeIpc({
     invoke: (cmd, args) => {
@@ -29,6 +29,7 @@ test('14 条命令的命令名与入参键逐字对齐 Task 5', async () => {
   await ipc.outboxRetry('b1', 'dev-2')
   await ipc.saveTo('b1', '/tmp/out.bin')
   await ipc.saveToMedia('b1')
+  await ipc.pendingShare()
 
   assert.deepEqual(
     calls.map(([cmd]) => cmd),
@@ -36,6 +37,7 @@ test('14 条命令的命令名与入参键逐字对齐 Task 5', async () => {
       'circle_status', 'create_circle', 'join_circle', 'roster_refresh', 'peers',
       'send_text', 'send_file', 'inbox_list', 'inbox_list', 'inbox_mark_read',
       'inbox_delete', 'outbox_list', 'outbox_retry', 'save_to', 'save_to_media',
+      'pending_share',
     ],
   )
   assert.deepEqual(calls.map(([, a]) => a), [
@@ -53,6 +55,7 @@ test('14 条命令的命令名与入参键逐字对齐 Task 5', async () => {
     { id: 'b1', target: 'dev-2' },
     { id: 'b1', dest: '/tmp/out.bin' },
     { id: 'b1' },
+    {},
   ])
 })
 

@@ -4,6 +4,7 @@ import {
   ALL, initialState, applyCircle, applyPeers, setInbox, upsertInbox, removeInbox,
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
+  normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -221,4 +222,49 @@ test('composerHint：局域网两态与未入圈三句都不分平台——搬�
       platform,
     )
   }
+})
+
+test('initialState 带 share: null（M3c §3：分享意图的暂存位）', () => {
+  assert.equal(initialState().share, null)
+})
+
+test('normalizeShare 只认 Kotlin 那一格形状，其余一律 null', () => {
+  assert.equal(normalizeShare(null), null)
+  assert.equal(normalizeShare(undefined), null)
+  assert.equal(normalizeShare('text'), null, '载荷必须是对象')
+  assert.equal(normalizeShare({}), null, '既无文本又无文件 = 没有意图')
+  assert.equal(normalizeShare({ text: null, files: [] }), null, 'Kotlin 的 JSONObject.NULL 与空数组')
+  assert.equal(normalizeShare({ text: '', files: [] }), null, '空串不算内容')
+  assert.deepEqual(normalizeShare({ text: 'hi' }), { text: 'hi', files: [] })
+  assert.deepEqual(normalizeShare({ text: null, files: [{ name: 'a.txt', path: '/d/a.txt', size: 5 }] }),
+    { text: null, files: [{ name: 'a.txt', path: '/d/a.txt', size: 5 }] })
+  // files 里缺 path 的条目是 Kotlin 永远不该产出的形状——丢掉它，而不是把 undefined 递给 send_file。
+  assert.deepEqual(normalizeShare({ text: null, files: [{ name: 'x' }, { path: '/d/y', size: 2 }] }),
+    { text: null, files: [{ name: 'y', path: '/d/y', size: 2 }] })
+  assert.deepEqual(normalizeShare({ text: null, files: [{ path: '/d/z.bin' }] }),
+    { text: null, files: [{ name: 'z.bin', path: '/d/z.bin', size: 0 }] },
+    'name 缺失时取路径末段，size 缺失时给 0——界面要能画出一行')
+})
+
+test('setShare / clearShare 就地改这一格', () => {
+  const s = initialState()
+  setShare(s, { text: 'hi', files: [] })
+  assert.deepEqual(s.share, { text: 'hi', files: [] })
+  clearShare(s)
+  assert.equal(s.share, null)
+})
+
+test('shareSummary 一行说清意图：文本截到 60 字，文件只报条数', () => {
+  assert.equal(shareSummary(null), '')
+  assert.equal(shareSummary({ text: 'hi', files: [] }), 'hi')
+  assert.equal(shareSummary({ text: null, files: [{ name: 'a', path: '/a', size: 1 }] }), '1 个文件')
+  assert.equal(
+    shareSummary({ text: 'x'.repeat(70), files: [{ name: 'a', path: '/a', size: 1 }, { name: 'b', path: '/b', size: 1 }] }),
+    `${'x'.repeat(60)}… · 2 个文件`,
+  )
+})
+
+test('两句分享门是成品句，不是 token', () => {
+  assert.equal(SHARE_NEED_CIRCLE, '你还没加入圈子——先加入一个圈子，才能把分享的东西发出去')
+  assert.equal(SHARE_TARGET_GONE, '那台设备已经不在了，请重新选一台')
 })

@@ -71,6 +71,39 @@ export function createStore(ipc) {
     }
   }
 
+  // —— M3c 分享入向（spec §3）。两条来源（Kotlin 推 + 启动一次性取）都汇进 shareArrived 这一个门。
+  async function shareArrived(payload) {
+    const share = S.normalizeShare(payload)
+    if (!share) return false // 空意图不弹层，也不写 notice：Kotlin 已经丢掉了那一发
+    if (!state.circle.joined) {
+      S.setNotice(state, S.SHARE_NEED_CIRCLE)
+      return false
+    }
+    S.setShare(state, share)
+    return true
+  }
+
+  // 绝不自动发（spec §3）：目标必须由用户在 ShareSheet 上点定。名单变了就报那句门。
+  // 文件逐条发、一条失败即停——剩下的不猜对方要不要；全成才清意图。
+  async function shareSend(target) {
+    const share = state.share
+    if (!share) return false
+    if (!state.peers.some((p) => p.hostname === target)) {
+      S.setNotice(state, S.SHARE_TARGET_GONE)
+      return false
+    }
+    let ok = true
+    if (share.text !== null) ok = (await attempt(() => ipc.sendText(target, share.text))).ok
+    if (ok) {
+      for (const f of share.files) {
+        const r = await attempt(() => ipc.sendFile(target, f.path))
+        if (!r.ok) { ok = false; break }
+      }
+    }
+    if (ok) S.clearShare(state)
+    return ok
+  }
+
   // 后台拉取：圈子三面 + LAN 快照一起读，未入网时的 NET_NOT_READY 静默吞掉（裁决 K）。
   // F-3：第四条腿是 lan_peers 的真相快照——EV_LAN 泵丢帧（Lagged）后，设备表唯一的
   // 纠正出口就是整表替换；失败与另三条同口径静默，不回包（null）不动表。
@@ -117,6 +150,12 @@ export function createStore(ipc) {
       S.applyCircle(state, r.value)
       state.booted = true
       if (r.value.joined) await pull()
+      // M3c（spec §3）：冷启动那一发分享。只在 Android 取，且只取这一次——
+      // 热启动的那一发由 Kotlin 直接 evaluateJavascript 推给 window.__oschatShare（Task 8）。
+      if (r.value.platform === 'android') {
+        const p = await attempt(() => ipc.pendingShare())
+        if (p.ok && p.value) await shareArrived(p.value)
+      }
     }
   }
 
@@ -281,6 +320,9 @@ export function createStore(ipc) {
       if (r.ok && onPlaced) onPlaced(r.value)
       return r.ok
     },
+    shareArrived,
+    shareSend,
+    dismissShare: () => S.clearShare(state),
     // —— M5 局域网面动作（九个命令的前端对手；文案单源仍在 Rust 表里）
     async lanScan() {
       S.setLanScanning(state, true)

@@ -26,6 +26,7 @@ function fakeIpc(over = {}) {
     outboxRetry: () => Promise.resolve(null),
     saveTo: () => Promise.resolve(null),
     saveToMedia: () => Promise.resolve('已存到系统「下载」'),
+    pendingShare: () => Promise.resolve(null),
     // —— M5：lan_* 的静默默认成功回包。返回形状逐字对齐 commands.rs 的 lan_* 签名。
     lanScan: () => Promise.resolve([]),
     lanPeers: () => Promise.resolve([]),
@@ -642,4 +643,62 @@ test('setNoticeText：App 的邀请拦截写同一句 notice 通道（不另造�
   assert.equal(s.state.notice, '接受邀请前先填设备名')
   s.setNoticeText(null)
   assert.equal(s.state.notice, null)
+})
+
+test('启动时取一次 pending_share：有货就摆进 state.share，只取一次', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    // platform 必须是 android：start() 里那道一次性取用的门就认这个值，
+    // 而 CIRCLE() 的默认 platform 是 'macos'（fixtures.js:9）——不覆写的话这条测试永远红在「没人调用」。
+    circleStatus: () => Promise.resolve(CIRCLE({ platform: 'android' })),
+    pendingShare: () => { calls.push(1); return Promise.resolve({ text: '冷启动那一发', files: [] }) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.deepEqual(calls, [1], '一次性取用：一次 start 只取一发，不许有轮询')
+  assert.deepEqual(s.state.share, { text: '冷启动那一发', files: [] })
+})
+
+test('未入网时的分享只出一句门，不摆弹层', async () => {
+  const { ipc } = fakeIpc({ circleStatus: () => Promise.resolve(CIRCLE({ joined: false })) })
+  const s = createStore(ipc)
+  // 先 start()：joined 这道门的真相必须来自启动拉取。不 start 就直接调 shareArrived 的话，
+  // 测试只是碰巧落在 initialState 的 joined:false 上，证明不了门认的是圈子状态。
+  await s.start()
+  await s.shareArrived({ text: 'hi', files: [] })
+  assert.equal(s.state.share, null)
+  assert.equal(s.state.notice, '你还没加入圈子——先加入一个圈子，才能把分享的东西发出去')
+})
+
+test('shareSend 先文本后文件、一条失败即停，全成才清意图', async () => {
+  const sent = []
+  const { ipc } = fakeIpc({
+    sendText: (t, b) => { sent.push(['text', t, b]); return Promise.resolve([]) },
+    // 哨兵串：断言「Rust 的成品句原样穿过 attempt」必须用 fake 自己抛的那串，
+    // 不许用与期望相同的中文——否则一个「硬编码文案而不透传」的实现也能通过。
+    sendFile: (t, p) => { sent.push(['file', t, p]); return p.endsWith('bad') ? Promise.reject('SENTINEL-发不出去') : Promise.resolve([]) },
+  })
+  const s = createStore(ipc)
+  await s.start() // shareArrived 认 joined、shareSend 认名单——两者的真相都由这次启动拉取给出
+  await s.shareArrived({ text: 'hi', files: [{ name: 'a', path: '/d/a', size: 1 }, { name: 'b', path: '/d/bad', size: 1 }] })
+  assert.equal(s.state.share !== null, true)
+  const ok = await s.shareSend('dev-2')
+  assert.equal(ok, false, '第二条失败 → 这一发没发完')
+  assert.deepEqual(sent, [['text', 'dev-2', 'hi'], ['file', 'dev-2', '/d/a'], ['file', 'dev-2', '/d/bad']])
+  assert.equal(s.state.notice, 'SENTINEL-发不出去', '失败句原样进 notice：一次动作一处写（裁决 3）')
+  assert.equal(s.state.share !== null, true, '没发完就把意图留着，让用户决定重发还是丢弃')
+})
+
+test('shareSend 对着不在名单的目标：一句门，一条都不发', async () => {
+  const sent = []
+  const { ipc } = fakeIpc({
+    sendText: (t, b) => { sent.push(['text', t, b]); return Promise.resolve([]) },
+  })
+  const s = createStore(ipc)
+  await s.start() // 默认 peers() 就是 [PEER('dev-2')]：名单里有 dev-2、没有 dev-9
+  await s.shareArrived({ text: 'hi', files: [] })
+  const ok = await s.shareSend('dev-9')
+  assert.equal(ok, false)
+  assert.deepEqual(sent, [])
+  assert.equal(s.state.notice, '那台设备已经不在了，请重新选一台')
 })
