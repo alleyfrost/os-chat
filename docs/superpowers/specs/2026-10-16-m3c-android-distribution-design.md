@@ -124,7 +124,7 @@ Rust 侧新增 `platform::save_to_media(src, name, mime)`（沿用 `set_keep_ali
 
 ⇒ 门的三条逐条断言与 `BAD` 白名单（`android_apk.sh:118-129`）**一字不动**。
 但**别把「零新增权限」读成「(d) 不用做」**：§7.3(d) 那条 `POST_NOTIFICATIONS` 的**运行时申请**动的是 Kotlin
-（走壳里已有的 `generated/PermissionHelper.kt`），不动 manifest，所以它照样在本文 §6.5 的同车清单里。
+（壳里那份 `generated/PermissionHelper.kt` 通读四条全是**查**的口子、没有**求**的，所以这一发走 `Activity.requestPermissions`），不动 manifest，所以它照样在本文 §6.5 的同车清单里。
 
 **门要长的一条（不是权限，是声明）**：merged manifest 里**恰好一条**同时含 `android.intent.action.SEND` 与 `*/*` 的 `<intent-filter>`
 （按元素整体匹配 + `hit.length === 1`，口径与 §7.3(e) 那条 `<service>` 断言同形）。
@@ -248,7 +248,7 @@ R8 改名或裁掉之后**编译不报错、门不报错**，症状是前台服�
 |---|---|
 | `crates/app/gen/android/app/src/main/AndroidManifest.xml` | **一条** `<intent-filter>`（`SEND`+`SEND_MULTIPLE`+`*/*`）；**零条 uses-permission** |
 | `crates/app/gen/android/app/src/main/java/com/oschat/app/SharePlugin.kt` | 新建（`load`/`onNewIntent`/落盘/推 JS + 挂起槽） |
-| `crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt` | 同车清单 (c)：`on` 键显式（配 Rust 侧 `#[cfg(test)]` serde 断言）；(d) 在 `load` 里经 `generated/PermissionHelper.kt` 申请 `POST_NOTIFICATIONS`；补类上的 `@Keep`（落实 M3b spec `:207` 那句超前于实现的话） |
+| `crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt` | 同车清单 (c)：`on` 键显式（配 Rust 侧 `#[cfg(test)]` serde 断言）；(d) 在 `load` 里申请 `POST_NOTIFICATIONS`——经 `Activity.requestPermissions`，**不是** `generated/PermissionHelper.kt`（那份只有「查」的口子，本轮通读四条全是 `has*/getUndefined*`）；补类上的 `@Keep`（落实 M3b spec `:207` 那句超前于实现的话） |
 | `crates/app/gen/android/app/src/main/java/com/oschat/app/KeepAliveService.kt` | 同车清单 (a)：`intent == null` 不再 `asForeground()`（或改回 `START_NOT_STICKY`）+ `startForeground` 套 `try/catch`；(g)：补 TAG 与关键分支日志，让 `oschat-service` 那条 tag 真有 call site |
 | `crates/app/gen/android/app/proguard-rules.pro` | 本文 §6.4 那三条按注解的 keep 规则（两份 AUTO-GENERATED 一字不动） |
 | `crates/app/gen/android/app/src/test/java/com/oschat/app/SharePluginTest.kt` | 新建（文件名净化 + MIME 分支两条纯函数判据） |

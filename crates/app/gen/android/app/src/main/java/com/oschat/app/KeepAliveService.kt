@@ -36,9 +36,9 @@ class KeepAliveService : Service() {
     // 不是 stopSelf() 取消了它——fgRequired 还挂着的时候 stopSelf() 走的是另一条：bringDownServiceLocked
     // 见到 fgRequired 为真会改发 SERVICE_FOREGROUND_CRASH_MSG。
     // 残口（诚实登记）：校验段本身也抛（notification 为 null、startForeground 传的类型不是 manifest
-    // foregroundServiceType 的子集——今天 :40 那行是 remoteMessaging，与 R-4 传的类型一致所以不响），
-    // 加上渠道/通知那几步在 startForeground 之前——这些抛都发生在义务被清**之前**，这一发 stopSelf()
-    // 就正好落进那条崩支。窗口只有真机能验 ⇒ U67 取那一发 logcat，不在这里假设它不会发生。
+    // foregroundServiceType 的子集——AndroidManifest.xml 里那个 service 元素今天写的是 remoteMessaging，
+    // 与 R-4 传的类型一致所以不响），加上渠道/通知那几步在 startForeground 之前——这些抛都发生在义务被清**之前**，
+    // 这一发 stopSelf() 就正好落进那条崩支。窗口只有真机能验 ⇒ U67 取那一发 logcat，不在这里假设它不会发生。
     try {
       asForeground()
     } catch (e: Exception) {

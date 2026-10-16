@@ -39,7 +39,7 @@
 5. **前台信号只有这一条路**：`tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Resumed, .. }`。链路 tao-0.37.1 `src/android.rs:228-235` → tauri-runtime-wry-2.12.1 `:570-572` → tauri-2.12.3 `app.rs:193-194, :2723-2726`。**不可用 `RunEvent::Resumed`**——runtime-wry `:4124` 由 `StartCause::Poll` 驱动，每次事件循环空转都发一次。首个 `onResume` 被 tauri 忽略（`app.rs:165`），所以冷启动不会白重发一次。`tauri::WindowEvent` 确在 tauri-2.12.3 `src/lib.rs:223` re-export。
 6. **Kotlin 空响应是「删键」不是「null 值」**：`app.tauri.plugin.JSObject.put(String, Object?)` 对 null 走 `remove`，org.json 语义 ⇒ Rust 侧必须把 `{}`、`null`、`{"payload":null}` 三种都判为「没有」。`JSObject.put` 有 `Any?`（`:121`）与 `String?`（`:129`）两个重载。
 7. **`Invoke.parseArgs` 静默降级**：`Invoke.kt:28-29` 是 Jackson `readValue`，且 mapper 关掉了 `FAIL_ON_UNKNOWN_PROPERTIES` ⇒ Rust 侧 serde 键名写错不会报错，只会让 Kotlin 拿到默认值。§7.3(c) 的修法因此必须在 Rust 侧钉死序列化后的字节。
-8. **`Plugin` 基类不派发 `onRequestPermissionsResult`** ⇒ §7.3(d) 只能用平台 API `activity.requestPermissions(array, code)`，`generated/PermissionHelper.kt` 只提供「查」不提供「求」。
+8. **框架的请求口只有一条不要 JS Invoke**：`Plugin` 基类不派发 `onRequestPermissionsResult`，`Plugin.kt:293/396/421/440` 与 `PluginHandle.kt:70` 全要一发 Invoke，`generated/PermissionHelper.kt` 只提供「查」不提供「求」；唯一 Invoke-free 的 `PluginManager.kt:162` 是 object 上的全局单槽回调（`:166` 后注册顶掉前一个）。⇒ §7.3(d) 走平台 API `activity.requestPermissions(array, code)`，不占那个槽。
 9. **merged manifest 现状读数**：`<service>` 恰好 1 条；`<intent-filter>` 块 5 个（MAIN/LAUNCHER + AndroidTV + FileProvider 相关）；权限集 = INTERNET / FOREGROUND_SERVICE / FOREGROUND_SERVICE_REMOTE_MESSAGING / POST_NOTIFICATIONS。门判据必须按内容过滤，不能数总数。
 10. **`InboxRow` 没有 `file_name`**（`crates/osshare/src/store.rs:58-69`），显示名必须经 `crate::dto::entry(&row).file_name`（`crates/app/src/dto.rs:154-178`）。
 11. **`save_to` 现状**：`crates/app/src/commands.rs:368-402` 有 Android 早退（`:370-373`）返回常量 `SAVE_NOT_ON_ANDROID`（`:44-49` 常量表）；`dto.rs:38-40` 的 `save_blocked` 是布尔，前端 `state.js` 有同名 `saveBlocked`。
@@ -2080,8 +2080,15 @@ git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设
       return START_NOT_STICKY
     }
     // 必须在 startForegroundService 之后 5s 内起前台，否则系统 ANR/崩——这里放在开跑第一行。
-    // §7.3(a) 的第二半截：起前台失败不许崩在 service 里。stopSelf() 在 5s 时限内会把那条超时一并取消，
-    // 所以捕获之后**必须**停自己，不能只是 return。
+    // §7.3(a) 的第二半截：起前台失败不许崩在 service 里，所以捕获之后**必须**停自己，不能只是 return。
+    // 为什么超时不再响：setServiceForegroundInnerLocked 跑过参数与 manifest 类型那几道校验之后，第一件事就是
+    // 清 fgRequired 并撤掉那条 SERVICE_FOREGROUND_TIMEOUT_MSG，撤完才去判「允许不允许」、抛 ForegroundServiceStartNotAllowedException。
+    // 不是 stopSelf() 取消了它——fgRequired 还挂着的时候 stopSelf() 走的是另一条：bringDownServiceLocked
+    // 见到 fgRequired 为真会改发 SERVICE_FOREGROUND_CRASH_MSG。
+    // 残口（诚实登记）：校验段本身也抛（notification 为 null、startForeground 传的类型不是 manifest
+    // foregroundServiceType 的子集——AndroidManifest.xml 里那个 service 元素今天写的是 remoteMessaging，
+    // 与 R-4 传的类型一致所以不响），加上渠道/通知那几步在 startForeground 之前——这些抛都发生在义务被清**之前**，
+    // 这一发 stopSelf() 就正好落进那条崩支。窗口只有真机能验 ⇒ U67 取那一发 logcat，不在这里假设它不会发生。
     try {
       asForeground()
     } catch (e: Exception) {
@@ -2122,17 +2129,24 @@ git commit -m "feat(m3c): 分享面 ShareSheet 上线——只列圈内在线设
 
 ```kotlin
     // §7.3(d)：API 33 起 manifest 里那条 POST_NOTIFICATIONS 只是「我要用」，不弹授权框就一条通知都不出（L-4）。
-    // 为什么走 Activity 平台 API 直发、不用框架那套：Plugin.requestPermissions(invoke)（Plugin.kt:293）与
-    // PluginHandle.requestPermissions(invoke, permissions, callbackName)（PluginHandle.kt:70）都**要一发 JS Invoke**
-    // 加 @TauriPlugin(permissions=[...]) 的别名表才起得来——这一发是 load() 里主动要的，没有 invoke 传进去。
+    // 框架里的请求口通读六条（app/tauri/plugin 下：Plugin.kt:293/396/421/440、PluginHandle.kt:70、PluginManager.kt:162）。
+    // 前五条都要一发 JS Invoke（Plugin.kt 那四条还要 @TauriPlugin(permissions=[...]) 的别名表才起得来）——
+    // 这一发是 load() 里主动要的，手上没有 invoke 可传。
+    // 只剩 PluginManager.requestPermissions(permissionStrings, callback)（:162）确实不要 Invoke，
+    // 但它是 object 上的全局单槽回调（:166 后注册顶掉前一个），为一条**只看一次、结果不接**的请求去占那个槽不值。
     // 壳里的 PermissionHelper 通读四条是 hasPermissions / hasDefinedPermission / hasDefinedPermissions /
-    // getUndefinedPermissions，全是**查**的口子，没有**要**的口子。所以只发一次请求、不接结果。
+    // getUndefinedPermissions，全是**查**的口子，没有**要**的口子。所以走 Activity 的平台 API 直发、不接结果。
     // 装机是 API 31，这一支今天不触发 ⇒ U67 按「登记档」判，不写 PASS。
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
         PackageManager.PERMISSION_GRANTED
     ) {
-      activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_PERM_REQ)
+      try {
+        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_PERM_REQ)
+      } catch (e: Exception) {
+        // 固定短语，不打 e.message（spec §8）。被拒只是这一发弹不出授权框，通知路径照旧走 U58 那条抑制判断。
+        Log.w(TAG, "notification permission request rejected")
+      }
     }
 ```
 
