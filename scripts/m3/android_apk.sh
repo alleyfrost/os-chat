@@ -21,40 +21,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# 门不假设交互 shell：工具链环境变量都写在 ~/.zshenv（bash 兼容 export 语法）。
-[ -f "$HOME/.zshenv" ] && . "$HOME/.zshenv"
-
-step() { echo; echo "== $*"; }
-
 SO=target/aarch64-linux-android/debug/libapp.so
 
-step "① 工具链预检"
-# `java -version 2>&1 | head -1` 是 SIGPIPE 假红的原型：OpenJDK 打三行，head 读一行就关管道，
-# 写侧收 141，pipefail 下整条门死掉且不给任何消息；`| grep -q` 那半截更糟——SIGPIPE 会走进 `||` 分支，
-# 把 JDK 版本没问题的人误报成版本不对（M3b 登记缺陷 ③）。改成先取进变量、再用 here-string 喂 head/grep。
-JV=$(java -version 2>&1 || true)
-head -1 <<<"$JV"
-grep -q 'version "17' <<<"$JV" || { echo "JDK 必须 17（brew openjdk@17）"; exit 1; }
-: "${ANDROID_HOME:?ANDROID_HOME 未设（~/.zshenv）}"
-: "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME 未设（~/.zshenv）}"
-test -x "$ANDROID_HOME/platform-tools/adb"
-test -d "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
-# 没有裸 tauri 可执行文件：cargo install tauri-cli 出的是 cargo-tauri，只能走 `cargo tauri`。
-TV=$(cargo tauri --version 2>&1 || true)
-grep -qE 'tauri-cli 2\.12' <<<"$TV" \
-  || { echo "tauri-cli 必须 ~2.12（与 Cargo.lock tauri 2.12.x 同源——肉眼门定版教训）"; exit 1; }
-# here-string 而不是 `cmd | grep -q`：后者首命中即退出会让上游收 SIGPIPE(141)，pipefail 下变成假红（断言 2 已踩过一次）。
-RT=$(rustup target list --installed || true)
-grep -Fxq aarch64-linux-android <<<"$RT" \
-  || { echo "rustup 缺 aarch64-linux-android target（rustup target add aarch64-linux-android）"; exit 1; }
-CS=$(grep -oE 'compileSdk *= *[0-9]+' crates/app/gen/android/app/build.gradle.kts | grep -oE '[0-9]+' || true)
-test -n "$CS" || { echo "gen/android 的 compileSdk 读不出来——init 生成物没入仓？"; exit 1; }
-# SDK 仓库不再发布裸 `platforms;android-37`，在位目录是 android-37.0 → 前缀 glob，不钉死小版本。
-ls -d "$ANDROID_HOME"/platforms/android-${CS}* >/dev/null 2>&1 \
-  || { echo "platforms;android-$CS.* 未装（以 init 生成物为准，spec §2）"; exit 1; }
-APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
-test -n "$APKSIGNER" || { echo "build-tools 未装（$ANDROID_HOME/build-tools 下没有 apksigner）"; exit 1; }
-echo "compileSdk=$CS apksigner=$APKSIGNER"
+source "$(dirname "$0")/toolchain_check.sh"
 
 step "② vite build（APK 内嵌 dist，先产）"
 npm run build --prefix crates/app/ui
@@ -70,35 +39,9 @@ test -f "$APK" || { echo "没有产物 APK：$APK（步骤③没出东西，或 
 ls -lh "$APK"
 "$APKSIGNER" verify "$APK"
 
-# 两条字节断言跑**包里那份** libapp.so，不跑 target/ 下的散装 cdylib（M3b 登记缺陷 ①）。
-# 归档那一轮就是错位现场：APK mtime 18:14:23 vs SO mtime 18:38:04——PASS 断言的字节在 APK 封板后
-# 23 分 41 秒被重链过，门守的从来不是装到手机上的那一份。
-# nm/strings 只吃文件参数（BSD nm 不吃 stdin），所以 unzip -p 落进临时目录，门退出时删。
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-# abi 目录必须恰好一个 arm64-v8a：今天成立（实测），但没有东西让它继续成立——
-# 一旦多出一个 abi，下面按名字取条目就不再是「唯一那一份」，两条断言会静默跑错字节。
-ABIS=$(unzip -Z1 "$APK" 'lib/*' | sed -nE 's#^lib/([^/]+)/.*#\1#p' | sort -u || true)
-test "$ABIS" = "arm64-v8a" || { echo "APK 里的 abi 目录不是恰好一个 arm64-v8a：[$ABIS]"; exit 1; }
-ENTRY=lib/arm64-v8a/libapp.so
-# 单条 listing 精确比对，不写 `unzip -Z1 … | grep -q`：grep -q 首命中即退出会让 unzip 收 SIGPIPE(141)。
-ENT=$(unzip -Z1 "$APK" "$ENTRY" || true)
-test "$ENT" = "$ENTRY" || { echo "APK 里没有 $ENTRY 这一条目"; exit 1; }
-PKG_SO="$TMP/libapp.so"
-unzip -p "$APK" "$ENTRY" > "$PKG_SO"
-
-# 断言 1：Android JNI 入口必须在被编进 cdylib 的 lib 里出生（Task 2 round 1 的堵点，round 2 的修法）。
-# 族名来自 tao 的 android_fn!（app_tauri→com.oschat.app.Rust），不是 MainActivity——后者字面命中恒 0。
-JNI=$(nm -D "$PKG_SO" | grep -c 'Java_com_oschat_app_Rust' || true)
-echo "JNI 入口符号（Java_com_oschat_app_Rust*）= $JNI"
-test "$JNI" -gt 0 || { echo "APK 里的 $ENTRY 没有 Rust JNI 入口——mobile_entry_point 没编进 cdylib，装机必白屏"; exit 1; }
-
-# 断言 2：custom-protocol 把前端 dist 嵌进 libapp.so（**不是** APK 的 assets/）——嵌不上就是白屏。
-# 实修（对 brief 的唯一偏离）：grep -q 首命中即退出 → strings 收 SIGPIPE(141)，pipefail 下永远假红；
-# 改计数式（grep -c 读尽输入不死管），且能在 stdout 留下命中数读数。
-HITS=$(strings -a "$PKG_SO" | grep -cF '/index.html' || true)
-echo "内嵌 assets：APK 里的 libapp.so 命中 /index.html 次数 = $HITS"
-test "$HITS" -gt 0 || { echo "APK 里的 $ENTRY 没有内嵌的 /index.html——custom-protocol 未生效，装机即白屏"; exit 1; }
+# 两条字节断言 + abi/条目的取份判据在 scripts/m3/apk_payload_checks.sh 一份里（debug 与 release 共用）。
+# 它导出 PKG_SO 给下面的指纹/shasum 读数；TMP 与它的 EXIT trap 由那份文件自己持有。
+source "$(dirname "$0")/apk_payload_checks.sh"
 
 # 断言 3（M3c）：权限集 / <service> 恰好一条（含 §7.3(e) 的 tags.length 那一格）/ 分享 <intent-filter> 恰好一条。
 # 三条判据搬到 scripts/m3/manifest_checks.mjs 一份里，debug 与 release 两道门共用同一套——
