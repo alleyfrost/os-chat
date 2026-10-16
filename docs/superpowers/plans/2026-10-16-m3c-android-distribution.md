@@ -877,7 +877,7 @@ Modify `crates/app/ui/test/store.test.js`。`fakeIpc` 默认表里 `saveTo: () =
 ```js
 test('saveToMedia 把 Rust 的成品句交给 onPlaced，成功路径自己不再写 notice', async () => {
   const calls = []
-  const ipc = fakeIpc({
+  const { ipc } = fakeIpc({
     saveToMedia: (id) => { calls.push(id); return Promise.resolve('已存到系统「下载」') },
   })
   const s = createStore(ipc)
@@ -890,7 +890,7 @@ test('saveToMedia 把 Rust 的成品句交给 onPlaced，成功路径自己不�
 })
 
 test('saveToMedia 失败时 notice 是那句人话，且不叫 onPlaced', async () => {
-  const ipc = fakeIpc({
+  const { ipc } = fakeIpc({
     saveToMedia: () => Promise.reject('手机拒绝了这次保存——请重试，或先在收件箱里删除这条'),
   })
   const s = createStore(ipc)
@@ -908,6 +908,8 @@ node --test test/store.test.js 2>&1 | tail -20
 ```
 
 Expected: 两条新测试 FAIL，`s.saveToMedia is not a function`。
+
+（回填：正文原本这两条写的是 `const ipc = fakeIpc({…})`。`fakeIpc` 返回的是 `{ ipc, handlers }`（`test/store.test.js:12` 起、结尾 `return { ipc: Object.assign(ipc, over), handlers }`），不取解构就没有命令表，这条测试永远红不在它该红的地方。Task 4 实现方按仓库既有写法 `const { ipc } = fakeIpc({…})`（同文件 `:77`、`:99`、`:132` 都是这个形状）改正、其余逐字保留。Task 7 的四处同形缺陷一并回填。）
 
 Modify `crates/app/ui/src/store.js`：在 `saveTo`（`:272-275`）之后加：
 
@@ -967,6 +969,8 @@ printf 'saveBlocked 命中：%s\n' "${HIT:-零}"
 ```
 
 Expected: `# pass` 相对 Task 0 基线**净增 2**（store 两条新测试；ipc/state 是改不是增）、`# fail 0`；`saveBlocked 命中：零`（有命中就是漏改，补到零再 commit）。
+
+（回填两条复量口径，Task 14 判定要用：① node 24 的默认 reporter 打的是 `ℹ pass N`，不是正文写的 `# pass N`。② **两种跑法差 1**：`npm test` 的脚本是 `node --test test/*.test.js`（`package.json:10`）＝只跑 6 个 `.test.js`；裸 `node --test` 会把 `test/fixtures.js` 也当一个文件级测试，多 1。实测：Task 0 基线 npm 口径 **85**；Task 4 落地后 npm **87** / 裸 **88**（净增都是 +2）。**全程只用 npm 口径**，中途换方法会凭空多一条。正文 Task 14 那行的「净增 9」把 Task 4 的 ipc 那条按「+1」算，实际是改表不新增 ⇒ 累计应以 **87 + Task 7 实测净增** 判，不是 94。）
 
 - [ ] **Step 7: Commit**
 
@@ -1621,7 +1625,7 @@ Modify `crates/app/ui/test/store.test.js`。`fakeIpc` 默认表里 Task 4 加的
 ```js
 test('启动时取一次 pending_share：有货就摆进 state.share，只取一次', async () => {
   const calls = []
-  const ipc = fakeIpc({
+  const { ipc } = fakeIpc({
     pendingShare: () => { calls.push(1); return Promise.resolve({ text: '冷启动那一发', files: [] }) },
   })
   const s = createStore(ipc)
@@ -1631,7 +1635,7 @@ test('启动时取一次 pending_share：有货就摆进 state.share，只取一
 })
 
 test('未入网时的分享只出一句门，不摆弹层', async () => {
-  const ipc = fakeIpc({ circleStatus: () => Promise.resolve(CIRCLE({ joined: false })) })
+  const { ipc } = fakeIpc({ circleStatus: () => Promise.resolve(CIRCLE({ joined: false })) })
   const s = createStore(ipc)
   await s.shareArrived({ text: 'hi', files: [] })
   assert.equal(s.state.share, null)
@@ -1640,7 +1644,7 @@ test('未入网时的分享只出一句门，不摆弹层', async () => {
 
 test('shareSend 先文本后文件、一条失败即停，全成才清意图', async () => {
   const sent = []
-  const ipc = fakeIpc({
+  const { ipc } = fakeIpc({
     sendText: (t, b) => { sent.push(['text', t, b]); return Promise.resolve([]) },
     sendFile: (t, p) => { sent.push(['file', t, p]); return p.endsWith('bad') ? Promise.reject('发不出去') : Promise.resolve([]) },
   })
@@ -1655,7 +1659,7 @@ test('shareSend 先文本后文件、一条失败即停，全成才清意图', a
 
 test('shareSend 对着不在名单的目标：一句门，一条都不发', async () => {
   const sent = []
-  const ipc = fakeIpc({
+  const { ipc } = fakeIpc({
     sendText: (t, b) => { sent.push(['text', t, b]); return Promise.resolve([]) },
     peers: () => Promise.resolve([PEER('dev-2')]),
   })
