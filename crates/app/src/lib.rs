@@ -199,8 +199,9 @@ pub fn run() {
         // 退出 RunEvent::Exit）没有一个是「回到前台」。系统把服务停掉之后（低内存、用户在通知里划掉、
         // 厂商的后台管控），只有用户重新打开 app 这一刻才有第二次机会——缺这一格，常驻通知与数据面的
         // 前台优先级就永久缺席，而界面上没有任何一格会红。
-        // 用 WindowEvent::Resumed 而不是 RunEvent::Resumed：后者由 StartCause::Poll 驱动，
-        // 事件循环每轮空转都发一次，那是轮询不是回前台（本档红线）。
+        // 用 WindowEvent::Resumed 而不是 RunEvent::Resumed：后者由 StartCause::Poll 那条控制流驱动
+        // （tauri-runtime-wry 把 Poll 直接映射成 RunEvent::Resumed），也就是事件循环被唤醒就发一次，
+        // 与在不在前台无关、桌面同样会发——那是轮询不是回前台（本档红线）。
         // 整块必须 cfg：WindowEvent::Resumed 是 #[cfg(mobile)] 的变体，桌面没有这一支。
         #[cfg(target_os = "android")]
         if let tauri::RunEvent::WindowEvent {

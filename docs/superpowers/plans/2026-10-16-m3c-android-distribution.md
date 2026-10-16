@@ -2232,12 +2232,13 @@ struct KeepAliveArgs {
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat
-sed -i '' 's/    on: bool,/    on_changed_probe: bool,/' crates/app/src/platform.rs
+sed -i '' 's/^    on: bool,$/    on_changed_probe: bool,/' crates/app/src/platform.rs
 cargo test -p app --lib platform::tests 2>&1 | tail -14   # 预期编译错（struct 字段名与测试里的字面量不符）——那就是 RED
-git checkout -- crates/app/src/platform.rs
+sed -i '' 's/^    on_changed_probe: bool,$/    on: bool,/' crates/app/src/platform.rs
+grep -c 'on_changed_probe' crates/app/src/platform.rs     # 必须 0
 ```
 
-（**不许**把改坏的中间态 commit。`git checkout --` 只在这一格用，且紧接着复量测试绿。）
+（**不许**把改坏的中间态 commit。**还原用反向 `sed`，不用 `git checkout --`**——那一发会把 Step 1 刚写进去、还没 commit 的 `cfg_attr` 与测试一起冲掉，本档实测踩过：还原后必须复量 `cargo test -p app --lib` 仍是 GREEN 的 72 条。锚点用 `^    on: bool,$` 整行匹配：`platform.rs` 里这一形只出现一次（`:46`），`set_keep_alive` 的形参是 `on: bool)`，不会被误伤。）
 
 - [ ] **Step 2: `(c)` GREEN**
 
