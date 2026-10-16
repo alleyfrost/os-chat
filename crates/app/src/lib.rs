@@ -195,6 +195,29 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     let exit_state = state.clone();
     app.run(move |handle, event| {
+        // §7.3(b)：set_keep_alive 的三个调用点（装配轮 supervisor.rs:147、退圈 commands.rs:471、
+        // 退出 RunEvent::Exit）没有一个是「回到前台」。系统把服务停掉之后（低内存、用户在通知里划掉、
+        // 厂商的后台管控），只有用户重新打开 app 这一刻才有第二次机会——缺这一格，常驻通知与数据面的
+        // 前台优先级就永久缺席，而界面上没有任何一格会红。
+        // 用 WindowEvent::Resumed 而不是 RunEvent::Resumed：后者由 StartCause::Poll 驱动，
+        // 事件循环每轮空转都发一次，那是轮询不是回前台（本档红线）。
+        // 整块必须 cfg：WindowEvent::Resumed 是 #[cfg(mobile)] 的变体，桌面没有这一支。
+        #[cfg(target_os = "android")]
+        if let tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Resumed,
+            ..
+        } = event
+        {
+            // setup 没跑完（槽空）就没有状态可判，跳过这一发——它是防御，不是竞态出口。
+            let slot = slot_for_run.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(state) = (*slot).clone() {
+                drop(slot);
+                crate::platform::set_keep_alive(
+                    handle,
+                    crate::platform::keep_alive_desired(state.has_hub(), &state.error()),
+                );
+            }
+        }
         if let tauri::RunEvent::Exit = event {
             // M3b（spec §3 调用点 3，裁决 R-2）：收尾开跑这一刻就撤常驻通知。
             // 落在 Exit 分支而不是 supervisor::shutdown——那个函数只有 AppState、没有 AppHandle。

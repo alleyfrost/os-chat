@@ -40,7 +40,7 @@ pub fn save_media_copy(placement: &str) -> Option<&'static str> {
 #[derive(Clone)]
 struct Platform(tauri::plugin::PluginHandle<tauri::Wry>);
 
-#[cfg(target_os = "android")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[derive(Serialize)]
 struct KeepAliveArgs {
     on: bool,
@@ -245,6 +245,23 @@ mod tests {
                 "has_hub={has_hub} error={error:?}"
             );
         }
+    }
+
+    /// §7.3(c)：`Invoke.parseArgs` 用的 Jackson 关掉了未知键报错
+    /// （`tauri-2.12.3/.../plugin/PluginManager.kt:53-54` 的 `.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)`），
+    /// 所以 Rust 侧一改键名，Kotlin 的 `var on: Boolean = false` 就**静默**停在 false——服务被关掉，两边都不报错。
+    /// 唯一的防线是把线上字节钉死：这一条断言的是**序列化结果**，不是结构体形状。
+    #[test]
+    fn keep_alive_args_wire_key_is_exactly_on() {
+        assert_eq!(
+            serde_json::to_vec(&KeepAliveArgs { on: true }).unwrap(),
+            br#"{"on":true}"#,
+            "on 这个键名是 Rust↔Kotlin 的唯一接头，改名必须同时改 Kotlin 并让这条测试红"
+        );
+        assert_eq!(
+            serde_json::to_vec(&KeepAliveArgs { on: false }).unwrap(),
+            br#"{"on":false}"#
+        );
     }
 
     #[test]
