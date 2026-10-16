@@ -31,12 +31,14 @@ class KeepAliveService : Service() {
     }
     // 必须在 startForegroundService 之后 5s 内起前台，否则系统 ANR/崩——这里放在开跑第一行。
     // §7.3(a) 的第二半截：起前台失败不许崩在 service 里，所以捕获之后**必须**停自己，不能只是 return。
-    // 为什么超时不再响：startForeground 一进 AMS（setServiceForegroundInnerLocked）就先清 fgRequired
-    // 并撤掉那条 SERVICE_FOREGROUND_TIMEOUT_MSG，清完才去判「允许不允许」、抛 ForegroundServiceStartNotAllowedException。
+    // 为什么超时不再响：setServiceForegroundInnerLocked 跑过参数与 manifest 类型那几道校验之后，第一件事就是
+    // 清 fgRequired 并撤掉那条 SERVICE_FOREGROUND_TIMEOUT_MSG，撤完才去判「允许不允许」、抛 ForegroundServiceStartNotAllowedException。
     // 不是 stopSelf() 取消了它——fgRequired 还挂着的时候 stopSelf() 走的是另一条：bringDownServiceLocked
     // 见到 fgRequired 为真会改发 SERVICE_FOREGROUND_CRASH_MSG。
-    // 残口（诚实登记）：如果异常出在 startForeground 之前（渠道/通知那几步），义务还在挂着，这一发 stopSelf()
-    // 就正好落进那条崩支。窗口窄、且只有真机能验 ⇒ U67 取那一发 logcat，不在这里假设它不会发生。
+    // 残口（诚实登记）：校验段本身也抛（notification 为 null、startForeground 传的类型不是 manifest
+    // foregroundServiceType 的子集——今天 :40 那行是 remoteMessaging，与 R-4 传的类型一致所以不响），
+    // 加上渠道/通知那几步在 startForeground 之前——这些抛都发生在义务被清**之前**，这一发 stopSelf()
+    // 就正好落进那条崩支。窗口只有真机能验 ⇒ U67 取那一发 logcat，不在这里假设它不会发生。
     try {
       asForeground()
     } catch (e: Exception) {

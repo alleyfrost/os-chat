@@ -63,11 +63,11 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
       )
     }
     // §7.3(d)：API 33 起 manifest 里那条 POST_NOTIFICATIONS 只是「我要用」，不弹授权框就一条通知都不出（L-4）。
-    // 框架有三条口（本轮通读 tauri 2.12.3 mobile/android 全仓）：Plugin.requestPermissions(invoke)（Plugin.kt:293）
-    // 与 PluginHandle.requestPermissions(invoke, permissions, callbackName)（PluginHandle.kt:70）都**要一发 JS Invoke**
-    // 加 @TauriPlugin(permissions=[...]) 的别名表才起得来——这一发是 load() 里主动要的，没有 invoke 可传。
-    // 第三条 PluginManager.requestPermissions(permissionStrings, callback)（PluginManager.kt:162）确实不要 Invoke，
-    // 但它是全局单槽回调（后注册顶掉前一个），为一条**只看一次、结果不接**的请求去占那个槽不值。
+    // 框架里的请求口通读六条（app/tauri/plugin 下：Plugin.kt:293/396/421/440、PluginHandle.kt:70、PluginManager.kt:162）。
+    // 前五条都要一发 JS Invoke（Plugin.kt 那四条还要 @TauriPlugin(permissions=[...]) 的别名表才起得来）——
+    // 这一发是 load() 里主动要的，手上没有 invoke 可传。
+    // 只剩 PluginManager.requestPermissions(permissionStrings, callback)（:162）确实不要 Invoke，
+    // 但它是 object 上的全局单槽回调（:166 后注册顶掉前一个），为一条**只看一次、结果不接**的请求去占那个槽不值。
     // 壳里的 PermissionHelper 通读四条是 hasPermissions / hasDefinedPermission / hasDefinedPermissions /
     // getUndefinedPermissions，全是**查**的口子，没有**要**的口子。所以走 Activity 的平台 API 直发、不接结果。
     // 装机是 API 31，这一支今天不触发 ⇒ U67 按「登记档」判，不写 PASS。
