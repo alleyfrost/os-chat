@@ -2703,35 +2703,79 @@ if (share.length !== 1) {
 console.log(`share filter = ${share[0].replace(/\s+/g, ' ')}`);
 ```
 
-- [ ] **Step 2: 两份读数——源码绿、陈旧 merged 红（这就是本任务的 RED/GREEN）**
+- [ ] **Step 2: 读数——两份绿的、三发红（本任务的 RED/GREEN 靠变异副本，不靠陈旧产物）**
+
+**先作废我原来那条预期**：计划第一版写着「磁盘上那份 merged manifest 是 Task 6 之前的产物，所以分享断言会红」。
+**实测是假的**（2026-10-16 预检）：`merged_manifest/universalDebug/processUniversalDebugMainManifest/AndroidManifest.xml` 的 mtime 是**今天 19:28**，
+里面 `android.intent.action.SEND`/`SEND_MULTIPLE`/`<data android:mimeType="*/*" />` 三条俱在（`:54-:60`）——因为 `compileUniversalDebugKotlin` 这类
+gradle 编译门就会跑 `processUniversalDebugMainManifest`，merged 那份**跟着源码走**，不需要等 Task 14 的重编。
+所以「拿一份陈旧产物当 RED」这条路根本不成立，本任务的 RED 改成**变异副本**：判据要能红，就得亲手把它依赖的那一格拆掉，而且拆法必须实测会命中
+（一条不命中的 `sed` 会让实现者以为断言坏了）。
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat
-node scripts/m3/manifest_checks.mjs crates/app/gen/android/app/src/main/AndroidManifest.xml; echo "源码 rc=$?"
 MM=$(find crates/app/gen/android/app/build/intermediates/merged_manifest/universalDebug -name AndroidManifest.xml | head -1)
-node scripts/m3/manifest_checks.mjs "$MM"; echo "陈旧 merged rc=$?"
+node scripts/m3/manifest_checks.mjs crates/app/gen/android/app/src/main/AndroidManifest.xml; echo "① 源码 rc=$?"
+node scripts/m3/manifest_checks.mjs "$MM"; echo "② merged rc=$?"
 ```
 
-Expected（**两条都是判据本身，不许调脚本去迁就它们**）：
-- 源码那发 `rc=0`，stdout 三条读数齐（`src/main/AndroidManifest.xml` 今天有 4 条 `uses-permission`、1 条 `<service>`、Task 6 加的分享 filter + 原有 MAIN/LAUNCHER 共 2 条 filter）。
-- 陈旧 merged 那发 `rc=1`，stderr 是 `分享的 <intent-filter> 应为恰好一条…实际命中 0 条`。**这条红是预期的、且不在本任务修**：磁盘上那份 merged manifest 是 Task 6 之前那一次构建的产物，它转绿的唯一途径是 Task 14 那次真重编——**不许为了把它调绿而单独跑 `android_apk.sh`**（那是 1.2 GB 的门，本档的重编预算只有 Task 14 一发）。读数抄进 ledger。
+Expected（**两条都是 rc=0**，这是判据在真实两份产物上的绿基线）：
+- ① 源码：三条读数齐。实测底数 = `uses-permission` **4** 条、`<service>` **1** 条、`<intent-filter>` **2** 条（MAIN/LAUNCHER + Task 6 的分享）。
+- ② merged：同样 rc=0，但读数不同——`uses-permission` **5** 条（多出来的是 androidx 的 `com.oschat.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`，
+  白名单认它一条）、`<service>` **1** 条、`<intent-filter>` **6** 条（androidx.profileinstaller 带进 4 条）。
+  **这格就是 `filters.length` 不能当判据的原因**：合并器会带进库的 filter，只有「按内容匹配分享那一条恰好一条」站得住；service 那两条今天恰好都是 1，
+  但计划不押它——`svcTags.length` 的断言只在本仓源码今天为 1 这件事上成立，库若带进 service 就会假红，**这是登记给 Task 15 的一条已知脆弱位**。
 
-- [ ] **Step 3: `android_apk.sh` 换判据（`:103-155`）**
-
-把那一整段（从 `# 断言 3（C-4 口径）…` 起，到 `echo "$SVC"` 那行止）换成：
+下面三发都打在 `$MM` 的 `/tmp` 副本上（原件与仓内字节不动），每发都必须 `rc=1`：
 
 ```bash
-# 断言 3（M3c）：权限集 / <service> 恰好一条（含 §7.3(e) 的 tags.length 那一格）/ 分享 <intent-filter> 恰好一条
-# ——三条判据搬到 scripts/m3/manifest_checks.mjs 一份里，debug 与 release 两道门共用。
-# 以前它们是脚本内联的两段（权限的 bash 逐条 grep + service 的 node -e）：
-# 同一个判据在两条门上各写一遍一定会漂，而 §7.3(e) 那种「只数命中不数总量」的洞正是这么活下来的。
-# 取份口径一字不动：merged_manifest **单数**目录 + variant 显式钉死（上面 :104-109 那两段注释就是它的来历）。
+# RED-1（§7.3(e) 那一格）：插一条**三项都不全**的 service（dataSync、无 remoteMessaging、名字也不是 KeepAliveService）
+#   ⇒ 旧的命中数判据 hit 仍是 1、照绿；新脚本必须因 svcTags.length!==1 而红。这一发就是「只数命中不数总量」那个洞的实测复现。
+sed 's#</application>#<service android:name="com.oschat.app.Dummy" android:exported="false" android:foregroundServiceType="dataSync" />\n    </application>#' "$MM" > /tmp/red1.xml
+grep -c '<service' /tmp/red1.xml                    # 预检实测：2（命中数 1 不变）
+node scripts/m3/manifest_checks.mjs /tmp/red1.xml; echo "RED-1 rc=$?"
+# 期望 stderr：`<service> 元素应恰好一条，实际 2 条——多出来那条没被断言就等于没管（§7.3(e)）`
+
+# RED-2（分享面，M3c 新加的那半截判据）：删掉 SEND_MULTIPLE 那一行
+sed '/android.intent.action.SEND_MULTIPLE/d' "$MM" > /tmp/red2.xml
+grep -c 'SEND_MULTIPLE' /tmp/red2.xml               # 预检实测：0（sed 确实命中，不是空操作）
+node scripts/m3/manifest_checks.mjs /tmp/red2.xml; echo "RED-2 rc=$?"
+# 期望 stderr：`分享的 <intent-filter> 应为恰好一条（SEND + SEND_MULTIPLE + */*），实际命中 0 条 / intent-filter 共 6 条`
+
+# RED-3（拦少，M3b F-1 那条教训的形状）：删掉 POST_NOTIFICATIONS 那一行
+sed '/android.permission.POST_NOTIFICATIONS/d' "$MM" > /tmp/red3.xml
+grep -c 'POST_NOTIFICATIONS' /tmp/red3.xml          # 预检实测：0
+node scripts/m3/manifest_checks.mjs /tmp/red3.xml; echo "RED-3 rc=$?"
+# 期望 stderr：`merged manifest 里没有 android.permission.POST_NOTIFICATIONS——网络面/前台服务/通知起不来（spec §5 那四条申请少了这一条）`
+rm -f /tmp/red1.xml /tmp/red2.xml /tmp/red3.xml
+```
+
+三发里任何一发**绿**了，就是脚本没写对（或者那条 `sed` 没命中——先看上面的 `grep -c` 复核数，再怀疑判据）。不许把红的期望调低。
+
+- [ ] **Step 3: `android_apk.sh` 换判据（`:103-155` 整段替换）**
+
+替换范围**确实包含取份那两行**（`MM=` 在 `:109`、`test -n "$MM"` 在 `:110`）——原计划在这里自相矛盾：一边说「`:103-155` 整段换掉」，
+一边在纪律里说「`$MM=` 那两行留在原地不动」。整段换就得把取份**连同它的来历注释一起重写进新段**，下面这份就是重写后的全文（`:103-155` 换成它）：
+
+```bash
+# 断言 3（M3c）：权限集 / <service> 恰好一条（含 §7.3(e) 的 tags.length 那一格）/ 分享 <intent-filter> 恰好一条。
+# 三条判据搬到 scripts/m3/manifest_checks.mjs 一份里，debug 与 release 两道门共用同一套——
+# 以前它们是脚本内联的两段（权限的 bash 逐条 grep + service 的 node -e），同一个判据在两条门上各写一遍一定会漂，
+# 而 §7.3(e) 那种「只数命中不数总量」的洞正是这么活到今天的。
+# 取份口径一字未动（M3b 登记缺陷 ④ 的两条）：merged_manifest **单数**目录 + variant 显式钉死 universalDebug。
+#   钉单数是因为 intermediates/ 下 merged_manifest/ 与 merged_manifests/ 各有一份（2026-10-14 实测两份字节相同、内容差别无证据），
+#   两侧不带斜杠会同时命中、head -1 取哪份看运气；步骤③只产 universal 变体，将来出别的 variant 目录就会拿错那份去数。
+MM=$(find crates/app/gen/android/app/build/intermediates/merged_manifest/universalDebug -name AndroidManifest.xml | head -1 || true)
+test -n "$MM" || { echo "找不到 merged manifest，三条判据无法判"; exit 1; }
 CHK=$(node scripts/m3/manifest_checks.mjs "$MM" || true)
 test -n "$CHK" || { echo "④ 没能确认 merged manifest 的三条判据（上一条 node 的报错就是原因）"; exit 1; }
 echo "$CHK"
 ```
 
-三条纪律：`$MM=` 那两行（`:109-110`）**留在原地不动**，它是取份而非判据；`|| true` + `test -n "$CHK"` 这一对是既有门的人话形状（`⑤` 那段 `DEV_HOOK` 同形），红话来自 node 的 stderr、门只补一句「没能确认」；`BAD`/`PERMS`/`SVC` 三个变量连同它们的 `for` 循环一起消失——**别在脚本里再留第二份权限判据**。
+三条纪律：`|| true` + `test -n "$CHK"` 这一对是既有门的人话形状（`⑤` 段 `DEV_HOOK` 在 `:184` 同形），红话来自 node 的 stderr、门只补一句「没能确认」；
+`BAD`/`PERMS`/`SVC` 三个变量连同 `for` 循环与两段 node -e 一起消失——**别在脚本里再留第二份权限判据**；
+被删掉的 `:131-140` 那段注释里有一句「把末行 PASS 的『U48–U55』括注改成平台面口径」——那是 §7.3(f) 的**第三个**「U48–U55」现场，它随本段一起消失，
+所以 Step 4 只剩 `:10` 与 `:188` 两处，别再去找第三处。
 
 - [ ] **Step 4: `(f)` —— 两处「U48–U55」括注换成平台面口径**
 
