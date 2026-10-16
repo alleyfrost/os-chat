@@ -3209,12 +3209,14 @@ Expected: 末行 `M3 APK GATE PASS: 五步全绿（真机验收 U48–U69 归 m3
 
 ```bash
 cd /Users/alleyfrost/projects/apps/os-chat
-bash scripts/m2/cross_check.sh 2>&1 | tail -12
-bash scripts/m2/integration_local.sh 2>&1 | tail -12
-bash scripts/m5/lan_e2e.sh 2>&1 | tail -12
+bash scripts/m2/cross_check.sh > /tmp/m3c-t14-s3-cross.txt 2>&1; echo "rc=$?"
+bash scripts/m2/integration_local.sh > /tmp/m3c-t14-s3-integration.txt 2>&1; echo "rc=$?"
+bash scripts/m5/lan_e2e.sh > /tmp/m3c-t14-s3-lan.txt 2>&1; echo "rc=$?"
 ```
 
-Expected: 三条各自 PASS，数字与 Task 0 基线一致（这三条本轮没有可测面变化——`save_to_media`/`pending_share` 是 app 的 IPC 命令，不进 osctl/lan/cross 的任何一条路；**这句话本身是断言，读数不成立就回 Task 3/6 查接线**）。
+（**实跑勘误**：原写 `bash <门> 2>&1 | tail -12` 三条串跑 + 一个 `echo "wrapped rc=$?"`——那个 rc 测的是包装 `echo`、`tail` 又把门的退出码吃掉，**不构成 exit code 证据**；终稿形态是每条门各自落一份日志、紧随其后各自取 `$?`。三行读数：`cross_check rc=0` / `integration_local rc=0` / `lan_e2e rc=0`。）
+
+Expected: 三条各自 PASS，数字与 Task 0 基线一致。**这句「本轮没有可测面变化」按字面读不成立**（评审 F-6，已登记）：`scripts/m5/lan_e2e.sh:3-6`（五步清单注释）与 `:20-36`（①/② 的命令体、④ `ui_budget.sh`、末行 PASS）里 ① 就是 `cargo test --workspace`、② 是 `npm test`、④ 是 `ui_budget.sh`——本档 Task 1–12 恰好动了这三处（cargo **222→228**、node **85→98**），所以它们**是**会变的可测面。判据的终口径限定在**门判据面**：G1–G8 的判据、cross 的三目标、gzip 预算都没有新增失败面、且 ①② 的新数与 Step 1 的独立复量一字不差；`save_to_media`/`pending_share` 是 app 的 IPC 命令，不进 osctl/lan/cross 的任何一条路——**这半句是断言，读数不成立就回 Task 3/6 查接线**。
 
 - [ ] **Step 4: ledger 收账**
 
