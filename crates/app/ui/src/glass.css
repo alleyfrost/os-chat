@@ -462,14 +462,6 @@ button.primary {
   .toolbar .dragfill {
     display: none;
   }
-
-  /* 62vw 在 374 CSS px 的手机上只有 232px，CJK 正文三五个字就折行（用户实拍）。
-     窄屏铺到 88vw：留约 30px 的场景边，既是「点外部关闭」的落点，也让抽屉仍浮在场景之上。
-     底边同时收到贴着安全区——这一档抽屉是聚焦视图，底栏已由遮罩接管，不必再为它让 78px。 */
-  .panel-drawer {
-    width: min(430px, 88vw);
-    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  }
 }
 
 /* —— 遮罩：点外部关闭 ——
@@ -548,6 +540,18 @@ button.primary {
 @keyframes slide-in {
   from { transform: translateX(calc(100% + 24px)); }
   to { transform: translateX(0); }
+}
+
+/* 62vw 在 374 CSS px 的手机上只有 232px，CJK 正文三五个字就折行（用户实拍）。
+   窄屏铺到 88vw：留约 30px 的场景边，既是「点外部关闭」的落点，也让抽屉仍浮在场景之上。
+   底边同时收到贴着安全区——这一档抽屉是聚焦视图，底栏已由遮罩接管，不必再为它让 78px。
+   **位置是承重的**：这一段必须在上面那条基础规则之后。同特异度下 CSS 是后者胜，
+   把它写在底栏那个 @media 块里（文件更靠前）会被基础的 62vw 静默盖掉——装机复量第一遍就是这么红的。 */
+@media (max-width: 520px) {
+  .panel-drawer {
+    width: min(430px, 88vw);
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
 }
 
 .drawer-head {
