@@ -35,7 +35,8 @@ class KeepAliveArgs {
 @Keep
 @InvokeArg
 class SaveToMediaArgs {
-  // src 由 Rust 侧给出，永远是收件库里的 blob 绝对路径；前端从不持有路径，也就不可能注入。
+  // src 名义上由 Rust 侧给出（收件库 blob 绝对路径），但这条命令不建立在「调用方一定干净」上：
+  // @Command 从 WebView 反射派发，页面 JS 能带任意 src 调进来——门见 saveToMedia 与 SaveRules.isInboxBlob。
   lateinit var src: String
   lateinit var name: String
 }
@@ -123,8 +124,13 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
   fun saveToMedia(invoke: Invoke) {
     val placement = try {
       val args = invoke.parseArgs(SaveToMediaArgs::class.java)
-      val src = File(args.src)
-      if (!src.isAbsolute || !src.isFile) throw IllegalArgumentException("src is not a file")
+      // src 不可信（评审 Important #1）：先规范化一次再过门——门认的是 canonical 串，
+      // `..` 在 canonicalFile 里不存在。根用 activity.dataDir（= Rust 侧 app_data_dir() =
+      // Context.getDataDir() = app 根，见 m3-acceptance.md U48 段），blob 形状由 SaveRules.isInboxBlob 钉死。
+      val src = File(args.src).canonicalFile
+      if (!src.isAbsolute || !src.isFile ||
+        !SaveRules.isInboxBlob(src.path, activity.dataDir.canonicalFile.path)
+      ) throw IllegalArgumentException("src is not an inbox blob")
       // 显示名在跨语言边界前再净化一次：Rust 侧给的是库里的 blob 名，但这条命令的门不建立在「上游一定干净」上。
       // capBytes 是字节口径的第二道：safeName 的 120 是 char 数，120 个 CJK 字能到 360 字节，
       // 而文件系统给单个路径分量的上限是 255 字节——两条写路都在这个 name 上取用，所以只削一次。
@@ -164,7 +170,9 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
       out.use { o -> src.inputStream().use { i -> i.copyTo(o) } }
       values.clear()
       values.put(MediaStore.Downloads.IS_PENDING, 0)
-      resolver.update(uri, values, null, null)
+      // update 返 0 = 行在写入中途消失（评审 minor）：抛出去让下面的 catch delete，
+      // 不给公共目录留 IS_PENDING=1 的半截文件；命令照既有路径 resolve 空对象。
+      if (resolver.update(uri, values, null, null) != 1) throw IllegalStateException("publish update failed")
     } catch (e: Exception) {
       resolver.delete(uri, null, null)
       throw e
@@ -177,7 +185,11 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     val dir = activity.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
       ?: throw IllegalStateException("no external dir")
     if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("mkdirs failed")
-    val dest = File(dir, name)
+    // 同名不截断重写（评审 Important #2）：File(dir, name) 的 outputStream() 会把用户先前存的同名
+    // 文件清空——先过 Task 1 的 disambiguate 找空位。顺序必须是 capBytes（saveToMedia 里已削）→
+    // disambiguate：200 相对 255 的字节余量正是留给 -N 后缀的，反序会把后缀削掉、去重静默失效。
+    val freeName = ShareRules.disambiguate(dir.list()?.toSet() ?: emptySet(), name)
+    val dest = File(dir, freeName)
     dest.outputStream().use { o -> src.inputStream().use { i -> i.copyTo(o) } }
   }
 
