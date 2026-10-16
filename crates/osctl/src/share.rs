@@ -179,7 +179,7 @@ pub async fn cmd_send(
     }
     if rows.iter().any(|r| OutState::parse(&r.state) != Some(OutState::Delivered)) {
         return Err(format!(
-            "{}s 内未全部送达（对方可能仍离线，serve 会按退避自动补达）",
+            "{}s 内未全部送达（对方可能仍离线，他一上线 serve 就自动补发，不等退避）",
             limit.as_secs()
         ));
     }
