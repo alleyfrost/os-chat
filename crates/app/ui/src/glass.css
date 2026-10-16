@@ -44,6 +44,13 @@ body {
   overflow: hidden;
 }
 
+/* WebView 的默认点击高亮跟着 **border-box** 画方框：.dev-node 是 92px 宽的「球 + 标签」列，
+   点一下闪出来的就是一块矩形，把「圆球」这个形状契约整个盖掉。收掉默认高亮，
+   球与中心本机的按下态改由 :active 自己画（见 .core:active / .dev-node:active .node-ball）。 */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* —— 外壳 ——
    竖排用 flex：banner / notice / status 都是 v-if，grid-template-rows 少一个子元素会把 1fr 行
    分配错位（grid 按文档顺序铺行）。抽屉是 fixed 悬浮层，不参与这列。 */
@@ -277,6 +284,10 @@ button.primary {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 22px rgba(125, 211, 192, 0.28), var(--shadow);
 }
 
+/* 按下态：默认高亮被收掉后，「点到了」这件事由球自己缩一下给出（跟着圆形的形状走）。 */
+.core { transition: transform 120ms ease-out; }
+.core:active { transform: scale(0.94); }
+
 .core-name {
   font-weight: 600;
   font-size: 12px;
@@ -341,7 +352,11 @@ button.primary {
   background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.03) 60%), var(--panel-solid);
   border: 1px solid var(--stroke);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.35);
+  transition: transform 120ms ease-out;
 }
+
+/* 点整列（球或标签）都算点这台设备，但按下态只画在球上——形状与「这是个设备」一致。 */
+.dev-node:active .node-ball { transform: scale(0.9); }
 
 /* 局域网设备画方棱球：与圈友的圆球一眼可辨（面不同，关系也不同）。 */
 .dev-node.lan .node-ball { border-radius: 14px; }
@@ -447,6 +462,33 @@ button.primary {
   .toolbar .dragfill {
     display: none;
   }
+
+  /* 62vw 在 374 CSS px 的手机上只有 232px，CJK 正文三五个字就折行（用户实拍）。
+     窄屏铺到 88vw：留约 30px 的场景边，既是「点外部关闭」的落点，也让抽屉仍浮在场景之上。
+     底边同时收到贴着安全区——这一档抽屉是聚焦视图，底栏已由遮罩接管，不必再为它让 78px。 */
+  .panel-drawer {
+    width: min(430px, 88vw);
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* —— 遮罩：点外部关闭 ——
+   两张浮层各配一张，z-index 只压在自己下面（overlay 8 / scrim 7，drawer 10 / scrim 9），
+   谁在上层由「谁后开」决定，不共享任何状态。不做 backdrop-filter（文件头口径 1：
+   webview 身后没有 DOM 可糊，糊出来的只会是桌面壁纸）。 */
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 8, 12, 0.45);
+  z-index: 7;
+  animation: fade-in 180ms ease-out;
+}
+
+.scrim--drawer { z-index: 9; }
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* —— 中心浮层：入网 / 设置 —— */
@@ -488,7 +530,10 @@ button.primary {
 /* —— 会话抽屉：右侧滑入 —— */
 .panel-drawer {
   position: fixed;
-  top: 12px;
+  /* Android 壳是 edge-to-edge：状态栏压在 webview 上（真机 env(safe-area-inset-top) 实测 42px），
+     原来写死 top:12px 时抽屉整颗「关闭」按钮（y 20.9→41.4）落在状态栏里点不到。
+     安全区算进上边距；桌面/ macOS 上 env() 取 0，读数一字不变。 */
+  top: calc(12px + env(safe-area-inset-top, 0px));
   right: 12px;
   /* 停在底部工具条上方：toolbar 占 bottom 12 + 约 54 高，抽屉再留 12 的缝。 */
   bottom: 78px;

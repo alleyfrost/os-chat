@@ -218,6 +218,8 @@ async function leave() {
       </button>
     </div>
 
+    <!-- 点外部收起：遮罩只在这张浮层开着时存在，点击即关（原生 AlertDialog 本来就有这条，DOM 浮层补齐）。 -->
+    <div v-if="settings" class="scrim" @click="settings = false"></div>
     <div v-if="settings" class="overlay panel">
       <header>
         <span class="brand">{{ state.circle.joined ? state.circle.networkName : 'oschat' }}</span>

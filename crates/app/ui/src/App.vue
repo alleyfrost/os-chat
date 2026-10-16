@@ -97,6 +97,8 @@ watch(
 
     <Scene />
 
+    <!-- 点外部关抽屉：窄屏那 30px 场景边就是这条出口（z 9 在抽屉 10 之下、浮层 8 之上）。 -->
+    <div v-if="state.active !== null" class="scrim scrim--drawer" @click="store.closePanel()"></div>
     <aside v-if="state.active !== null" class="panel-drawer">
       <header class="drawer-head">
         <select class="drawer-switch" :value="state.active" @change="switchTo($event.target.value)">
