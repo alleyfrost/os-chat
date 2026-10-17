@@ -29,7 +29,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
 
   // 「最后一发未消费」槽（spec §3）：页面还没准备好（冷启动、或 JS 钩子还没注上）时留在这里，
   // 由 Rust 在启动完成时经 takePendingShare 取一次——一次性取用，不是轮询。
-  // 为什么清槽必须带比较、为什么带 @Volatile：判据在 ShareSlot.kt，这里不写第二份。
+  // 为什么清槽必须带比较、为什么比较与清位得合成原子一步：判据在 ShareSlot.kt，这里不写第二份。
   private val slot = ShareSlot<JSONObject>()
 
   override fun load(webView: WebView) {
