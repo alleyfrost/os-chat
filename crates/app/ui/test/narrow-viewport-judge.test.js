@@ -390,13 +390,27 @@ test('判据二：CSSOM 读不动是红，不是「空集合全绿」', () => {
   assert.match(failText(c), /读不动/)
 })
 
-test('判据二：只钉了一轴要红（旧门只比 shorthand，x 轴是洞）', () => {
+test('判据二声明半截：只有用户真能滚的那一轴要钉，另一轴的 overscroll 是 inert 声明（与实测半截同口径）', () => {
+  // 评审 Important ⑦ 给实测半截立的口径，声明半截今天还没跟上：
+  // 一条只写 `overflow-y: auto` 的规则，x 轴上没有 UA 滚动机制，写在 x 上的 overscroll-behavior 不做事。
+  // 要求作者为不存在的滚动机制买单，门就会把合法的 CSS 判红。
   const css = cleanCss({
-    scrollers: [{ sel: '.stream', overflowY: 'auto', overscrollX: 'auto', overscrollY: 'none' }],
+    scrollers: [{ sel: '.stream', overflowX: 'visible', overflowY: 'auto', overscrollX: '(未写)', overscrollY: 'none' }],
   })
   const res = judgeOverscroll(reading(sweep(sweptClean()), css))
-  assert.equal(res.fails.length, 1)
-  assert.match(failText(res), /x/)
+  assert.deepEqual(res.fails, [], failText(res))
+})
+
+test('判据二：两轴都能滚、只钉了一轴要红（旧门只比 shorthand，x 轴是洞）', () => {
+  // 这条测试的标题指的是**两轴都真能滚**：以前写成「只给 overflowY、x 轴缺省」也能红，
+  // 但那是声明半截的旧口径（任一轴可滚 ⇒ 两轴都得钉）。逐轴化之后那种形状是合法的 inert，
+  // 所以把 x 轴补成 auto——洞在「x 可滚却钉了 auto」这一形上，判据必须抓到它。
+  const css = cleanCss({
+    scrollers: [{ sel: '.stream', overflowX: 'auto', overflowY: 'auto', overscrollX: 'auto', overscrollY: 'none' }],
+  })
+  const res = judgeOverscroll(reading(sweep(sweptClean()), css))
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /x 轴没钉住/)
 })
 
 test('判据二：根只钉了 y、x 还 auto 要红', () => {

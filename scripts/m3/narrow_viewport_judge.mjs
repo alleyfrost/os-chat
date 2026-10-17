@@ -183,11 +183,12 @@ export function judgeOverflow(r) {
 }
 
 /// 判据二：overscroll 钉住。两半——
-/// 声明半截（不依赖界面态）：每条把 overflow-x|y 设成 auto|scroll 的规则，x 与 y **两个轴**都得钉；
+/// 声明半截（不依赖界面态）：每条规则里**用户真能滚的那一轴**（声明值 auto|scroll）必须钉住该轴的
+/// overscroll-behavior；另一轴没写或写 hidden/clip 的是 inert 声明，不强求（M3e 把这一半改成逐轴，与实测半截同口径）。
 /// 实测半截（只判在场的元素）：每个**用户真能滚且量到可滚的一截**的盒子，计算值那一轴得是 none。
 /// 为什么要实测那一半（评审 Critical ③）：声明式枚举只看**作者规则**，而 textarea 的 `overflow:auto`
 /// 是 UA 样式、不在任何作者规则里 ⇒ 只有实测这一半能接住它。
-/// 为什么实测那一半只看用户能滚的轴（评审 Important ⑦）：见文件头 D 之后的那段。
+/// 为什么两半都只看用户能滚的轴（评审 Important ⑦）：见文件头 D 之后的那段。
 export function judgeOverscroll(r) {
   const fails = [];
   const passes = [];
@@ -213,10 +214,22 @@ export function judgeOverscroll(r) {
 
   const scrollers = Array.isArray(css.scrollers) ? css.scrollers : [];
   if (scrollers.length === 0) return bail('判据二：shipped CSS 里一条 overflow-y:auto|scroll 都没有？判不了，不算绿');
+  let checkedAxes = 0; // 读数用：这一半到底要求了几根轴钉住——逐轴口径下它不等于「规则数 × 2」
   for (const s of scrollers) {
-    // 逐轴点名：以前只比 shorthand，`overscroll-behavior-x: auto` 那种半钉的形状是绿的。
-    if (!isNone(s.overscrollX) || !isNone(s.overscrollY)) {
-      fails.push(`${s.sel}（overflow-y:${s.overflowY}）没钉住：x=${s.overscrollX} y=${s.overscrollY}`);
+    // 逐轴**各查各的**（M3e：与实测半截同一口径，见文件头评审 Important ⑦ 那段）。
+    // 以前是「任一轴 auto|scroll ⇒ 两轴都得钉」，那条 x 轴上根本没有 UA 滚动机制、overscroll 是 inert，
+    // 拿它判红等于让作者为不存在的滚动机制买单。
+    if (USER_SCROLLABLE(s.overflowX)) {
+      checkedAxes++;
+      if (!isNone(s.overscrollX)) {
+        fails.push(`${s.sel}（overflow-x:${s.overflowX}）x 轴没钉住：overscroll-behavior-x=${s.overscrollX}`);
+      }
+    }
+    if (USER_SCROLLABLE(s.overflowY)) {
+      checkedAxes++;
+      if (!isNone(s.overscrollY)) {
+        fails.push(`${s.sel}（overflow-y:${s.overflowY}）y 轴没钉住：overscroll-behavior-y=${s.overscrollY}`);
+      }
     }
   }
 
@@ -274,7 +287,7 @@ export function judgeOverscroll(r) {
   }
 
   if (fails.length) return { fails, passes };
-  passes.push(`PASS 判据二 overscroll 钉住：${scrollers.length} 条 auto|scroll 规则 x/y 两轴都 none，`
+  passes.push(`PASS 判据二 overscroll 钉住：${scrollers.length} 条 auto|scroll 规则里用户真能滚的 ${checkedAxes} 根轴全 none，`
     + `html/body 计算值 none，候选 ${sw.candidateCount} 个盒里实测用户可滚的容器 ${pinned.size} 个也全钉住`
     + (inert.size ? `；另有 ${inert.size} 个盒带可滚的一截、但那一轴用户滚不动（计算值不是 auto|scroll，`
       + '是 hidden/clip/visible 这类——没有 UA 滚动机制，回弹画不到它身上，只点名不判红）' : '')

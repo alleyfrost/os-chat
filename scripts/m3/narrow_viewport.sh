@@ -22,7 +22,8 @@
 #   半透明面板后面露出白色窗口底。症状是 2026-10-17 用户口报（「背景没固定…出现白边」），机制的两条
 #   前提都在真机量到了，但 `adb shell input swipe` 的合成拖拽没能把它画进截图（读数与这条局限见
 #   capture/m3d-overscroll-2026-10-17/readouts.txt）——**所以本门判的是声明与实测状态，不是「不再画回弹」这个观感**。
-#   两半：不依赖界面态的那半判 shipped CSS 里每条 `overflow-x|y: auto|scroll` 规则（x 与 y 两个轴都要钉）；
+#   两半：不依赖界面态的那半判 shipped CSS 里每条 `overflow-x|y: auto|scroll` 规则，**逐轴各查各的**
+#   （M3e：声明值 auto|scroll 的那一轴必须钉住该轴的 overscroll-behavior，另一轴没写/写 hidden 的是 inert 声明，不强求）；
 #   依赖在场元素的那半只判**用户真能滚的那一轴**（计算值 auto|scroll）——hidden/clip 的盒按 CSS Overflow 3
 #   没有 UA 滚动机制，回弹画不到它身上，量到可滚的一截也只点名不判红（以前在这儿判红是要求一条永不生效的
 #   声明）。实测这一半不能撤：textarea 的 `overflow:auto` 是 UA 样式、不在任何作者规则里，声明半截看不见它。
