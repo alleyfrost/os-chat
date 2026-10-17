@@ -28,8 +28,10 @@ const requireFromUi = createRequire(join(REPO_ROOT, 'crates/app/ui/package.json'
 const { parse } = requireFromUi('@babel/parser')
 
 // 点名用的下限表。CSS 与 API 那两个是**公开口径**（MDN / Chrome Platform），只用来告诉读门的人
-// 「这一形在老引擎上要留意」，真正的设备结论来自 CDP 探针（那一条实测过：inset false、:has() false、
-// Element.getAnimations undefined）。
+// 「这一形在老引擎上要留意」，真正的设备结论来自 CDP 实测，而 supports() 单独不算实测：Chrome 78 那一发
+// 量到 `CSS.supports("gap","10px")` = true、声明也在 CSSOM 里，**布局却不认**（实测间距 0）；
+// 反过来 `inset` supports 回 false 却**生效**——lightningcss 按 target 把它降级成了四个长写，dist 里根本没有简写。
+// 所以设备结论要 CSSOM 在不在 + 几何对不对两头一起读（Element.getAnimations 那一条是 undefined，WAAPI 真缺）。
 //
 // 每条是「显示名 + 匹配式 + 下限」。匹配式必须是**属性/API 本身**的形状而不是裸子串：按裸子串数
 // `inset` 在真实 dist 上量到 ×16，而本仓真正用 `inset` 属性只有 5 处——其余全是 `box-shadow: inset …`
