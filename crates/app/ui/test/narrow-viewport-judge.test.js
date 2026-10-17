@@ -16,6 +16,19 @@
 //    声明半截看不见它，所以这一半截不能废。
 // ④ 计数必须能自证扫到了多少（v3）：交来的清单有 8 条上限、候选扫描可能整体退化成 0 个，
 //    这两种「0」和「8」都要红，不能让门在没测的情况下说「0 个容器也全钉住」。
+//
+// v4（M3h，2026-10-17）换的是**定相来源**，判决这一半跟着改三处：
+// ⑤ 页内不再用 `Element.getAnimations()`（Chrome 84+）——下限机 Chrome/78 实测它是 undefined，
+//    于是这道门在**唯一一台需要它的手机上**结构性跑不了（U75/U82 只能「登记不判」）。
+//    新来源：每条轨道各减同一个 Δ 秒的 `animation-delay`（progress = (t − start) − delay ⇒ 减 delay 加 progress）。
+//    各条减**同一个** Δ 是关键：相对相位不变，整幅画面等于被转了 Δ，而不是旧负延迟写法那种各层各歪。
+//    真机实测（24 相）：want 与 computed transform 反解出的 got 逐相**分毫不差**（maxAbsDiff 0）、
+//    各反相层净倾角恒 0、复位后角度回到复位前（205.68°→205.68°）——所以 delay 步进当场就生效，不必等帧。
+// ⑥ 保真由**逐相 want/got** 自证：判据要求 |got − want| ≤ 2°。这一条替掉了「只靠包围盒摆动猜定相生效」，
+//    也让倾角那条红的话头能分清责任——want/got 过了而倾角过了 2°，坏的是**反相层自己的相对相位**
+//   （各层被写成了同一个 delay），不是轨道没落到位。
+// ⑦ schema 从 3 跳到 4：v3 读数没有 want/got、也没有 orbitAnimName，新判据拿它无从判 ⇒ 必须红在
+//    「格式不是 v4」，不许被当成 v4 读。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -45,15 +58,17 @@ function sample(over = {}) {
     phase: '0/8', bodySW: 374, docSW: 374, bodySH: 843, docSH: 843,
     visualW: VW, visualH: VH, innerW: 374, innerH: 843,
     // uprightTiltMax **不给默认值**：在场节点却读不到倾角是「判不了」的一种，默认值会把它藏起来。
-    orbitRight: 325, moverMaxRight: 325, tiltUnmeasured: 0,
+    // wantDeg/gotDeg 默认同为 0：那是「这一相命令它停在 0°、实测也停在 0°」——保真过了。
+    // 逐相推进由 sweptClean() 给（常数在这里不红：包围盒摆动那条守卫会红）。
+    orbitRight: 325, moverMaxRight: 325, tiltUnmeasured: 0, wantDeg: 0, gotDeg: 0,
     stretchableCount: 0, overflowers: [], stretchables: [], ...over,
   }
 }
 
 function sweep(samples, over = {}) {
   return {
-    phases: samples.length, seek: 'currentTime', trackCount: 13,
-    orbitFound: true, orbitAnimations: 1, periodMs: 150000,
+    phases: samples.length, seek: 'delay', trackCount: 13,
+    orbitFound: true, orbitAnimName: 'orbit-spin', periodMs: 150000,
     reducedMotion: false,
     // 在场盒子条数分两档交：`.dev-node` 是**场景内容**（圈里有人就有），`.node-upright` 是**反相层**。
     // 只交后者的话，反相层一改名 uprightCount 就变 0，倾角守卫自己解除武装还读起来像「圈里没人」。
@@ -63,14 +78,16 @@ function sweep(samples, over = {}) {
 }
 
 /// orbitRight 在 325..378 之间摆动 8 档——修后真机上 `.orbit` 的包围盒确实出界（被 .scene 裁掉），
-/// 但根上没有可滚溢出；这个摆动同时满足效力守卫。
+/// 但根上没有可滚溢出；这个摆动同时满足效力守卫。want/got 同步推进 45° 一档（=360/8）：
+/// 摆动来自「命令角真的落到位」，不是页内自己猜的。
 function sweptClean() {
   return Array.from({ length: 8 }, (_, i) =>
-    sample({ phase: `${i}/8`, orbitRight: 325 + i * 7, moverMaxRight: 325 + i * 7 }))
+    sample({ phase: `${i}/8`, orbitRight: 325 + i * 7, moverMaxRight: 325 + i * 7,
+             wantDeg: i * 45, gotDeg: i * 45 }))
 }
 
 function reading(sweepVal, cssVal) {
-  return { schema: 3, sweep: sweepVal, css: cssVal }
+  return { schema: 4, sweep: sweepVal, css: cssVal }
 }
 
 function cleanCss(over = {}) {
@@ -105,7 +122,7 @@ test('判据一：修后读数（两轴四值都 ≤ 可视）绿', () => {
   assert.ok(res.passes.length > 0)
 })
 
-test('判据一：v2 读数（没有逐相视口、没有计数段）判不了，不许当 v3 读', () => {
+test('判据一：v2 读数（没有逐相视口、没有计数段）判不了，不许当 v4 读', () => {
   const r = reading(sweep(sweptClean()), cleanCss())
   r.schema = 2
   assert.equal(judgeOverflow(r).fails.length, 1)
@@ -190,8 +207,8 @@ test('判据一：扫描没生效的六种形状各自要红', () => {
   const cases = [
     ['动效轨道数为 0（选择器改名后静默退化）', (s) => { s.trackCount = 0 }],
     ['找不到 .orbit', (s) => { s.orbitFound = false }],
-    ['.orbit 没有动画（拿不到 currentTime）', (s) => { s.orbitAnimations = 0 }],
-    ['没用确定性 seek', (s) => { s.seek = 'none' }],
+    ['.orbit 上没有 CSS 动画名（规则没进 CSSOM / 改名）', (s) => { s.orbitAnimName = 'none' }],
+    ['定相来源不是本门认的 delay 步进', (s) => { s.seek = 'none' }],
     ['周期读不出来', (s) => { s.periodMs = 0 }],
     ['周期与 Scene.vue 的 150s 差一个数量级', (s) => { s.periodMs = 1 }],
   ]
@@ -225,6 +242,64 @@ test('判据一：两相摆动但只差 0.2px（没真跳）也红', () => {
   assert.match(failText(judgeOverflow(reading(s, cleanCss()))), /没有随相位变化/)
 })
 
+// —— 判据一（v4）：定相来源与逐相保真 ——
+// 这一组的由来：这道门要在**下限机**上跑起来。Chrome/78 没有 Element.getAnimations（实测 typeof
+// 是 "undefined"），旧来源在那台机上永远 seek="unreadable" ⇒ U75/U82 只能「登记不判」。
+// 新来源是 animation-delay 步进；它的确切性不靠理论，靠逐相 want/got——want 是页内命令的角度，
+// got 是从 computed transform 反解出来的**实测**角度（2026-10-17 真机 24 相：maxAbsDiff 0）。
+
+test('判据一：v3 读数（没有 want/got、没有 orbitAnimName）不许当 v4 读', () => {
+  const r = reading(sweep(sweptClean()), cleanCss())
+  r.schema = 3
+  const res = judgeOverflow(r)
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /v4/)
+})
+
+test('判据一：旧的 currentTime 定相来源不再被认——页内不许再依赖 Chrome 84+', () => {
+  const s = sweep(sweptClean(), { seek: 'currentTime' })
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /seek/)
+})
+
+test('判据一：got 不跟 want（有一相差 30°）必须红——那一相量到的不是生产画面', () => {
+  const s = sweep(sweptClean().map((x, i) => ({ ...x, gotDeg: x.wantDeg + (i === 5 ? 30 : 0) })))
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /got/)
+  assert.match(failText(res), /30/)
+})
+
+test('判据一：want/got 缺字段或非数是「判不了」，不许当成保真过了', () => {
+  for (const key of ['wantDeg', 'gotDeg']) {
+    const gone = sweptClean().map((x) => ({ ...x, [key]: undefined }))
+    assert.match(failText(judgeOverflow(reading(sweep(gone), cleanCss()))), new RegExp(key), `${key} 缺失要红`)
+    const nan = sweptClean().map((x) => ({ ...x, [key]: NaN }))
+    assert.match(failText(judgeOverflow(reading(sweep(nan), cleanCss()))), new RegExp(key), `${key}=NaN 要红`)
+  }
+})
+
+test('判据一：1.5° 的保真伪差不算红——delay 按 0.001s 步进本就有舍入，真实时间也在走', () => {
+  const s = sweep(sweptClean().map((x) => ({ ...x, gotDeg: x.wantDeg + 1.5 })))
+  assert.deepEqual(judgeOverflow(reading(s, cleanCss())).fails, [], failText(judgeOverflow(reading(s, cleanCss()))))
+})
+
+test('判据一：绿那行要交出逐相保真的最大偏差（PASS 得是证据，不是「我们用了 delay」的自称）', () => {
+  const res = judgeOverflow(reading(sweep(sweptClean()), cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+  assert.match(res.passes[0], /保真/)
+})
+
+test('判据一：倾角红要怪反相层的相对相位，不怪轨道——want/got 已经证明轨道落在指令角上', () => {
+  const s = sweep(sweptClean(), { devNodeCount: 3, uprightCount: 3 })
+  s.samples = s.samples.map((x) => ({ ...x, uprightTiltMax: 12 }))
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /反相/)
+  assert.doesNotMatch(failText(res), /定相弄丢/, '旧话头把责任推给「定相丢了相位偏移」——v4 有 want/got 分账，别再这么报')
+})
+
 // —— 判据一：减弱动效是**另一条红**，不是「扫描没生效」——
 // @media (prefers-reduced-motion: reduce) 里 `.orbit/.node-upright/.ring` 的 animation 是 none
 //（glass.css:316-318）。这台机开了系统「减弱动效」时轨道数天然是 0：那不是选择器改名，
@@ -238,7 +313,7 @@ test('判据一：reducedMotion=true 要红在「这台机开了减弱动效」�
   assert.doesNotMatch(failText(res), /改名/)
 })
 
-test('判据一：reducedMotion 段缺失或非布尔 = 页内没按 v3 交账，判不了', () => {
+test('判据一：reducedMotion 段缺失或非布尔 = 页内没按 v4 交账，判不了', () => {
   for (const val of [undefined, 'yes', null]) {
     const s = sweep(sweptClean())
     s.reducedMotion = val
@@ -249,8 +324,9 @@ test('判据一：reducedMotion 段缺失或非布尔 = 页内没按 v3 交账�
 // —— 判据一：扫描不许把反相层歪掉（Scene.vue 那个每 key 缓存的负延迟是承重的）——
 // 生产里 `.node-upright` 的负 animation-delay 抵消 `.orbit` 的漂移，节点标签恒正立。
 // 旧写法给所有 upright 写**同一个** delay ⇒ 每个相位量到的都是一幅生产里从不存在的歪斜场景，
-// 而歪过的 92×70 盒子包围盒更大 ⇒ 取到的 max 不是产品的 max。现在按各自 t0 加同一增量定相，
-// 并把实测倾角交上来当守卫。
+// 而歪过的 92×70 盒子包围盒更大 ⇒ 取到的 max 不是产品的 max。v4 的定相是「各条轨道各减同一个
+// Δ 秒」——减的是**增量**不是**绝对值**，所以各自已有的相对相位原样保住；实测倾角交上来当守卫，
+// 逐相 want/got 负责把「轨道落没落到指令角」与「反相层相对相位有没有丢」分成两条能各自红的话。
 
 test('判据一：有在场节点且实测倾角小 → 绿', () => {
   const s = sweep(sweptClean(), { devNodeCount: 3, uprightCount: 3 })
@@ -275,7 +351,7 @@ test('判据一：有在场 .dev-node 却量不到任何 .node-upright = 反相�
   assert.match(failText(res), /node-upright/)
 })
 
-test('判据一：devNodeCount 段缺失 = 页内没按 v3 交账，判不了', () => {
+test('判据一：devNodeCount 段缺失 = 页内没按 v4 交账，判不了', () => {
   const s = sweep(sweptClean())
   delete s.devNodeCount
   assert.equal(judgeOverflow(reading(s, cleanCss())).fails.length, 1)
@@ -294,7 +370,7 @@ test('判据一：一个节点都不在场（圈里没人）时不判倾角，�
   assert.deepEqual(res.fails, [], failText(res))
 })
 
-test('判据一：uprightCount 这个字段本身缺失 = 页内没按 v3 交账，红', () => {
+test('判据一：uprightCount 这个字段本身缺失 = 页内没按 v4 交账，红', () => {
   const s = sweep(sweptClean(), { devNodeCount: 2 })
   delete s.uprightCount
   assert.equal(judgeOverflow(reading(s, cleanCss())).fails.length, 1)
@@ -339,12 +415,12 @@ test('判据一：绿那行的 PASS 要把实测倾角与在场节点数一起�
 
 // —— 判据二：overscroll 钉住 ——
 
-test('判据二：v2 读数也判不了（这一半同样要看 schema）', () => {
+test('判据二：v3 读数也判不了（这一半同样要看 schema）', () => {
   const r = reading(sweep(sweptClean()), cleanCss())
-  r.schema = 2
+  r.schema = 3
   const res = judgeOverscroll(r)
   assert.equal(res.fails.length, 1)
-  assert.match(failText(res), /v3|schema/)
+  assert.match(failText(res), /v4|schema/)
 })
 
 test('判据二：PASS 行报的是**不同容器**的个数，不是相位×容器 的观察次数', () => {
@@ -536,11 +612,12 @@ test('页内交来的键必须覆盖判据读的每一个键', async () => {
   const pageSrc = await readFile(PAGE, 'utf8')
   const REQUIRED = [
     // sweep 段
-    'phases', 'seek', 'trackCount', 'orbitFound', 'orbitAnimations', 'periodMs',
+    'phases', 'seek', 'trackCount', 'orbitFound', 'orbitAnimName', 'periodMs',
     'reducedMotion', 'devNodeCount', 'uprightCount', 'candidateCount', 'samples',
     // sample 段
     'phase', 'bodySW', 'docSW', 'bodySH', 'docSH', 'visualW', 'visualH',
     'innerW', 'innerH', 'orbitRight', 'moverMaxRight', 'uprightTiltMax', 'tiltUnmeasured',
+    'wantDeg', 'gotDeg',
     'stretchableCount', 'stretchables', 'overflowers',
     // stretchable 段
     'key', 'overX', 'overY', 'overflowX', 'overflowY', 'overscrollX', 'overscrollY',
@@ -552,6 +629,10 @@ test('页内交来的键必须覆盖判据读的每一个键', async () => {
     assert.match(pageSrc, new RegExp(`\\b${k}\\s*[:,]`), `页内没交来 ${k}——判据会红成「缺字段」`)
   }
   assert.doesNotMatch(pageSrc, /spinnerCount/, '旧字段名 spinnerCount 要从页内清掉')
+  assert.doesNotMatch(pageSrc, /getAnimations\(/, '页内不许再调用 Element.getAnimations()——Chrome 84+ 才有，'
+    + '下限机（Chrome/78）实测是 undefined，那道门在那台机上永远 seek=unreadable；'
+    + '解释性的注释提到这个名字可以，但真去调它不行')
+  assert.match(pageSrc, /animationDelay/, '定相靠逐条轨道各减同一个 Δ 秒的 animation-delay，页内要真在写它')
 })
 
 // —— CLI 契约：出话时机本身是判据（Task 12 的回归教训）——

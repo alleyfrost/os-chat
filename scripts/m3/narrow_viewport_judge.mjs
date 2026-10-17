@@ -11,7 +11,7 @@
 //    现在页内只交原始 per-phase 读数，最大值在这份判据里算；非数/缺字段/样本数对不上/扫描没生效
 //    一律先红。「判不了 ⇒ 绿」这条路被逐条堵死，而且每条都有测试钉着。
 // ③ 扫描效力：`.orbit`/`.node-upright` 一旦改名，选择器空转，八个采样就退化成「同一个活帧采八次」——
-//    正是这次重写要杀死的抛硬币，且零信号。现在要求动效轨道数/orbitAnimations/seek/periodMs 都成立，
+//    正是这次重写要杀死的抛硬币，且零信号。现在要求动效轨道数/orbitAnimName/seek/periodMs 都成立，
 //    并要求 `.orbit` 的包围盒**确实随相位摆动**（不摆动＝根本没跳相位）。
 // ④ 定相保真：摆动只证明**轨道**跳了相位，不证明每个 `.node-upright` 自己的负延迟还在对表上。若把
 //    各层写成同一个 delay，量到的是一幅生产里从不存在的歪斜场景，歪过的盒子包围盒更大 ⇒ max 不是
@@ -31,6 +31,21 @@
 // D. **减弱动效是另一条红**：`@media (prefers-reduced-motion: reduce)` 里 `.orbit` 的 animation 是 none，
 //    轨道数天然是 0。那是这台机的设置，不是选择器改名，报成改名会把人支使去查 CSS。现在页内交
 //    `reducedMotion`，这一条单独红、红在人话上（去系统设置里关掉再跑）。
+//
+// v4（M3h，2026-10-17）换的是**定相来源**，schema 因此从 3 跳到 4——v3 读数没有逐相 want/got，
+// 新判据拿它无从判保真，所以一律红成「格式不是 v4」，不许被当成 v4 读：
+// E. **来源必须是 animation-delay 步进**。旧来源 `Element.getAnimations()` 是 Chrome 84+，下限机
+//    （Chrome/78）实测 `typeof el.getAnimations === "undefined"` ⇒ 页内永远 `seek="unreadable"`，
+//    这道门在**唯一一台需要它的手机**上结构性跑不了（U75/U82 因此只能「登记不判」）。新来源给
+//    `.orbit` 与每个 `.node-upright` **各减同一个 Δ 秒**的 `animation-delay`：progress = (t−start)−delay，
+//    各条减同一个增量 ⇒ 已有的相对相位原样保住，整幅画面等于被转了 Δ。真机 24 相实测 maxAbsDiff 0、
+//    各反相层净倾角恒 0、复位后角度回到复位前（205.68°→205.68°）——机制是先量过才写进判据的。
+//    `orbitAnimations`（Animation 对象条数）随之换成 `orbitAnimName`（computed animation-name）：
+//    改名/规则没进 CSSOM 时它是 ""/"none" ⇒ 红成「没有可定相的动画」，与 reducedMotion 那条各说各话。
+// F. **逐相保真自己作证**：`wantDeg`（页内命令角）与 `gotDeg`（computed transform 反解的实测角）
+//    逐相比，最大偏差 > 2° 即红。包围盒摆动只证明「画面变了」，证明不了「变到了指令角」；这一条
+//    才是把抛硬币钉死的钉子。顺带把倾角那条红的话头分了责——want/got 过了而倾角 > 2°，坏的是
+//    **反相层的相对相位**（各层被写成同一个 delay），不再笼统怪「定相弄丢了相位偏移」。
 //
 // 判据二的实测半截也随 v3 收窄了一格（评审 Important ⑦）：只有**用户真能滚的那一轴**（计算值
 // `auto|scroll`）才要求钉住。`overflow:hidden` 的盒有可滚的一截（scrollWidth>clientWidth 是真的），
@@ -53,18 +68,25 @@ const USER_SCROLLABLE = (v) => v === 'auto' || v === 'scroll';
 /// 页内扫描必须真的跳到各个相位。返回失效原因（一条），没失效返回 null。
 function sweepIneffective(sw) {
   if (!sw || typeof sw !== 'object') return '没有 sweep 段——页内根本没交来扫描读数';
-  if (sw.seek !== 'currentTime') return `seek=${JSON.stringify(sw.seek)}，不是确定性 seek`;
+  // v4 只认 animation-delay 步进这一个来源。旧值 'currentTime'（WAAPI）在这儿**不再被认**，不是嫌它
+  // 不准，而是它把这道门锁死在 Chrome 84+ 上：下限机（Chrome/78）实测 `typeof el.getAnimations`
+  // 是 "undefined"，于是页内永远交 seek="unreadable" ⇒ 这道门在**唯一一台需要它的手机上**跑不了。
+  if (sw.seek !== 'delay') return `seek=${JSON.stringify(sw.seek)}，不是本门认的 animation-delay 定相`;
   if (!sw.orbitFound) return '页内找不到 `.orbit`';
   if (!isCount(sw.trackCount) || sw.trackCount === 0) {
     return '动效轨道数（trackCount）是 0——`.orbit`/`.node-upright` 改名后扫描会静默退化成同一个活帧采 N 次';
   }
-  if (!isNum(sw.orbitAnimations) || sw.orbitAnimations <= 0) return '.orbit 上取不到动画，currentTime 无从可设';
+  // 动画名从 computed style 读，不从 Animation 对象读（同一原因）。改名或整条规则没进 CSSOM 时它是
+  // ""/"none"——那种情况下「各条轨道各减同一个 Δ」根本无事可做，只能红成扫描没生效。
+  if (typeof sw.orbitAnimName !== 'string' || sw.orbitAnimName === '' || sw.orbitAnimName === 'none') {
+    return `.orbit 的 computed animation-name 不可用（${JSON.stringify(sw.orbitAnimName)}）——没有可定相的动画`;
+  }
   if (!isNum(sw.periodMs) || sw.periodMs < 1000 || sw.periodMs > 600000) return `周期读数不合理：periodMs=${sw.periodMs}`;
   return null;
 }
 
 const schemaBail = (r, judge) => {
-  if (!r || r.schema !== 3) return `${judge}：读数格式不是 v3（schema=${r && r.schema}）——判不了`;
+  if (!r || r.schema !== 4) return `${judge}：读数格式不是 v4（schema=${r && r.schema}）——判不了`;
   return null;
 };
 
@@ -81,7 +103,7 @@ export function judgeOverflow(r) {
   // 减弱动效要在「扫描没生效」那一串之前判：这台机上 `.orbit` 的 animation 是 none（glass.css 的
   // prefers-reduced-motion 块），轨道数天然为 0，红成「选择器改名」会把人支使去查 CSS。
   if (!sw || typeof sw.reducedMotion !== 'boolean') {
-    return bail(`判据一：reducedMotion 段缺失或不是布尔（${sw && sw.reducedMotion}）——页内没按 v3 交账，判不了`);
+    return bail(`判据一：reducedMotion 段缺失或不是布尔（${sw && sw.reducedMotion}）——页内没按 v4 交账，判不了`);
   }
   if (sw.reducedMotion) {
     return bail('判据一：这台机开着系统「减弱动效」（prefers-reduced-motion: reduce）——玻璃场景在减弱动效下'
@@ -101,7 +123,8 @@ export function judgeOverflow(r) {
   // 而调用方（和测试）要的是「哪个字段不可用」这一个结论。
   // visualW/visualH 在这张表里：视口逐相交而不是全局一次——装机的 WebView 会在相位之间改可视视口，
   // 只读一次就把「被撑大的那一相」当合法视口了。
-  const KEYS = ['bodySW', 'docSW', 'bodySH', 'docSH', 'visualW', 'visualH'];
+  // wantDeg/gotDeg 也在这张表里（v4）：命令角与实测角缺一个就无从谈保真，而「无从谈」必须是红。
+  const KEYS = ['bodySW', 'docSW', 'bodySH', 'docSH', 'visualW', 'visualH', 'wantDeg', 'gotDeg'];
   const missing = new Set();
   for (const s of samples) for (const k of KEYS) if (!isNum(s && s[k])) missing.add(k);
   if (missing.size) return bail(`判据一：样本里有非数/缺字段：${[...missing].join(', ')}——判不了，不算绿`);
@@ -118,13 +141,35 @@ export function judgeOverflow(r) {
       + '扫描落在同一个角度上，判不了');
   }
 
+  // 逐相保真（v4 的核心）：wantDeg 是页内**命令**的角度（起角 + 360*i/相位总数），gotDeg 是从
+  // computed transform 反解出来的**实测**角度。对不上就说明 delay 步进在这台机上没落地（老 Chrome 的
+  // delay 语义、或有别的机制钉着），那一相量到的包围盒就不是生产会经过的画面——max 因此不是产品的 max。
+  // 包围盒摆动那条守卫只证明「画面变了」，证明不了「变到了指令角」；这一条才是把抛硬币钉死的那颗钉。
+  // 容差 2° 不是宽松阈值：页内交的是 `(base-Δ).toFixed(3)+'s'` ⇒ 舍入 0.001s = 0.0024°，加上同步循环
+  // 里真实走掉的几毫秒（≤0.05°），与「机制根本没生效」（差一整档 = 360/相位数 度）之间隔着两个数量级。
+  const ANG_TOL = 2;
+  let maxDiff = 0;
+  let worstFid = samples[0];
+  for (const s of samples) {
+    let d = s.gotDeg - s.wantDeg;
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    if (Math.abs(d) > Math.abs(maxDiff)) { maxDiff = d; worstFid = s; }
+  }
+  if (Math.abs(maxDiff) > ANG_TOL) {
+    return bail(`判据一：定相没落到指令角上（相位 ${worstFid.phase} got=${worstFid.gotDeg} 对 want=${worstFid.wantDeg}，`
+      + `差 ${maxDiff.toFixed(2)}°，容差 ${ANG_TOL}°）——animation-delay 步进在这台机上不生效，`
+      + '量到的包围盒不属于生产，判不了');
+  }
+
   // 反相层保真：定相必须保住每个 .node-upright 自己的相位偏移，节点标签在生产里恒正立
-  //（Scene.vue 那个「每个 key 的负延迟只算一次并缓存」是承重的）。页内按各动画自身 t0 加同一增量，
-  // 这里判实测倾角。歪了的那一相量到的是**生产里从不存在的场景**（歪过的 92×70 盒子包围盒更大），
-  // 取到的 max 就不是产品的 max——所以这条不是洁癖，是判据一的成立条件。
+  //（Scene.vue 那个「每个 key 的负延迟只算一次并缓存」是承重的）。页内给**每条轨道各减同一个 Δ 秒**
+  // ——减的是增量不是绝对值，所以已有的相对相位原样保住；这里判实测倾角。歪了的那一相量到的是
+  // **生产里从不存在的场景**（歪过的 92×70 盒子包围盒更大），取到的 max 就不是产品的 max——
+  // 所以这条不是洁癖，是判据一的成立条件。
   if (!isCount(sw.devNodeCount) || !isCount(sw.uprightCount)) {
     return bail(`判据一：在场盒子的两档计数不可信（devNodeCount=${sw.devNodeCount} uprightCount=${sw.uprightCount}）`
-      + '——页内没按 v3 交账，判不了');
+      + '——页内没按 v4 交账，判不了');
   }
   // 两个计数分开的唯一理由：`.node-upright` 改名后只剩一个数，那个数会变成 0，倾角守卫就自己走开了。
   if (sw.devNodeCount > 0 && sw.uprightCount === 0) {
@@ -135,7 +180,7 @@ export function judgeOverflow(r) {
   if (sw.uprightCount > 0) {
     const unmeasured = samples.map((s) => s.tiltUnmeasured);
     if (!unmeasured.every(isCount)) {
-      return bail('判据一：tiltUnmeasured 不是非负整数——页内没按 v3 交账，判不了');
+      return bail('判据一：tiltUnmeasured 不是非负整数——页内没按 v4 交账，判不了');
     }
     // 「量不到」按条数传话，不按最大值：NaN 进最大值会被同相里后面那个有限读数盖掉。
     const anyUnmeasured = unmeasured.reduce((a, b) => a + b, 0);
@@ -148,7 +193,8 @@ export function judgeOverflow(r) {
     worstTilt = Math.max(...tilts);
     if (worstTilt > 2) {
       return bail(`判据一：扫描把节点歪了（实测倾角最大 ${worstTilt.toFixed(1)}°，在场 ${sw.uprightCount} 个）——`
-        + '定相弄丢了各反相层自己的相位偏移，量到的包围盒不属于生产');
+        + '轨道逐相 want/got 是过的（责任不在「落没落到指令角」），坏的是**反相层自己的相对相位**：'
+        + '各层被写成了同一个 delay，量到的包围盒不属于生产');
     }
   }
 
@@ -177,6 +223,8 @@ export function judgeOverflow(r) {
   passes.push(`PASS 判据一 根上无可滚动溢出：bodySW ${max('bodySW')} / docSW ${max('docSW')} <= ${visW.toFixed(2)}，`
     + `bodySH ${max('bodySH')} / docSH ${max('docSH')} <= ${visH.toFixed(2)}`
     + `（${sw.phases} 个相位，.orbit 右缘 ${Math.min(...rights).toFixed(1)}..${Math.max(...rights).toFixed(1)}px，`
+    // 定相保真逐相交出来：绿那行要能自证「每一相都落在了命令角上」，而不是自称用了 delay 步进。
+    + `定相逐相保真最大偏差 ${Math.abs(maxDiff).toFixed(2)}°（容差 ${ANG_TOL}°），`
     // 在场节点与实测倾角一起交出来：归档那行要能证明定相没把反相层歪掉，而不是自称没歪。
     + (worstTilt === null ? '在场节点 0 个，倾角无从判' : `在场节点 ${sw.uprightCount} 个，实测倾角最大 ${worstTilt.toFixed(2)}°`) + '）');
   return { fails, passes };

@@ -6,7 +6,13 @@
 #   不许超过**逐相视口里最小的那一档**。要扫 N 个相位而不是单帧：径向场景 150s 转一圈，`.orbit` 这个转动
 #   正方形的轴对齐包围盒随相位变宽，**危险角窗口按 CSS 几何反解只有 |θ−45°| < 10.03°**（全窗 20.06°；
 #   按 s=72vmin、374.22 CSS 视口反解 TOL 0.5 那一条——这数是**算出来的**，不是量出来的），单帧采样等于抛硬币。
-#   相位用 WAAPI 的 `Animation.currentTime` 同步定相（不是负 animation-delay，也不是多等帧）：
+#   相位用**逐条轨道各减同一个 Δ 秒的 `animation-delay`** 定相（progress = (t − start) − delay，
+#   各条减同一个 Δ ⇒ 相对相位不变 ⇒ 整场像被转了 Δ 秒，反相层不会歪——这正是不用 WAAPI 的原因）：
+#   不用 `Animation.currentTime`——`Element.getAnimations` 是 Chrome 84+，下限机（本门判的那台机
+#   Huawei Chrome/78）实测是 `undefined`，在那台机上 `currentTime` 这条路结构性地走不通。改用
+#   `getComputedStyle(el).animationDelay`（Chrome 78 就有），改写 `el.style.animationDelay` 后
+#   `void document.body.offsetHeight` 强制一次同步 layout 即读到新相位。真机 24 相复量 want/got
+#   最大偏差 0.000°、最大净倾角 0.00°、复位 == a0——证完「Δ 减得不破坏相对相位」与「逐字复位安全」。
 #   24 相 ⇒ 15° 间隔落得进 20.06° 的窗口 ⇒ **保证检出**；但离峰值最远可差 7.5°，采到的最大值 376.00 比真峰值
 #   377.63 低 1.63px ⇒ **不保证峰值本身**（归档引用这个数时要带这句限定，别说成「峰值必被采到」）。
 #   定相把各动画各自的起点当偏移保留，所以节点的反相层不会歪（`.node-upright` 那个每 key 缓存的负延迟
@@ -14,6 +20,9 @@
 #   实测倾角，逐相交来由判据一判（> 2° 即红——歪了的相位量到的是生产里不存在的场景，它取到的 max 就不是
 #   产品的 max）。「量不到」按**条数**交（逐相 tiltUnmeasured）、场景内容与反相层按**两档计数**交
 #  （devNodeCount / uprightCount）：改名或 NaN 都不许把这条守卫静默解除。
+#   逐相 want/got 保真：want = (a0 + 360·i/PH) % 360，got = 从 `.orbit` 自己的 computed transform
+#   反解（DOMMatrixReadOnly，atan2(b,a)）。want==got ⇒ Δ 减得确实把相位落到了命令角上；差 > 2° 即红——
+#   没落到指令角的扫描量到的 max 不是产品的 max（这条守卫之前缺，是评审 Important ⑦ 的收窄）。
 #   圈里没节点 ⇒ 两档都是 0 ⇒ 不判倾角；这台机开着系统减弱动效 ⇒ reducedMotion=true ⇒ 单独红一句人话，
 #   不混进「扫描没生效」（那条红的话头会把人支使去查选择器）。
 #   为什么以前只判 body：`body.scrollWidth` 是**内容**溢出，`documentElement.scrollWidth` 才是根这一档
@@ -127,17 +136,22 @@ EXPR='(() => {
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // 要定相的是「会转的那些盒子」上的 CSS 动画：.orbit 的 orbit-spin 与各 .node-upright 的 orbit-counter。
-  // 按 animationName 取，不按 getAnimations()[0] 的位置取——加一条 fade 就会把位置取错拿成别的动画。
+  // 按 computed animationName 取（不调 getAnimations——那是 Chrome 84+，下限机 Chrome/78 是 undefined）。
+  // 相位来源 = 逐条轨道各减同一个 Δ 秒的 animation-delay（progress = (t-start)-delay，各条减同一个 Δ
+  // ⇒ 相对相位不变 ⇒ 反相层不歪）。改写 el.style.animationDelay 后 void offsetHeight 强制同步 layout
+  // 即读到新相位；finally 逐字复位 el.style.animationDelay（Vue 只 diff 自己的 binding 对象，不在意 DOM
+  // 上暂存了什么，所以保存 + 恢复那串 inline 值是安全的）。
+  const orbitAnimName = orbit ? getComputedStyle(orbit).animationName : "none";
   const tracks = [];
   for (const el of document.querySelectorAll(".orbit, .node-upright")) {
-    for (const a of el.getAnimations()) {
-      if (a.animationName !== "orbit-spin" && a.animationName !== "orbit-counter") continue;
-      tracks.push({ a, t0: typeof a.currentTime === "number" ? a.currentTime : 0, wasPaused: a.playState === "paused" });
-    }
+    const nm = getComputedStyle(el).animationName;
+    if (nm !== "orbit-spin" && nm !== "orbit-counter") continue;
+    tracks.push({ el: el, name: nm,
+                  base: parseFloat(getComputedStyle(el).animationDelay) || 0,
+                  saved: el.style.animationDelay });
   }
-  const orbitAnim = orbit ? tracks.find((t) => t.a.animationName === "orbit-spin") : null;
-  const timing = orbitAnim ? orbitAnim.a.effect.getComputedTiming() : null;
-  const periodMs = timing && typeof timing.duration === "number" ? timing.duration : NaN;
+  const orbitAnim = orbit ? tracks.find((t) => t.name === "orbit-spin") : null;
+  const periodMs = orbitAnim ? parseFloat(getComputedStyle(orbit).animationDuration) * 1000 : NaN;
 
   // 反相层保真的实测：`.dev-node` 在生产里恒正立（orbit/upright 同速反向，每个 key 的负延迟保住
   // 挂载时的对表——Scene.vue:70-85 那条缓存不变式）。倾角要复合**从根到该元素的整条 transform 链**：
@@ -148,6 +162,23 @@ EXPR='(() => {
   // 后面那个有限读数盖掉，「没量到」这件事整个消失，那正是「量了 0 个盒子」读成「倾角 0°，全绿」。
   const devNodeCount = document.querySelectorAll(".dev-node").length;
   const uprightEls = [...document.querySelectorAll(".node-upright")];
+  // `.orbit` 此刻的绝对相位角（deg, [0,360))——want/got 里 got 的来源。
+  // DOMMatrixReadOnly Chrome 78 就有；computed transform 在跑着的 CSS 动画上是**实时值**。
+  const degOf = (el) => {
+    const t = getComputedStyle(el).transform;
+    if (!t || t === "none") return 0;
+    const m = new DOMMatrixReadOnly(t);
+    let d = Math.atan2(m.b, m.a) * 180 / Math.PI;
+    if (d < 0) d += 360;
+    return d;
+  };
+  // 反相层保真的实测：`.dev-node` 在生产里恒正立（orbit/upright 同速反向，每个 key 的负延迟保住
+  // 挂载时的对表——Scene.vue 那条 counterDelay 缓存不变式）。倾角要复合**从根到该元素的整条 transform 链**：
+  // 只读 `.node-upright` 自己的 computed transform 只含反相那一半，正相在 `.orbit` 上，看不见的。
+  // 两档计数分开交（devNodeCount = 场景内容、uprightCount = 反相层）：只交后者的话 `.node-upright`
+  // 一改名它就变 0，倾角守卫自己解除武装还读起来像「圈里没人」。
+  // 层里没有可测盒子 ⇒ 计入 tiltUnmeasured（**条数**），不靠最大值传话：NaN 进了最大值会被同相里
+  // 后面那个有限读数盖掉，「没量到」这件事整个消失，那正是「量了 0 个盒子」读成「倾角 0°，全绿」。
   const tiltDegOf = (el) => {
     const own = [];
     for (let n = el; n && n !== de; n = n.parentElement) own.push(getComputedStyle(n).transform);
@@ -188,18 +219,21 @@ EXPR='(() => {
   }
 
   const samples = [];
-  let seek = "currentTime";
+  let seek = "delay";
+  const periodS = Number.isFinite(periodMs) ? periodMs / 1000 : NaN;
   if (reducedMotion) {
     seek = "reducedMotion";  // 这台机的设置：轨道数为 0 是**应该**的，判据红在「关掉减弱动效再跑」那一句
-  } else if (!orbit || !orbitAnim || !Number.isFinite(periodMs) || periodMs <= 0) {
+  } else if (!orbit || !orbitAnim || !Number.isFinite(periodS) || periodS <= 0) {
     seek = "unreadable";   // 判不了——交空样本，由判据红成「扫描没生效」，绝不交一份看起来绿的读数
   } else {
+    const a0 = degOf(orbit);
     try {
-      for (const t of tracks) t.a.pause();
       for (let i = 0; i < PHASES; i++) {
-        const delta = (periodMs * i) / PHASES;
-        // 每个动画按**自己的** t0 加同一个增量 ⇒ 相对相位不变，节点保持生产里的正立。
-        for (const t of tracks) t.a.currentTime = t.t0 + delta;
+        const ds = periodS * i / PHASES;
+        // 每条轨道各减**同一个** Δ 秒的 animation-delay ⇒ 相对相位不变 ⇒ 整场像被转了 Δ 秒，
+        // 反相层不歪（Δ 减得对不对由逐相 want/got 守卫钉死，不由这条注释自称）。
+        for (const t of tracks) t.el.style.animationDelay = (t.base - ds).toFixed(3) + "s";
+        void document.body.offsetHeight;  // 强制一次同步 layout，立刻读到新相位（不靠 rAF）
         const body = document.body;
         let moverMaxRight = -Infinity; const overflowers = [];
         for (const el of movers) {
@@ -227,6 +261,10 @@ EXPR='(() => {
           if (!Number.isFinite(d)) { tiltUnmeasured++; continue; }
           if (!(d < uprightTiltMax)) uprightTiltMax = d;
         }
+        // 逐相 want/got：want = (a0 + 360·i/PH) % 360（命令角），got = .orbit 当下 computed transform 反解。
+        // want==got ⇒ delay 步进真的落到了指令角上；差 > 2° 即红——没落到的扫描量到的 max 不是产品的 max。
+        const wantDeg = (a0 + 360 * i / PHASES) % 360;
+        const gotDeg = degOf(orbit);
         samples.push({ phase: i + "/" + PHASES,
                        bodySW: body.scrollWidth, docSW: de.scrollWidth,
                        bodySH: body.scrollHeight, docSH: de.scrollHeight,
@@ -234,14 +272,18 @@ EXPR='(() => {
                        innerW: innerWidth, innerH: innerHeight,
                        orbitRight: +rightOf(orbit).toFixed(2), moverMaxRight: +moverMaxRight.toFixed(2),
                        uprightTiltMax: +uprightTiltMax.toFixed(2), tiltUnmeasured,
+                       wantDeg: +wantDeg.toFixed(2), gotDeg: +gotDeg.toFixed(2),
                        stretchableCount, overflowers, stretchables, });
       }
     } finally {
-      // 复位必须在**同步**路径上：同步抛错也走 finally，装机那份产物不会被留在 paused + 错相位的状态
+      // 复位必须在**同步**路径上：同步抛错也走 finally，装机那份产物不会被留在错相位的状态
       //（旧写法要等两帧落定，页面一冻结 finally 就不执行，⑥ 再截一张失败现场留下的图）。
+      // 逐字复位：el.style.animationDelay = t.saved。Vue 只 diff 自己的 binding 对象，不读 DOM，
+      // 所以暂存 + 恢复那串 inline 值不会和 Vue 的 patch 打架（Scene.vue 绑的就是 animationDelay）。
       for (const t of tracks) {
-        try { t.a.currentTime = t.t0; if (!t.wasPaused) t.a.play() } catch (e) {}
+        try { t.el.style.animationDelay = t.saved; } catch (e) {}
       }
+      void document.body.offsetHeight;
     }
   }
 
@@ -268,9 +310,9 @@ EXPR='(() => {
   const root = getComputedStyle(de), bodyCs = getComputedStyle(document.body);
 
   return {
-    schema: 3,
+    schema: 4,
     sweep: { phases: PHASES, seek, trackCount: tracks.length, orbitFound: !!orbit,
-             orbitAnimations: orbit ? orbit.getAnimations().length : 0, periodMs,
+             orbitAnimName, periodMs,
              reducedMotion, devNodeCount, uprightCount: uprightEls.length,
              candidateCount: candidates.length, samples, },
     // 诊断段（不参与判决）：谁把 rect 顶出界、顶到哪。
