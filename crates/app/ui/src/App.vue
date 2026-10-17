@@ -1,6 +1,7 @@
 <script setup>
 // M5 骨架：径向场景是主视图，会话是滑入抽屉。顶栏搬进了 Scene（中心浮层 + 底部工具条）。
 import { computed, inject, watch } from 'vue'
+import { drawerTitleWithRtt } from './state.js'
 import Scene from './Scene.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
@@ -11,9 +12,11 @@ const store = inject('store')
 const host = inject('host')
 const state = store.state
 
+// M4c-T1：抽屉头给「这台机器现在活着」的反馈——把 PeerDto 的 rttMs 拼进 label。
+// LanPeerDto 没有 rttMs（局域网直连不测 RTT），undefined 在 drawerTitleWithRtt 里退回纯 label。
 const drawerTitle = computed(() => {
   const p = state.peers.find((x) => x.hostname === state.active)
-  if (p) return p.displayName || p.hostname
+  if (p) return drawerTitleWithRtt(p.displayName || p.hostname, p.rttMs)
   const d = state.lan.devices.find((x) => x.hostname === state.active)
   if (d) return d.displayName || d.hostname
   return state.active || ''
@@ -22,13 +25,14 @@ const drawerTitle = computed(() => {
 // 抽屉头部的终端下拉：不关抽屉就能切到另一台在线设备。
 // 去重口径与 Scene 一致（同 hostname 以圈子面为准）；当前设备即使离线也留在列表里，
 // 否则 select 的显示值会掉到别的设备上。
+// M4c-T1：下拉里就把每台设备的 RTT 拼到 label——用户切之前能看见谁活着。
 const switchOptions = computed(() => {
   const seen = new Set()
   const list = []
   for (const p of state.peers) {
     seen.add(p.hostname)
     if (p.online || p.hostname === state.active) {
-      list.push({ hostname: p.hostname, source: 'circle', label: p.displayName || p.hostname })
+      list.push({ hostname: p.hostname, source: 'circle', label: drawerTitleWithRtt(p.displayName || p.hostname, p.rttMs) })
     }
   }
   for (const d of state.lan.devices) {

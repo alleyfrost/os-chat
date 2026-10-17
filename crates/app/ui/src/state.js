@@ -310,6 +310,13 @@ export function shareSummary(share) {
   return parts.join(' · ')
 }
 
+// M4c-T1：抽屉头拼「label · Xms」。PeerDto 已带 rttMs（LanPeerDto 不带）；
+// null/undefined/NaN 一律退回纯 label，别让屏幕出现「NaNms」。
+export function drawerTitleWithRtt(label, rttMs) {
+  if (!Number.isFinite(rttMs)) return label
+  return `${label} · ${rttMs}ms`
+}
+
 // M3h：反相层的相位来源。`.orbit` 的 computed transform 就是一个旋转矩阵，θ=atan2(b,a) 直接给出
 // 「这一圈已经走了多少」，θ/360*period 即已走的秒数——不需要 WAAPI（Element.getAnimations 是 Chrome 84+，
 // 下限机 Chrome/78 上是 undefined）。它必须在渲染路径上不抛：抛了等于整棵场景挂不上。

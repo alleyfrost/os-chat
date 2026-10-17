@@ -5,7 +5,7 @@ import {
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
-  orbitDriftSeconds,
+  orbitDriftSeconds, drawerTitleWithRtt,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -310,4 +310,14 @@ test('orbitDriftSeconds 判不了就交 NaN，由调用方退回 -0s（不猜、
   assert.ok(Number.isNaN(orbitDriftSeconds('matrix(0, 1, -1, 0, 0, 0)', NaN)))
   assert.ok(Number.isNaN(orbitDriftSeconds('matrix3d(0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)', 150)),
     'matrix3d 本仓的 CSS 产不出（rotate() 是 2D）；真出现就退回 -0s，别按 2D 分量猜')
+})
+
+// M4c-T1：抽屉头显示当前设备的 RTT（若 PeerDto 带了）——给桌面端「这台机器现在活着」的反馈。
+// LanPeerDto 没有 rttMs（局域网直连不测 RTT），所以 null/undefined 一律退回纯 label。
+test('drawerTitleWithRtt：带 RTT 拼成「label · Xms」，缺/null/非有限数退回纯 label', () => {
+  assert.equal(drawerTitleWithRtt('阿桃', 9), '阿桃 · 9ms')
+  assert.equal(drawerTitleWithRtt('阿桃', 0), '阿桃 · 0ms', '0ms 也是有效读数——离得近不代表没测')
+  assert.equal(drawerTitleWithRtt('阿桃', null), '阿桃')
+  assert.equal(drawerTitleWithRtt('阿桃', undefined), '阿桃')
+  assert.equal(drawerTitleWithRtt('阿桃', NaN), '阿桃', 'NaN 退回纯 label——别让屏幕出现「NaNms」')
 })
