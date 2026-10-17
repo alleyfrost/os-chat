@@ -13,6 +13,11 @@ body,
   height: 100%;
   margin: 0;
   background: transparent;
+  /* 根上不许有回弹：Android 12+ 的 WebView 在滚动边界画「拉伸」，整页被拽变形、
+     半透明面板后面露出白色窗口底（2026-10-17 用户报症状；机制是真机量出来的，
+     见 narrow_viewport.sh ⑤ 那条判据与 capture/m3d-overscroll-2026-10-17/readouts.txt）。
+     桌面端这一下是 no-op（Chromium 的 glow 早就不画了），所以不必按平台分叉。 */
+  overscroll-behavior: none;
 }
 
 :root {
@@ -192,6 +197,15 @@ button.primary {
   flex: 1;
   position: relative;
   min-height: 0;
+  /* 转动的 `.orbit` 是「0×0 的 node-arm 挂在正方形里转」——它的**布局溢出**会顺着 scene 冒到根上：
+     真机量到 documentElement.scrollHeight 846 > 可视 843.26、某个相位 scrollWidth 382 > 374.2，
+     而没有任何元素的 rect 出界（narrow_viewport.sh ③ 的 overflowers 是空数组）。
+     WebView 拿这多出来的一截去撑大布局视口（同一次读数里 innerHeight 从 843 涨到 846），
+     根就成了「可滚动内容」——用户报的拖拽露白与整页变形要这个前提。
+     溢出到 scene 为止：节点本来就转在 scene 框内，这一刀不可见。
+     不受影响的：`.scrim`/`.panel-drawer`/`.share-sheet`/`.drop` 都是 fixed，含块是视口，祖先 overflow 裁不到它们；
+     `.overlay` 是 absolute 会被裁，但它自己 `max-height:78vh` + `overflow-y:auto`，装不下时它自己滚。 */
+  overflow: hidden;
 }
 
 /* 顶边拖拽条：macOS 让出红绿灯（--inset），其余平台留一条窄缝。 */
@@ -496,6 +510,9 @@ button.primary {
   width: min(330px, 86vw);
   max-height: 78vh;
   overflow-y: auto;
+  /* 三个真滚动容器各自钉住 overscroll（另外两处在 `.share-files` 与 `.stream`）：拉伸回弹是
+     **逐滚动容器**画的，拖到列表头尾就画在容器上，根上钉了不顶替它。判据在 narrow_viewport.sh ⑤。 */
+  overscroll-behavior: none;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -667,6 +684,7 @@ button.primary {
   gap: 6px;
   max-height: 30vh;
   overflow-y: auto;
+  overscroll-behavior: none;
 }
 
 .share-files li {
@@ -706,6 +724,7 @@ button.primary {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: none;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
