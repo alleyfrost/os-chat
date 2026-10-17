@@ -689,6 +689,9 @@ button.primary {
   bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   width: min(520px, calc(100vw - 24px));
+  /* M3e：min() 要 Chrome 79+，下限机会整条丢掉 ⇒ 同块再钉一条 viewport 上界，
+     丢掉 min() 时这张弹层仍然不可能比视口宽。§7 尾巴第 6 条那条 379px 就是这么来的。 */
+  max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -768,6 +771,21 @@ button.primary {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  /* M3e：目标列表以前无界——圈内设备一多，这张 fixed 弹层就往下长到出界。
+     有界 + 自己滚 + 钉住 overscroll，与 .share-files 同一形状（窄屏门判据二逐轴口径要求后一条）。 */
+  max-height: 32vh;
+  overflow-y: auto;
+  overscroll-behavior: none;
+}
+
+/* M3e：chip 里的 displayName 是用户自己起的，长度不可控；flex 子项默认 min-width:auto，
+   一个长名字会把整排撑破。四条款一起写才截断得下来（缺 min-width:0 时 overflow 不生效）。 */
+.share-targets .act {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* —— 会话流 —— */

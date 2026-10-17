@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # M3c release 门（spec §6）：六步串行，任何一步红即非零退出。
 #   ① 工具链预检（与 debug 门同一份 scripts/m3/toolchain_check.sh，含 step() 与 CS/APKSIGNER 两把）
-#   ② vite build + 前端下限门 es2018（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 一份）
+#   ② vite build + 前端下限门 es2018 + 分享弹层判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 各一份）
 #   ③ cargo tauri android build --apk --target aarch64 --features custom-protocol —— **不带 --debug**
 #   ④ 签名配置在场 + 产物恰好一个 + 非 -unsigned + apksigner verify + 指纹逐字等于 fixture + release 的 merged manifest 三条判据
 #   ⑤ R8 到底跑没跑（mapping.txt 的在场读数）+ 按注解的三条 keep 规则在场
@@ -16,11 +16,15 @@ cd "$(dirname "$0")/../.."
 
 source "$(dirname "$0")/toolchain_check.sh"
 
-step "② vite build + 前端下限门（APK 内嵌 dist，先产）"
+step "② vite build + 前端下限门 + 分享弹层判据（APK 内嵌 dist，先产）"
 npm run build --prefix crates/app/ui
 # 判据单源在 scripts/m3/es_floor_judge.mjs（离线回归：crates/app/ui/test/es-floor.test.js），与 debug 门同一份。
 node scripts/m3/es_floor_judge.mjs crates/app/ui/dist \
   || { echo "② 前端产物没过构建下限门（上一条 node 的 stderr 就是原因）"; exit 1; }
+# 分享弹层的 CSS 声明判据：单源 scripts/m3/share_sheet_checks.mjs（离线回归：crates/app/ui/test/share-sheet-checks.test.js），与 debug 门同一份。
+# 吃的是**源码** glass.css（作者的声明），不是 dist——lightningcss 重写后的形状会随构建器版本漂。
+node scripts/m3/share_sheet_checks.mjs crates/app/ui/src/glass.css \
+  || { echo "② 分享弹层的 CSS 声明没过判据（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ cargo tauri android build --apk --target aarch64（release：不带 --debug）"
 (cd crates/app && cargo tauri android build --apk --target aarch64 --features custom-protocol)

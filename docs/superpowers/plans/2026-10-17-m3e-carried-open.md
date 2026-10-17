@@ -471,7 +471,7 @@ chip 把盒子撑破 / 弹层纵向无界）。
    + `white-space: nowrap` 四条同在一条选择器命中 `.share-targets` 后代的规则里。
 4. 每条红话点名「哪一条、在哪块」，不许把「找不到」写成「没有该选择器」就算过。
 
-- [ ] **Step 1（RED）：写 share-sheet-checks.test.js（8 条）**
+- [x] **Step 1（RED）：写 share-sheet-checks.test.js（8 条）**
 
 覆盖：合规样绿；**空 css 列表 = 判不了必须红**；没有 `.share-sheet` 块红；缺 `max-height` 红；
 `max-height: none` 红（**值也要判，不是只判在场**）；缺 `overscroll-behavior` 红；
@@ -536,7 +536,7 @@ test('.share-sheet 只写死 width、没有 viewport 上界要红', () => {
 Run: `node --test crates/app/ui/test/share-sheet-checks.test.js`
 Expected：`Cannot find module .../share_sheet_checks.mjs` ——文件还没有，这就是 RED。
 
-- [ ] **Step 2（GREEN）：写最小实现 `scripts/m3/share_sheet_checks.mjs`**
+- [x] **Step 2（GREEN）：写最小实现 `scripts/m3/share_sheet_checks.mjs`**
 
 形状照 `es_floor_judge.mjs`：`SCHEMA = 1`、纯函数 `judgeShareSheet`、CLI 只在绿的时候打 stdout、红走 stderr + exit 1。
 **按块切，不按全文子串**——子串计数在 es_floor 已经翻过车（`inset` ×16）。整份实现：
@@ -711,7 +711,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 ```
 
 
-- [ ] **Step 3：glass.css 落三处改动**
+- [x] **Step 3：glass.css 落三处改动**
 
 改动一是 `.share-sheet` 整块（现 `crates/app/ui/src/glass.css:685-698`）**只有 width 一条上界**，
 `min()` 在 Chrome 79+ 才有，下限机（CDY-AN00 = Chrome/78）整条丢掉 ⇒ 没有别的声明兜住宽度。
@@ -762,7 +762,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 }
 ```
 
-- [ ] **Step 4：真实源码过判据**
+- [x] **Step 4：真实源码过判据**
 
 ```bash
 node scripts/m3/share_sheet_checks.mjs crates/app/ui/src/glass.css   # 期望 exit 0 + SHARE SHEET GATE PASS
@@ -770,7 +770,7 @@ node scripts/m3/es_floor_judge.mjs crates/app/ui/dist                # 期望仍
 npm test --prefix crates/app/ui                                      # 期望 167 + 8 = 175 绿
 ```
 
-- [ ] **Step 5：两道 APK 门接线**（与 es_floor 同一位置、同一形状）
+- [x] **Step 5：两道 APK 门接线**（与 es_floor 同一位置、同一形状）
 
 ```bash
 node scripts/m3/share_sheet_checks.mjs crates/app/ui/src/glass.css \
@@ -778,7 +778,7 @@ node scripts/m3/share_sheet_checks.mjs crates/app/ui/src/glass.css \
 ```
 脚本顶注的步骤②那一行同步改成「vite build + 前端下限门 + 分享弹层判据」。
 
-- [ ] **Step 6：Commit**
+- [x] **Step 6：Commit**
 
 ```bash
 git add crates/app/ui/src/glass.css scripts/m3/share_sheet_checks.mjs \
