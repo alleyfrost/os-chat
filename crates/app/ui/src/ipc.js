@@ -35,6 +35,7 @@ export function makeIpc({ invoke, listen }) {
     inboxDelete: (id) => invoke('inbox_delete', { id }),
     outboxList: () => invoke('outbox_list', {}),
     outboxRetry: (id, target) => invoke('outbox_retry', { id, target }),
+    outboxCancel: (id, target) => invoke('outbox_cancel', { id, target }),
     saveTo: (id, dest) => invoke('save_to', { id, dest }),
     // M3c：手机的另存出口。回包是 Rust 表上的成品句，前端不建第二张文案表（裁决 3）。
     saveToMedia: (id) => invoke('save_to_media', { id }),

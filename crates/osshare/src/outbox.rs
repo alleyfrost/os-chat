@@ -308,6 +308,38 @@ impl Outbox {
         Ok(())
     }
 
+    /// M4b-T1：取消并删除一行出站。接受 queued/failed/delivered 态——这三态都没有在飞任务，
+    /// 删了安全。sending 态拒绝（在飞任务没有 per-task abort）。UI 在这三态显示「删除」，
+    /// queued/failed 额外显示「取消」（语义上「取消」= 不发了，「删除」= 记录也不要了，
+    /// 后端都是删行——前端文案区分、后端同一条路径）。
+    pub async fn cancel(self: &Arc<Self>, id: &str, target: &str) -> Result<(), ShareError> {
+        let row = self
+            .store
+            .outbox_get(id, target)
+            .await?
+            .ok_or_else(|| ShareError::token(ShareToken::UnknownPeer, format!("row {id}/{target} not found")))?;
+        let state = OutState::parse(&row.state);
+        match state {
+            Some(OutState::Queued) | Some(OutState::Failed) | Some(OutState::Delivered) => {
+                self.store.outbox_delete(id, target).await?;
+                let _ = self.events.send(StateEvent {
+                    id: id.to_string(),
+                    target: target.to_string(),
+                    state: OutState::Queued,
+                    error_token: None,
+                    attempts: row.attempts,
+                    sent: None,
+                    sent_at: None,
+                });
+                Ok(())
+            }
+            _ => Err(ShareError::token(
+                ShareToken::Busy,
+                format!("cannot cancel row in state {}", row.state),
+            )),
+        }
+    }
+
     /// 孤儿 tmp 与过期 delivered 行的回收（serve 里定时调，spec §5.3）。
     pub async fn prune(self: &Arc<Self>) -> Result<(usize, usize), ShareError> {
         let now = now_ms();
@@ -685,5 +717,88 @@ mod tests {
         wait_inflight(&f, &key, false, Duration::from_secs(10), "finish 之后认领应已释放").await;
         f.ob.retry(job.id(), "dev-2").await.unwrap();
         assert!(f.ob.flush_once().await.unwrap() >= 1, "认领释放后同一 (id,target) 必须可再派发");
+    }
+
+    /// M4b-T1：cancel 一行 queued 的出站——直接删行，在飞任务不归它管（UI 只在 queued/failed 态显示「取消」）。
+    /// 钉三件事：删完读不回、不再被 due 捞回、inflight 不受影响（没派发过的行没有在飞认领）。
+    #[tokio::test]
+    async fn cancel_removes_queued_row_and_keeps_it_out_of_due() {
+        let f = fixture(Timeouts { write: FAST, idle: FAST, dial: FAST }, "cancel-queued").await;
+        let job = Job::text("cancel me before I send");
+        let id = job.id().to_string();
+        let target = "dev-2".to_string();
+        f.ob.enqueue(&job, &Target::One("dev-2".into())).await.unwrap();
+        // 不 flush——行停在 queued，没有在飞认领
+        assert_eq!(inflight(&f.ob).len(), 0, "未派发的行不该有在飞认领");
+        let before = f.store.outbox_list().await.unwrap();
+        assert_eq!(before.len(), 1, "入队后应有一行");
+
+        f.ob.cancel(&id, &target).await.unwrap();
+
+        assert!(f.store.outbox_get(&id, &target).await.unwrap().is_none(), "cancel 后行必须读不回");
+        let due = f.store.outbox_due(now_ms(), 32).await.unwrap();
+        assert!(due.iter().all(|r| r.id != id || r.target_hostname != target), "cancel 的行不许回到 due");
+        assert_eq!(inflight(&f.ob).len(), 0, "cancel 未派发的行不应碰 inflight");
+    }
+
+    /// M4b-T1：cancel 一行 failed 的出站——与 queued 同形（都是不在飞的态），删完就没了。
+    /// 这态是用户最常想取消的：「发不出去就别发了」。
+    #[tokio::test]
+    async fn cancel_removes_failed_row() {
+        let f = fixture(Timeouts { write: FAST, idle: FAST, dial: FAST }, "cancel-failed").await;
+        let job = Job::text("fail then cancel");
+        let id = job.id().to_string();
+        let target = "dev-2".to_string();
+        f.ob.enqueue(&job, &Target::One("dev-2".into())).await.unwrap();
+        f.ob.flush_once().await.unwrap();
+        // FAST 超时后行进 failed（send_with 对静默对端会超时 → Retry → 但 is_terminal(NoOverlayRoute) 是 false…
+        // FixedResolver 永远 resolve 得到 dev-2，所以走的是 Timeout/Busy 那条 Retry 路径，不是 Failed。
+        // 要让行真正进 failed，得手动 set_state。
+        f.store
+            .outbox_set_state(&id, &target, OutState::Failed, Some("send_closed"), None)
+            .await
+            .unwrap();
+
+        f.ob.cancel(&id, &target).await.unwrap();
+
+        assert!(f.store.outbox_get(&id, &target).await.unwrap().is_none(), "cancel failed 行后必须读不回");
+    }
+
+    /// M4b-T1：cancel 一行 delivered 的出站——已送达的记录也能删（「消息记录能删除」）。
+    /// delivered 与 queued/failed 一样不在飞，删了安全。
+    #[tokio::test]
+    async fn cancel_removes_delivered_row() {
+        let f = fixture(Timeouts { write: FAST, idle: FAST, dial: FAST }, "cancel-delivered").await;
+        let job = Job::text("delivered then delete");
+        let id = job.id().to_string();
+        let target = "dev-2".to_string();
+        f.ob.enqueue(&job, &Target::One("dev-2".into())).await.unwrap();
+        f.store
+            .outbox_set_state(&id, &target, OutState::Delivered, None, Some(now_ms()))
+            .await
+            .unwrap();
+
+        f.ob.cancel(&id, &target).await.unwrap();
+
+        assert!(f.store.outbox_get(&id, &target).await.unwrap().is_none(), "cancel delivered 行后必须读不回");
+    }
+
+    /// M4b-T1：cancel 一行 sending 的出站——拒绝。在飞任务不能被取消命令中断（没有 per-task abort），
+    /// UI 只在 queued/failed 态显示「取消」按钮。这条钉住「sending 态 cancel 是错误」的契约。
+    #[tokio::test]
+    async fn cancel_rejects_sending_row() {
+        let to = Timeouts { write: STALL, idle: STALL, dial: Duration::from_secs(5) };
+        let f = fixture(to, "cancel-sending").await;
+        let job = Job::text("currently sending, cant cancel");
+        let id = job.id().to_string();
+        let target = "dev-2".to_string();
+        f.ob.enqueue(&job, &Target::One("dev-2".into())).await.unwrap();
+        f.ob.flush_once().await.unwrap();
+        wait_row_state(&f.store, &id, &target, "sending", Duration::from_secs(5)).await;
+
+        let err = f.ob.cancel(&id, &target).await;
+        assert!(err.is_err(), "sending 态的行不许 cancel——在飞任务没有 per-task abort");
+        // 行还在——cancel 没删掉
+        assert!(f.store.outbox_get(&id, &target).await.unwrap().is_some(), "cancel 被拒后行必须在");
     }
 }

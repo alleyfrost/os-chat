@@ -424,6 +424,17 @@ impl Store {
         Ok(())
     }
 
+    /// M4b-T1：删一行出站。只允许在 queued/failed 态调——sending 态在飞任务没有 per-task abort，
+    /// 命令侧（outbox_cancel）负责拒绝，store 层只管删。
+    pub async fn outbox_delete(&self, id: &str, target: &str) -> Result<(), ShareError> {
+        sqlx::query("DELETE FROM outbox WHERE id=?1 AND target_hostname=?2")
+            .bind(id).bind(target)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| ShareError::storage(e.to_string()))?;
+        Ok(())
+    }
+
     pub async fn prune_tmp(&self, now: i64) -> Result<usize, ShareError> {
         let dir = self.dir.join(TMP_DIR);
         let mut n = 0;

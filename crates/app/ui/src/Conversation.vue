@@ -65,6 +65,14 @@ async function saveAs(row) {
 async function removeOne(it) {
   if (await host.confirm('删除这条消息？', '删除', '取消')) await store.remove(it.row.id)
 }
+// M4b-T1：取消/删除出站。queued/failed=「取消」（不发了），delivered=「删除」（记录也不要了）。
+// 后端都是 outbox_cancel——删行。确认框只在 delivered 态弹（已送达的删了就没了），queued/failed 直接执行。
+async function cancelOut(row) {
+  if (row.state === 'delivered') {
+    if (!(await host.confirm('删除这条已送达的消息记录？', '删除', '取消'))) return
+  }
+  await store.cancel(row.id, row.target)
+}
 </script>
 
 <template>
@@ -89,6 +97,11 @@ async function removeOne(it) {
           class="act"
           @click="store.retry(it.row.id, it.row.target)"
         >重试</button>
+        <button
+          v-if="it.dir === 'out' && (it.row.state === 'queued' || it.row.state === 'failed' || it.row.state === 'delivered')"
+          class="act delete"
+          @click="cancelOut(it.row)"
+        >{{ it.row.state === 'delivered' ? '删除' : '取消' }}</button>
       </template>
 
       <template v-else>
@@ -111,6 +124,11 @@ async function removeOne(it) {
             class="act"
             @click="store.retry(it.row.id, it.row.target)"
           >重试</button>
+          <button
+            v-if="it.dir === 'out' && (it.row.state === 'queued' || it.row.state === 'failed' || it.row.state === 'delivered')"
+            class="act delete"
+            @click="cancelOut(it.row)"
+          >{{ it.row.state === 'delivered' ? '删除' : '取消' }}</button>
         </div>
       </template>
 

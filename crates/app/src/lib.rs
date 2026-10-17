@@ -176,6 +176,7 @@ pub fn run() {
             app::commands::inbox_delete,
             app::commands::outbox_list,
             app::commands::outbox_retry,
+            app::commands::outbox_cancel,
             app::commands::save_to,
             app::commands::save_to_media,
             app::commands::pending_share,

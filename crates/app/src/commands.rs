@@ -364,6 +364,22 @@ pub async fn outbox_retry(
     Ok(())
 }
 
+/// M4b-T1：取消并删除一行出站。只接受 queued/failed 态——sending 态在飞任务不可中断。
+/// 与 outbox_retry 对称的 `(id, target)` 签名，前端在同一气泡上按状态显示「重试」或「取消」。
+#[tauri::command]
+pub async fn outbox_cancel(
+    state: State<'_, AppState>,
+    id: String,
+    target: String,
+) -> Result<(), String> {
+    let hub = state.hub()?;
+    hub.outbox
+        .cancel(&id, &target)
+        .await
+        .map_err(|e| share_msg("outbox_cancel", &e))?;
+    Ok(())
+}
+
 /// 另存收件里的文件。源 = 库里的 `blob_path`（前端从不持有路径），目标 = 前端给的保存面板路径。
 /// 检查两道：`blob_source`（纯函数）+ `outside_data_dir`（解析后再比，要读文件系统，见其注释）；Step 1 各有表。
 #[tauri::command]

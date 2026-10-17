@@ -308,6 +308,12 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.outboxRetry(id, target))
       if (r.ok) await pull()
     },
+    // M4b-T1：取消未送达的出站。与 retry 对称——回包是 ()，重取列表以保持「列表是行的唯一真相」。
+    // 只在 queued/failed 态可调（后端拒绝 sending 态），UI 按状态显示按钮。
+    async cancel(id, target) {
+      const r = await attempt(() => ipc.outboxCancel(id, target))
+      if (r.ok) await pull()
+    },
     async saveTo(id, dest) {
       const r = await attempt(() => ipc.saveTo(id, dest))
       return r.ok
