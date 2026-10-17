@@ -88,13 +88,17 @@ fi
 
 # ⑤ 的三格取证（Task 11 评审轮登记，spec §6.4 末段）：AGP 默认配置带不带 *Annotation*、
 # tauri 的 consumer-rules.pro 对**源码 project 依赖**是否真的传播进 app 的合并配置、mapping 里那三个反射按名字找的名字还在不在。
-# 这三格**今天都没有读数**（release 从没构建过，连 configuration.txt 是不是这个文件名都没验），所以只报读数、不判红——
-# 读到什么就往 m3-acceptance 的 U68 那一行抄什么；抄不满就不许在本档写「已确认」。
+# 这三格是**读数格、不判红**（Task 11 立这格时 release 从没构建过；2026-10-16 首发后有读数了，终稿在
+# m3-acceptance.md §8 的 U68 那一行）——读到什么就往那一行抄什么；抄不满就不许在本档写「已确认」。
 CFG=$(find crates/app/gen/android/app/build/outputs/mapping -name 'configuration.txt' 2>/dev/null | sort | head -1 || true)
 if [ -n "$CFG" ]; then
   echo "合并配置：$(stat -f '%N %z B' "$CFG")"
   echo "  keepattributes 含 Annotation 的行数 = $(grep -c 'keepattributes.*Annotation' "$CFG" || true)"
-  echo "  consumer-rules 进合并列表的行数 = $(grep -c 'consumer-rules' "$CFG" || true)"
+  # 旧形是 `grep -c 'consumer-rules'`，Task 15 评审 I-3 复量证它数到的那一行（实测 :129）是 **app 自己
+  # proguard-rules.pro 里提到 consumer-rules 的注释**被 R8 原样抄进合并配置，不是传播记录（真路径里的词是
+  # `consumer_proguard_dir`，不含连字符）。改成按真实段头 + 该段特有的 keep 行各取一发，两者都应为 1。
+  echo "  tauri-android 传播进来的 consumer 段头数 = $(grep -cF 'following section is Local project :::tauri-android' "$CFG" || true)（应为 1）"
+  echo "  该段特有的 TauriPlugin public keep 行数 = $(grep -cF 'TauriPlugin public class' "$CFG" || true)（应为 1；app 自己那份写作「TauriPlugin class * { *; }」，不含 public）"
 else
   echo "configuration.txt 读不到（AGP 9.3.1 是否产出这份文件没有读数；只报读不到，不判红）"
   find crates/app/gen/android/app/build/outputs/mapping -maxdepth 3 -type f 2>/dev/null | head -10
