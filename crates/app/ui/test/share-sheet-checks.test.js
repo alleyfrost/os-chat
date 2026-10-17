@@ -51,3 +51,15 @@ test('.share-sheet 只写死 width、没有 viewport 上界要红', () => {
   const r = judge([{ name: 'g.css', text: bad + '\n' + TARGETS + '\n' + CHIP }])
   assert.match(r.fails.join('\n'), /max-width/)
 })
+
+test('读数不是 v1 = 判不了，必须是红（哪怕 CSS 全合规）', () => {
+  const r = judgeShareSheet({ schema: 2, css: ok })
+  assert.equal(r.passes.length, 0, JSON.stringify(r.passes))
+  assert.match(r.fails.join('\n'), /读数格式不是 v1/)
+})
+
+test('css 条目缺 text = 判不了，必须是红（不是当成没有 CSS 而放行）', () => {
+  const r = judgeShareSheet({ schema: 1, css: [{ name: 'glass.css' }] })
+  assert.equal(r.passes.length, 0, JSON.stringify(r.passes))
+  assert.match(r.fails.join('\n'), /缺 name 或 text/)
+})
