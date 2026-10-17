@@ -99,7 +99,8 @@ ws.onmessage = (ev) => { const m = JSON.parse(ev.data); const p = pending.get(m.
 ws.onerror = () => { console.log('WS-ERROR (is adb forward alive?)'); process.exit(1); };
 EOF
 # 页内**只测量、只交原始读数**：最大值、判定、门槛全在 narrow_viewport_judge.mjs 里——
-# 那样判决才能离线回归（那份 .mjs 有 27 条 node --test 钉着，含「旧门会空过」的每一种形状）。
+# 那样判决才能离线回归（那份 .mjs 由 crates/app/ui/test/narrow-viewport-judge.test.js 的 node --test 钉着，
+# 含「旧门会空过」的每一种形状——条数不写在这儿，写死的数一定会过期，以 `node --test` 为准）。
 EXPR='(() => {
   const PHASES = 24;          // 15° 间隔 < 危险角的 ±10.7° 窗口 ⇒ 峰值必被采到
   const TOL = 0.5;            // 亚像素余量
