@@ -811,7 +811,7 @@ git commit -m "fix(m3e): 分享弹层 viewport 上界 + 目标列表有界可滚
 规则（刻意窄，只挡上游）：`target` 以 `easytier` 开头（含 `easytier_core`、`easytier_proto`）→ `UPSTREAM_TAG`；
 其余一律 `TAG`。**tauri / vue / 自家 crate 不进上游档**——这条判据要挡的是「上游 Debug-print 凭证形状」，不是别人的噪声。
 
-- [ ] **Step 1（RED）：Rust 单测三条**
+- [x] **Step 1（RED）：Rust 单测三条**
 
 ```rust
     #[test]
@@ -859,7 +859,7 @@ git commit -m "fix(m3e): 分享弹层 viewport 上界 + 目标列表有界可滚
 Run: `cargo test -p app --lib logcat 2>&1 | tail -20`
 Expected：`unresolved reference: tag_for_target`（以及 `UPSTREAM_TAG`）——RED。
 
-- [ ] **Step 2（GREEN）：实现**
+- [x] **Step 2（GREEN）：实现**
 
 ```rust
 pub const TAG: &str = "oschat";
@@ -898,7 +898,7 @@ pub fn tag_for_target(target: &str) -> &'static str {
 > 判据不随签名漂：真要换版本，以 `cargo doc` 里的签名为准改调用点。
 > 拿不到 meta（比如 fmt layer 走 `make_writer`）就停下报 BLOCKED，别把这条尾巴写成一堆没测的分支。
 
-- [ ] **Step 3：复量**
+- [x] **Step 3：复量**
 
 ```bash
 cargo test -p app --lib 2>&1 | tail -15          # 期望全绿（含新增 3 条）
@@ -906,12 +906,12 @@ cargo fmt --all && cargo test -p app --lib 2>&1 | tail -5
 bash -n scripts/m3/android_apk.sh                # 本任务不动脚本，这道只是习惯
 ```
 
-- [ ] **Step 4：文档同步**（`docs/superpowers/m3-acceptance.md`）
+- [x] **Step 4：文档同步**（`docs/superpowers/m3-acceptance.md`）
 - §7 尾巴第 8 条改成「已收窄（M3e-T6）：easytier 系走 `oschat-upstream`，白名单结构上收不到」；
 - §8「取证过滤器」那段命令**保持不变**，紧跟一句：白名单里没有 `oschat-upstream`，
   诊断重连超时那类上游 WARN 时要显式加，加了就知道归档里从此有对端身份形状。
 
-- [ ] **Step 5：Commit**
+- [x] **Step 5：Commit**
 
 ```bash
 git add crates/app/src/logcat.rs docs/superpowers/m3-acceptance.md
