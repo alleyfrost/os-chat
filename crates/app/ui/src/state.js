@@ -323,6 +323,15 @@ export function rttSubtitle(rttMs, online) {
   return `${rttMs}ms`
 }
 
+// M4c-T3：键盘导航的循环算术。Tab/下方向键 +1，Shift+Tab/上方向键 -1，在 [0, total) 循环。
+// total=0 返回 -1（没节点可聚焦）；current=-1（起态没聚焦）按方向进到首/末。
+export function cycleIndex(current, total, step) {
+  if (total <= 0) return -1
+  if (step === 0) return current < 0 || current >= total ? -1 : current
+  if (current < 0) return step > 0 ? 0 : total - 1
+  return ((current + step) % total + total) % total
+}
+
 // M3h：反相层的相位来源。`.orbit` 的 computed transform 就是一个旋转矩阵，θ=atan2(b,a) 直接给出
 // 「这一圈已经走了多少」，θ/360*period 即已走的秒数——不需要 WAAPI（Element.getAnimations 是 Chrome 84+，
 // 下限机 Chrome/78 上是 undefined）。它必须在渲染路径上不抛：抛了等于整棵场景挂不上。

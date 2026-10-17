@@ -462,6 +462,15 @@ button.primary {
 .dev-node.friend .node-ball { border-color: rgba(125, 211, 192, 0.45); }
 .dev-node.active .node-ball { box-shadow: 0 0 0 2px rgba(125, 211, 192, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
 
+/* M4c-T3：键盘焦点环——与 .active 同色但更细，表示「键盘选中」不是「对话已选」。
+   浏览器原生 :focus-visible 在 Tauri WebView 里会画默认 outline，这里显式覆盖成
+   我们的玻璃色，让视觉语言统一。 */
+.dev-node.focused .node-ball {
+  box-shadow: 0 0 0 1px rgba(125, 211, 192, 0.8), 0 0 14px rgba(125, 211, 192, 0.25);
+  outline: none;
+}
+.dev-node.focused .node-label { color: var(--text); }
+
 /* 离线不是「坏了」，是「此刻够不着」：灰下去但保留位置（顺序变了用户会以为设备跳动）。 */
 .dev-node.offline { opacity: 0.35; filter: grayscale(1); }
 

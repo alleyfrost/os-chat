@@ -5,7 +5,7 @@ import {
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
-  orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle,
+  orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -331,4 +331,16 @@ test('rttSubtitle：在线且有有限 rttMs 给「Xms」，离线/缺/NaN 一�
   assert.equal(rttSubtitle(null, true), '')
   assert.equal(rttSubtitle(undefined, true), '')
   assert.equal(rttSubtitle(NaN, true), '', 'NaN 不上屏')
+})
+
+// M4c-T3：键盘导航的循环算术。Tab/下方向键 +1，Shift+Tab/上方向键 -1，在 [0, total) 循环。
+// total=0 时返回 -1（没节点可聚焦）；current=-1（没聚焦）按 +1 进到 0、按 -1 进到末尾。
+test('cycleIndex：total=0 给 -1，否则在 [0,total) 循环，起态 -1 按方向进到首/末', () => {
+  assert.equal(cycleIndex(-1, 0, 1), -1, '没节点就不聚焦')
+  assert.equal(cycleIndex(-1, 3, 1), 0, '起态按 +1 进到首')
+  assert.equal(cycleIndex(-1, 3, -1), 2, '起态按 -1 进到末')
+  assert.equal(cycleIndex(0, 3, 1), 1)
+  assert.equal(cycleIndex(2, 3, 1), 0, '末尾 +1 循环回首')
+  assert.equal(cycleIndex(0, 3, -1), 2, '首 -1 循环回末')
+  assert.equal(cycleIndex(1, 3, 0), 1, 'step=0 不动——给 Esc 那种不改聚焦的键一个出口')
 })

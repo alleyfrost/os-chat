@@ -10,8 +10,8 @@
 // transform 反解，见 counterDelay），每个节点只在首渲染对表一次，之后不再改（见下）。
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
-import { computed, inject, ref } from 'vue'
-import { orbitDriftSeconds, rttSubtitle } from './state.js'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { orbitDriftSeconds, rttSubtitle, cycleIndex } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -39,6 +39,52 @@ const codeDraft = ref('')
 const editingName = ref(false)
 const nameDraft = ref('')
 const busy = ref(false)
+
+// M4c-T3：键盘导航。焦点不在输入框（Composer 的 textarea / 设置面板的 input）上时，
+// Tab/↓/↑/方向键在节点间循环，Enter 选中，Esc 关抽屉。聚焦用 tabindex=0 + :class(focused)
+// 挂在 .dev-node 上——浏览器原生焦点环与场景焦点态复用同一个位。
+// 节点数变动（peers/lan.devices 变化）时，focusedIndex 落到合法范围由 watcher 兜回 -1。
+const focusedIndex = ref(-1)
+function onKeydown(e) {
+  // 输入元素正写时不动导航——让键盘用户能正常打字。
+  const t = e.target
+  if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
+  if (state.contextMenu) return // ContextMenu 自己接 Esc
+  const n = nodes.value.length
+  if (n === 0) return
+  let step = 0
+  switch (e.key) {
+    case 'Tab':
+      step = e.shiftKey ? -1 : 1
+      break
+    case 'ArrowDown':
+    case 'ArrowRight':
+      step = 1
+      break
+    case 'ArrowUp':
+    case 'ArrowLeft':
+      step = -1
+      break
+    case 'Enter':
+      if (focusedIndex.value >= 0 && focusedIndex.value < n) {
+        e.preventDefault()
+        pick(nodes.value[focusedIndex.value])
+      }
+      return
+    case 'Escape':
+      if (state.active !== null) {
+        e.preventDefault()
+        store.closePanel()
+      }
+      return
+    default:
+      return
+  }
+  if (step !== 0) {
+    e.preventDefault()
+    focusedIndex.value = cycleIndex(focusedIndex.value, n, step)
+  }
+}
 
 // 同 hostname 以圈子面为准：入圈是比「局域网里见过」更强的事实，一个设备只画一个节点。
 // LAN 动作（互联/邀请）只对圈外设备有意义，去重不丢任何出口。
@@ -187,6 +233,14 @@ async function leave() {
   await store.leaveCircle()
   busy.value = false
 }
+
+// M4c-T3：键盘导航挂全局——输入框（Composer/设置）自己接 keydown，这里只在没输入在写时跑。
+// 列表变动时把越界焦点拉回 -1：节点从 3 变 2 时 focusedIndex=2 不再有效，watch 兜成 -1。
+onMounted(() => { window.addEventListener('keydown', onKeydown) })
+onBeforeUnmount(() => { window.removeEventListener('keydown', onKeydown) })
+watch(nodes, (list) => {
+  if (focusedIndex.value >= list.length) focusedIndex.value = -1
+})
 </script>
 
 <template>
@@ -201,9 +255,12 @@ async function leave() {
           <div class="node-upright" :style="{ animationDuration: ORBIT_S + 's', animationDelay: counterDelay(n.key) }">
             <div
               class="dev-node"
-              :class="[n.source, { offline: !n.online, friend: n.friend, active: state.active === n.key }]"
+              :class="[n.source, { offline: !n.online, friend: n.friend, active: state.active === n.key, focused: i === focusedIndex }]"
+              :tabindex="i === focusedIndex ? 0 : -1"
               @click="pick(n)"
               @contextmenu.prevent="onNodeMenu($event, n)"
+              @focus="focusedIndex = i"
+              @blur="() => { if (focusedIndex === i) focusedIndex = -1 }"
             >
               <span class="fx-slot">
                 <span
