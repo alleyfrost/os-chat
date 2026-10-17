@@ -259,7 +259,7 @@ export function judgeOverscroll(r) {
       const axes = [['x', t.overX, t.overflowX, t.overscrollX], ['y', t.overY, t.overflowY, t.overscrollY]];
       for (const [name, over, ov, sb] of axes) {
         if (over <= TOL) continue;                     // 亚像素：没有可拖的一截
-        if (!USER_SCROLLABLE(ov)) { inert.add(t.key); continue; }  // hidden/clip：inert，只点名
+        if (!USER_SCROLLABLE(ov)) { inert.add(t.key); continue; }  // 非 auto|scroll（hidden/clip/visible）：inert，只点名
         if (!isNone(sb)) {
           const prev = bad_.get(t.key);
           if (!prev || over > prev.worst) bad_.set(t.key, { ...t, worst: over, axis: name, axisOverflow: ov });
@@ -276,8 +276,8 @@ export function judgeOverscroll(r) {
   if (fails.length) return { fails, passes };
   passes.push(`PASS 判据二 overscroll 钉住：${scrollers.length} 条 auto|scroll 规则 x/y 两轴都 none，`
     + `html/body 计算值 none，候选 ${sw.candidateCount} 个盒里实测用户可滚的容器 ${pinned.size} 个也全钉住`
-    + (inert.size ? `；另有 ${inert.size} 个 overflow:hidden 的盒带可滚的一截（没有 UA 滚动机制，`
-      + '回弹画不到它身上，只点名不判红）' : '')
+    + (inert.size ? `；另有 ${inert.size} 个盒带可滚的一截、但那一轴用户滚不动（计算值不是 auto|scroll，`
+      + '是 hidden/clip/visible 这类——没有 UA 滚动机制，回弹画不到它身上，只点名不判红）' : '')
     + `（规则 ${css.ruleCount} 条）`);
   return { fails, passes };
 }
