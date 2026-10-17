@@ -3,14 +3,19 @@
 # scripts/m3/narrow_viewport_judge.mjs 一份里（本脚本只测量、只交读数，不判）。
 #
 # 判据一「根上没有可滚动溢出」：body 与 documentElement 两个元素 × 横竖两轴，四个 scroll 尺寸都
-#   不许超过 visualViewport。要扫 N 个相位而不是单帧：径向场景 150s 转一圈，`.orbit` 这个转动正方形的
-#   轴对齐包围盒随相位变宽，**危险角只有 ±10.7°**（45° mod 90° 那一小段），单帧采样等于抛硬币。
+#   不许超过**逐相视口里最小的那一档**。要扫 N 个相位而不是单帧：径向场景 150s 转一圈，`.orbit` 这个转动
+#   正方形的轴对齐包围盒随相位变宽，**危险角窗口实测只有 |θ−45°| < 10.03°**（全窗 20.06°；按 s=72vmin、374.22 CSS 视口
+#   反解 TOL 0.5 那一条），单帧采样等于抛硬币。
 #   相位用 WAAPI 的 `Animation.currentTime` 同步定相（不是负 animation-delay，也不是多等帧）：
-#   24 相 ⇒ 15° 间隔 < 21.4° 的窗口 ⇒ **必落到峰值**，且把各动画各自的起点当偏移保留，
-#   所以节点的反相层不会歪（`.node-upright` 那个每 key 缓存的负延迟在生产里是承重的，不能覆盖它）。
-#   这条保真不是自称的：页内复合「根→`.dev-node`」整条 transform 链量出实测倾角，逐相交来由判据一判
-#  （> 2° 即红——歪了的相位量到的是生产里不存在的场景，它取到的 max 就不是产品的 max）。
-#   圈里没节点 ⇒ uprightCount 0 ⇒ 不判倾角；有层却量不到盒子 ⇒ 倾角记 NaN，判据一红在「判不了」。
+#   24 相 ⇒ 15° 间隔落得进 20.06° 的窗口 ⇒ **保证检出**；但离峰值最远可差 7.5°，采到的最大值 376.00 比真峰值
+#   377.63 低 1.63px ⇒ **不保证峰值本身**（归档引用这个数时要带这句限定，别说成「峰值必被采到」）。
+#   定相把各动画各自的起点当偏移保留，所以节点的反相层不会歪（`.node-upright` 那个每 key 缓存的负延迟
+#   在生产里是承重的，不能覆盖它）。这条保真不是自称的：页内复合「根→`.dev-node`」整条 transform 链量出
+#   实测倾角，逐相交来由判据一判（> 2° 即红——歪了的相位量到的是生产里不存在的场景，它取到的 max 就不是
+#   产品的 max）。「量不到」按**条数**交（逐相 tiltUnmeasured）、场景内容与反相层按**两档计数**交
+#  （devNodeCount / uprightCount）：改名或 NaN 都不许把这条守卫静默解除。
+#   圈里没节点 ⇒ 两档都是 0 ⇒ 不判倾角；这台机开着系统减弱动效 ⇒ reducedMotion=true ⇒ 单独红一句人话，
+#   不混进「扫描没生效」（那条红的话头会把人支使去查选择器）。
 #   为什么以前只判 body：`body.scrollWidth` 是**内容**溢出，`documentElement.scrollWidth` 才是根这一档
 #   可滚的那一截；归档的红读数里出界的正是后者（docSW 375 > 374.22，同期 bodySW 干净的 374）。
 # 判据二「滚动容器钉住 overscroll」：Android 12+ 的 WebView 在滚动边界画「拉伸回弹」——整页被拽变形、
@@ -18,8 +23,11 @@
 #   前提都在真机量到了，但 `adb shell input swipe` 的合成拖拽没能把它画进截图（读数与这条局限见
 #   capture/m3d-overscroll-2026-10-17/readouts.txt）——**所以本门判的是声明与实测状态，不是「不再画回弹」这个观感**。
 #   两半：不依赖界面态的那半判 shipped CSS 里每条 `overflow-x|y: auto|scroll` 规则（x 与 y 两个轴都要钉）；
-#   依赖在场元素的那半判**实测真有可滚溢出**的盒子的计算值——`.scene{overflow:hidden}` 就是把溢出从根
-#   搬到自己身上，只按声明枚举看不见它。
+#   依赖在场元素的那半只判**用户真能滚的那一轴**（计算值 auto|scroll）——hidden/clip 的盒按 CSS Overflow 3
+#   没有 UA 滚动机制，回弹画不到它身上，量到可滚的一截也只点名不判红（以前在这儿判红是要求一条永不生效的
+#   声明）。实测这一半不能撤：textarea 的 `overflow:auto` 是 UA 样式、不在任何作者规则里，声明半截看不见它。
+#   计数自证：候选扫描数到几个盒（candidateCount）、截断前数到几个有可滚的一截（逐相 stretchableCount）
+#   都要交上来——候选 0 个或清单被 8 条上限截断，都读起来像「没容器要钉，绿」，那是门没测。
 #
 # 需要：手机插着（USB 调试）+ oschat 在跑 + **debug** APK（WebView 自带 devtools socket，不必重编、不装任何东西）。
 #   release 包不暴露 `webview_devtools_remote_<pid>`（实测 socket 数 0）⇒ 这条门对 release 装机**结构性跑不了**，
@@ -102,11 +110,20 @@ EOF
 # 那样判决才能离线回归（那份 .mjs 由 crates/app/ui/test/narrow-viewport-judge.test.js 的 node --test 钉着，
 # 含「旧门会空过」的每一种形状——条数不写在这儿，写死的数一定会过期，以 `node --test` 为准）。
 EXPR='(() => {
-  const PHASES = 24;          // 15° 间隔 < 危险角的 ±10.7° 窗口 ⇒ 峰值必被采到
+  const PHASES = 24;          // 15° 间隔落得进危险角窗口（按 s=72vmin、374.22 视口反解出 |θ−45°| < 10.03°）
+                              // ⇒ 保证**检出**；离峰值最远可差 7.5°，采到的最大值比真峰值低约 1.6px
+                              // ⇒ 不保证峰值本身那句话别说（归档里引这个数时要带这句限定）
   const TOL = 0.5;            // 亚像素余量
   const de = document.documentElement;
   const orbit = document.querySelector(".orbit");
-  const vw = visualViewport.width, vh = visualViewport.height;
+  // vw 只喂下面那次**静态**诊断扫描。判决用的视口逐相交（samples 里的 visualW/visualH）：一次同步
+  // 扫描里 DOM 不动，但 WebView 在相位之间会改可视视口（归档里 innerHeight 843→846 是同一类），
+  // 全局读一次再拿去比后面各相，等于把「被撑大的那一相」当合法视口。
+  const vw = visualViewport.width;
+  // 减弱动效：glass.css 的 @media (prefers-reduced-motion: reduce) 把 .orbit/.node-upright/.ring 的
+  // animation 设成 none。开着这台机的这个设置时轨道数天然为 0——那是**设备设置**，不是选择器改名，
+  // 必须单独交出去让判据红在人话上（不然永远查不到为什么这扇门在这台机上产不出绿）。
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // 要定相的是「会转的那些盒子」上的 CSS 动画：.orbit 的 orbit-spin 与各 .node-upright 的 orbit-counter。
   // 按 animationName 取，不按 getAnimations()[0] 的位置取——加一条 fade 就会把位置取错拿成别的动画。
@@ -124,8 +141,11 @@ EXPR='(() => {
   // 反相层保真的实测：`.dev-node` 在生产里恒正立（orbit/upright 同速反向，每个 key 的负延迟保住
   // 挂载时的对表——Scene.vue:70-85 那条缓存不变式）。倾角要复合**从根到该元素的整条 transform 链**：
   // 只读 `.node-upright` 自己的 computed transform 只含反相那一半，正相在 `.orbit` 上，看不见的。
-  // 层里没有可测盒子 ⇒ 记 NaN：判据那条「有在场节点却没交倾角读数 = 判不了」会接住它，
-  // 绝不让「量了 0 个盒子」读成「倾角 0°，全绿」。
+  // 两档计数分开交（devNodeCount = 场景内容、uprightCount = 反相层）：只交后者的话 `.node-upright`
+  // 一改名它就变 0，倾角守卫自己解除武装还读起来像「圈里没人」。
+  // 层里没有可测盒子 ⇒ 计入 tiltUnmeasured（**条数**），不靠最大值传话：NaN 进了最大值会被同相里
+  // 后面那个有限读数盖掉，「没量到」这件事整个消失，那正是「量了 0 个盒子」读成「倾角 0°，全绿」。
+  const devNodeCount = document.querySelectorAll(".dev-node").length;
   const uprightEls = [...document.querySelectorAll(".node-upright")];
   const tiltDegOf = (el) => {
     const own = [];
@@ -139,13 +159,18 @@ EXPR='(() => {
   };
 
   // 可拉伸容器候选：计算值 overflow-x/y 非 visible 的元素。同步扫描期间 DOM 不动，读一次算候选与计算值。
-  // 判据二实测那一半只报**真的滚得动**（scroll 尺寸 > client 尺寸）的那几个：满屏的
-  // `overflow:hidden + text-overflow:ellipsis` 文本框永远没有可滚的一截，要它们钉只是 CSS 噪音。
+  // 交**计算值 overflow** 而不是只交 overscroll：判据二实测那一半要按「用户真能滚的那一轴」判
+  //（auto|scroll 才要求钉；hidden/clip 没有 UA 滚动机制，写在它身上的 overscroll-behavior 是 inert，
+  // 只能点名不能判红）。这个区分门自己做不了，只能由页内把计算值交上来。
+  // key 带候选序号角标：两个同类名元素（两个 .dev-node、两个 .node-label）以前会撞成同一个 key，
+  // 判据按 key 聚合就把「两个盒都钉住了」读成「一个盒钉住了」。DOM 在同步扫描里不动 ⇒ 同一个盒各相同号。
   const candidates = [];
   for (const el of document.querySelectorAll("*")) {
     const cs = getComputedStyle(el);
     if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
-    candidates.push({ el, key: el.tagName.toLowerCase() + ((typeof el.className === "string" && el.className.trim()) ? "." + el.className.trim().split(/\s+/)[0] : ""),
+    const cls = (typeof el.className === "string" && el.className.trim()) ? "." + el.className.trim().split(/\s+/)[0] : "";
+    candidates.push({ el, key: el.tagName.toLowerCase() + cls + "[" + candidates.length + "]",
+                      overflowX: cs.overflowX, overflowY: cs.overflowY,
                       overscrollX: cs.overscrollBehaviorX, overscrollY: cs.overscrollBehaviorY });
   }
 
@@ -163,7 +188,9 @@ EXPR='(() => {
 
   const samples = [];
   let seek = "currentTime";
-  if (!orbit || !orbitAnim || !Number.isFinite(periodMs) || periodMs <= 0) {
+  if (reducedMotion) {
+    seek = "reducedMotion";  // 这台机的设置：轨道数为 0 是**应该**的，判据红在「关掉减弱动效再跑」那一句
+  } else if (!orbit || !orbitAnim || !Number.isFinite(periodMs) || periodMs <= 0) {
     seek = "unreadable";   // 判不了——交空样本，由判据红成「扫描没生效」，绝不交一份看起来绿的读数
   } else {
     try {
@@ -179,29 +206,34 @@ EXPR='(() => {
           if (rr > moverMaxRight) moverMaxRight = rr;
           if (rr > vw + TOL && overflowers.length < 4) overflowers.push(el.tagName.toLowerCase() + "@" + Math.round(rr));
         }
-        const stretchables = [];
+        // 清单有 8 条上限（读数文件要能给人看），但**计数取截断前的条数**：判据发现计数比清单长就红，
+        // 不会再拿前 8 个盒的绿当第 9 个盒的绿。
+        const stretchables = []; let stretchableCount = 0;
         for (const c of candidates) {
           const overX = c.el.scrollWidth - c.el.clientWidth;
           const overY = c.el.scrollHeight - c.el.clientHeight;
           if (overX > TOL || overY > TOL) {
+            stretchableCount++;
             if (stretchables.length < 8) stretchables.push({ key: c.key, overX: +overX.toFixed(2), overY: +overY.toFixed(2),
+                                                             overflowX: c.overflowX, overflowY: c.overflowY,
                                                              overscrollX: c.overscrollX, overscrollY: c.overscrollY });
           }
         }
-        let uprightTiltMax = 0;
+        let uprightTiltMax = 0; let tiltUnmeasured = 0;
         for (const u of uprightEls) {
           const box = u.firstElementChild;
           const d = box ? tiltDegOf(box) : NaN;
-          // NaN 一旦进来就留在最大值里（比较永不成立）——那是「判不了」，不是「0°」。
+          if (!Number.isFinite(d)) { tiltUnmeasured++; continue; }
           if (!(d < uprightTiltMax)) uprightTiltMax = d;
         }
         samples.push({ phase: i + "/" + PHASES,
                        bodySW: body.scrollWidth, docSW: de.scrollWidth,
                        bodySH: body.scrollHeight, docSH: de.scrollHeight,
+                       visualW: visualViewport.width, visualH: visualViewport.height,
                        innerW: innerWidth, innerH: innerHeight,
                        orbitRight: +rightOf(orbit).toFixed(2), moverMaxRight: +moverMaxRight.toFixed(2),
-                       uprightTiltMax: +uprightTiltMax.toFixed(2),
-                       overflowers, stretchables });
+                       uprightTiltMax: +uprightTiltMax.toFixed(2), tiltUnmeasured,
+                       stretchableCount, overflowers, stretchables, });
       }
     } finally {
       // 复位必须在**同步**路径上：同步抛错也走 finally，装机那份产物不会被留在 paused + 错相位的状态
@@ -235,11 +267,11 @@ EXPR='(() => {
   const root = getComputedStyle(de), bodyCs = getComputedStyle(document.body);
 
   return {
-    schema: 2,
-    visualWidth: vw, visualHeight: vh,
-    sweep: { phases: PHASES, seek, spinnerCount: tracks.length, orbitFound: !!orbit,
+    schema: 3,
+    sweep: { phases: PHASES, seek, trackCount: tracks.length, orbitFound: !!orbit,
              orbitAnimations: orbit ? orbit.getAnimations().length : 0, periodMs,
-             uprightCount: uprightEls.length, samples },
+             reducedMotion, devNodeCount, uprightCount: uprightEls.length,
+             candidateCount: candidates.length, samples, },
     // 诊断段（不参与判决）：谁把 rect 顶出界、顶到哪。
     diagnostics: { staticMaxRight: +staticMaxRight.toFixed(2), staticOverflowers,
                    moverMaxRightMax: samples.length ? Math.max(...samples.map((s) => s.moverMaxRight)) : null,
@@ -248,7 +280,8 @@ EXPR='(() => {
     css: { sheetCount: document.styleSheets.length, ruleCount, cssomBlocked: blocked,
            rootOverscrollX: root.overscrollBehaviorX, rootOverscrollY: root.overscrollBehaviorY,
            bodyOverscrollX: bodyCs.overscrollBehaviorX, bodyOverscrollY: bodyCs.overscrollBehaviorY,
-           scrollers },
+           scrollers,
+    },
   };
 })()'
 READ=$(CDP_WS="$WS" CDP_EXPR="$EXPR" node "$TMP/cdp.mjs" || true)

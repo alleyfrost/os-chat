@@ -27,14 +27,25 @@ body {
   overscroll-behavior: none;
 }
 
-/* 其余「能滚但不能看见滚动条」的盒：`overflow` 非 visible 的每一处都在这条里钉住两轴。
-   口径跟判据二实测那一半一一对上——**量得到可滚的一截就必须钉住**，否则真机上门会红在这儿：
-   省略号文本框平时没溢出，设备名一长就 truncate（实测把 `.node-label` 撑成省略号：
-   scrollWidth − clientWidth = 300px，`overscroll-behavior` 默认 auto）。`.scene`/`.drawer-body`
-   是被 `overflow:hidden` 接住溢出的那两个父盒（`.scene` 在 Chromium 替身、374 CSS 视口上量到横向 3.0px
-   可滚的一截——不是真机量到的，真机那发的逐盒读数压根没采过，见 readouts.txt §2），
-   它们不是文本框，溢出照样归它们滚。这条与上面那条分开写，是因为选择器分属不同 concern，
-   合在 `*` 上会让「哪儿有滚动靶」这个问题重新变成要靠猜。 */
+/* UA 给的滚动靶：textarea 的 `overflow:auto` 是 UA 样式，不在任何作者规则里 ⇒ 判据二**声明**那一半
+   （只枚举作者规则里的 overflow-x|y: auto|scroll）根本看不见它，只有**实测**那一半接得住。
+   这条是按规格补的，不是量出来的：替身那一发交来的可滚盒是 `.scene` 与 `.node-label`，没有 textarea
+   （readouts.txt §8）。长文本一进 textarea 就有可滚的一截，回弹画在这一轴上。 */
+textarea {
+  overscroll-behavior: none;
+}
+
+/* 带可滚一截、但**用户滚不动**的那些盒（计算值 overflow 是 hidden）：
+   `.scene`/`.drawer-body` 接住溢出的两个父盒，`.core-name`/`.node-label`/`.share-files .name`/`.file-name`
+   四个省略号文本框，`.bar` 那根进度条。按 CSS Overflow 3，hidden 的盒是「可编程滚动」的滚动容器，
+   但**没有 UA 滚动机制**——手指拖不动它，回弹就画不到它身上，`overscroll-behavior` 写在它身上是 inert。
+   所以这一条**不是**「量得到可滚的一截就必须钉住」（旧注释就是这么说的，那是把 scrollWidth>clientWidth
+   当成了用户能滚）；判据二 v3 也只对这些轴点名、不判红。留着这六条选择器的理由只有一个：万一某台
+   WebView 真把 hidden 盒画成回弹靶，这一钉是免费的；哪天证实不会，应该整条删掉（连同 #root 那类
+   inert 声明一起），不要在这儿留「看起来像防御」的装饰。
+   两条实测读数都出自 **Chromium 替身、374 CSS 视口**，不是真机：`.node-label` 被长设备名撑到
+   scrollWidth − clientWidth = 300px、`.scene` 横向 3.0px（`.scene` 那条本来就标了替身；300px 这条
+   以前没标，是同一类冒认，现在一起标上）。真机那一发的逐盒读数压根没采过，见 readouts.txt §2。 */
 .scene,
 .drawer-body,
 .core-name,
@@ -548,7 +559,8 @@ button.primary {
   overflow-y: auto;
   /* 三个真滚动容器各自钉住 overscroll（另外两处在 `.share-files` 与 `.stream`）：拉伸回弹是
      **逐滚动容器**画的，拖到列表头尾就画在容器上，根上钉了不顶替它。判据是 narrow_viewport_judge.mjs 的判据二
-   （声明那一半逐条查这三个选择器的 x/y 两轴；实测那一半查量得到可滚溢出的盒）。 */
+     （声明那一半逐条查这三个选择器的 x/y 两轴；实测那一半只查**用户真能滚的那一轴**——计算值 auto|scroll——
+     量到的可滚溢出。UA 自己给滚动靶的那一处 textarea 在文件头顶上，声明那一半枚举不到它）。 */
   overscroll-behavior: none;
   display: flex;
   flex-direction: column;
