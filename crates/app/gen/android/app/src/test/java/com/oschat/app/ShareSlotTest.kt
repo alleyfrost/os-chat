@@ -51,7 +51,7 @@ class ShareSlotTest {
     assertNull(slot.take())
   }
 
-  // 终评 Important-1：`if (pending !== payload) return false; pending = null` 是**读—比—清两步**，
+  // 终评 Important-1：`if (pending !== payload) return false; pending = null` 是**读到—比对—清位 三步**，
   // @Volatile 只给可见性、不给原子性。两条 ack 路（deliver() 的 JS 回调在 WebView 线程、
   // takePendingShare 在插件命令线程，见 SharePlugin.kt:203/211/217）可以拿着**同一个** payload
   // 同时进 clearIfSame：两边都在清位前读到 pending===payload ⇒ 两个都返回 true，同一发分享被 ack 两次。
@@ -107,7 +107,8 @@ class ShareSlotTest {
 }
 
 // 自旋等条件成立——并发测试的骨架，不是被测判据：超时意味着测试自己没把线程凑齐，直接抛。
-// 上限给到 4e9 次空转（约一秒），因为「八条线程都进到自旋点」这件事本身要等 OS 把核分给它们。
+// 上限 4e9 次空转实测约 6.5 秒（窄复评 F6：原注释写「约一秒」是我没量就猜的），因为「八条线程都进到自旋点」
+// 这件事本身要等 OS 把核分给它们；真到上限说明测试自己坏了，抛出来比无限等下去有用。
 private fun spinUntil(passed: () -> Boolean, what: String) {
   var spins = 0L
   while (!passed()) {
