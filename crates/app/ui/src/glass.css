@@ -13,10 +13,35 @@ body,
   height: 100%;
   margin: 0;
   background: transparent;
-  /* 根上不许有回弹：Android 12+ 的 WebView 在滚动边界画「拉伸」，整页被拽变形、
-     半透明面板后面露出白色窗口底（2026-10-17 用户报症状；机制是真机量出来的，
-     见 narrow_viewport.sh ⑤ 那条判据与 capture/m3d-overscroll-2026-10-17/readouts.txt）。
-     桌面端这一下是 no-op（Chromium 的 glow 早就不画了），所以不必按平台分叉。 */
+}
+
+/* 根上不许有回弹：Android 12+ 的 WebView 在滚动边界画「拉伸」，整页被拽变形、半透明面板后面露出
+   白色窗口底（2026-10-17 用户口报；两条机制前提都是真机量到的，读数与拍不到图那条局限见
+   capture/m3d-overscroll-2026-10-17/readouts.txt，判据是 narrow_viewport_judge.mjs 的判据二）。
+   #root 不在这一条里：overscroll-behavior 只对**滚动容器**有意义，#root 的 overflow 是 visible、
+   它不滚——写在它身上是一条永远不生效的声明，还会让读的人以为那儿有个滚动靶。
+   没按平台分叉：这条钉的是 Android WebView 的行为；桌面上它至多少画一层光晕，而 macOS 的 wry
+   与 Linux 的 WebKitGTK 各自怎么回弹我们没量过，所以宁可 inert 也不要漏。 */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+/* 其余「能滚但不能看见滚动条」的盒：`overflow` 非 visible 的每一处都在这条里钉住两轴。
+   口径跟判据二实测那一半一一对上——**量得到可滚的一截就必须钉住**，否则真机上门会红在这儿：
+   省略号文本框平时没溢出，设备名一长就 truncate（实测把 `.node-label` 撑成省略号：
+   scrollWidth − clientWidth = 300px，`overscroll-behavior` 默认 auto）。`.scene`/`.drawer-body`
+   是被 `overflow:hidden` 接住溢出的那两个父盒（`.scene` 在 Chromium 替身、374 CSS 视口上量到横向 3.0px
+   可滚的一截——不是真机量到的，真机那发的逐盒读数压根没采过，见 readouts.txt §2），
+   它们不是文本框，溢出照样归它们滚。这条与上面那条分开写，是因为选择器分属不同 concern，
+   合在 `*` 上会让「哪儿有滚动靶」这个问题重新变成要靠猜。 */
+.scene,
+.drawer-body,
+.core-name,
+.node-label,
+.share-files .name,
+.file-name,
+.bar {
   overscroll-behavior: none;
 }
 
@@ -198,14 +223,25 @@ button.primary {
   position: relative;
   min-height: 0;
   /* 转动的 `.orbit` 是「0×0 的 node-arm 挂在正方形里转」——它的**布局溢出**会顺着 scene 冒到根上：
-     真机量到 documentElement.scrollHeight 846 > 可视 843.26、某个相位 scrollWidth 382 > 374.2，
-     而没有任何元素的 rect 出界（narrow_viewport.sh ③ 的 overflowers 是空数组）。
-     WebView 拿这多出来的一截去撑大布局视口（同一次读数里 innerHeight 从 843 涨到 846），
-     根就成了「可滚动内容」——用户报的拖拽露白与整页变形要这个前提。
-     溢出到 scene 为止：节点本来就转在 scene 框内，这一刀不可见。
-     不受影响的：`.scrim`/`.panel-drawer`/`.share-sheet`/`.drop` 都是 fixed，含块是视口，祖先 overflow 裁不到它们；
-     `.overlay` 是 absolute 会被裁，但它自己 `max-height:78vh` + `overflow-y:auto`，装不下时它自己滚。 */
+     修前真机量到 documentElement.scrollHeight 846 > 可视 843.26、某个相位 scrollWidth 382 > 374.22。
+     根因此成了「内容可滚」那一档，而内容可滚才是拉伸回弹画下来的前提（Android 默认口径如此）。
+     溢出到 scene 为止。下面三件事是分开的，别读成一句：
+     · rect 出界不是判据，也别反过来当成没出界。旧扫描那一次 `overflowers` 是空数组，但重写后的
+       扫描在同一条 CSS 上量到 `.orbit` 的转动包围盒右缘 377.04（视口 374.22）——旧那次的空名单
+       只说明旧扫描没按它自称的口径量（相位与四轴 scroll 尺寸都判错了，见 readouts.txt §4）。
+     ·「这一刀不可见」是观感断言，归 U70 肉眼，不由这条注释自称成立。它切掉的只是那个转动的空方框
+       的布局溢出（`.orbit` 自己没有背景与边框，节点画在 ≤54%×72vmin 的半径上、都在框内）。
+     · 竖向 846 是**下游症状**，不是第二条独立前提：它八个相位上都相同，而随相位变的只有横轴。
+       「横向溢出撑大 IUCV → WebView 缩页 → 可视 CSS 高变 846」是最省事的解释（同一次读数里
+       innerHeight 843→846 与它一起动），但缩页那一步没直接量到。判它红仍然值得，只是别当两条机制。
+     不受这一刀的：`.scrim`/`.panel-drawer`/`.share-sheet`/`.drop` 都是 fixed，含块是视口，祖先 overflow
+     裁不到它们（`.scene` 及其祖先无 transform/filter，实测过）。`.overlay` 是 absolute 会被裁，
+     但 `max-height:78vh` 要超过 scene 的高得让窗口总高小于顶部条高/0.22 ≈ 150px；真机是 843 对 657.54，
+     实践里不会，且修后实测 overlay 363×220 未被裁（after-overlay.png，readouts.txt §6）。 */
   overflow: hidden;
+  /* 这一档接住了上面那截溢出 ⇒ 可滚的一截归 `.scene`（替身量到横向 3.0px：CSS 视口 374、界面无节点在场；
+     真机这一档从来没有逐盒读数，所以那句「画面上不可见」只能由 U70 肉眼判）。拉伸回弹是**逐滚动容器**画的，
+     根上钉了不顶替它——所以它得在这条口径里：量得到可滚的一截 ⇒ 两轴都钉。见文件头那一组选择器。 */
 }
 
 /* 顶边拖拽条：macOS 让出红绿灯（--inset），其余平台留一条窄缝。 */
@@ -511,7 +547,8 @@ button.primary {
   max-height: 78vh;
   overflow-y: auto;
   /* 三个真滚动容器各自钉住 overscroll（另外两处在 `.share-files` 与 `.stream`）：拉伸回弹是
-     **逐滚动容器**画的，拖到列表头尾就画在容器上，根上钉了不顶替它。判据在 narrow_viewport.sh ⑤。 */
+     **逐滚动容器**画的，拖到列表头尾就画在容器上，根上钉了不顶替它。判据是 narrow_viewport_judge.mjs 的判据二
+   （声明那一半逐条查这三个选择器的 x/y 两轴；实测那一半查量得到可滚溢出的盒）。 */
   overscroll-behavior: none;
   display: flex;
   flex-direction: column;

@@ -155,7 +155,7 @@ export function judgeOverscroll(r) {
   const samples = r.sweep && Array.isArray(r.sweep.samples) ? r.sweep.samples : [];
   if (!samples.length) return bail('判据二：没有扫描样本，实测半截无从判起——判不了');
   const bad = new Map();
-  let pinned = 0;
+  const pinned = new Set(); // 按**盒子**去重：24 相 × 2 盒是 2 个容器，不是 48 个
   for (const s of samples) {
     const list = s && s.stretchables;
     if (!Array.isArray(list)) return bail(`判据二：相位 ${s && s.phase} 没交来 stretchables——判不了`);
@@ -164,7 +164,7 @@ export function judgeOverscroll(r) {
         return bail(`判据二：stretchable ${t && t.key} 的溢出量不是数（overX=${t && t.overX} overY=${t && t.overY}）`);
       }
       if (t.overX <= TOL && t.overY <= TOL) continue; // 亚像素：没有可拖的一截
-      if (isNone(t.overscrollX) && isNone(t.overscrollY)) { pinned++; continue; }
+      if (isNone(t.overscrollX) && isNone(t.overscrollY)) { pinned.add(t.key); continue; }
       const prev = bad.get(t.key);
       if (!prev || Math.max(t.overX, t.overY) > Math.max(prev.overX, prev.overY)) bad.set(t.key, t);
     }
@@ -175,7 +175,7 @@ export function judgeOverscroll(r) {
 
   if (fails.length) return { fails, passes };
   passes.push(`PASS 判据二 overscroll 钉住：${scrollers.length} 条 auto|scroll 规则 x/y 两轴都 none，`
-    + `html/body 计算值 none，实测有可滚溢出的容器 ${pinned} 个也全钉住（规则 ${css.ruleCount} 条）`);
+    + `html/body 计算值 none，实测有可滚溢出的容器 ${pinned.size} 个也全钉住（规则 ${css.ruleCount} 条）`);
   return { fails, passes };
 }
 

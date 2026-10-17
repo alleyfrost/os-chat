@@ -237,6 +237,19 @@ test('判据一：绿那行的 PASS 要把实测倾角与在场节点数一起�
 
 // —— 判据二：overscroll 钉住 ——
 
+test('判据二：PASS 行报的是**不同容器**的个数，不是相位×容器 的观察次数', () => {
+  // 24 相 × 2 个盒子 = 48 条观察；读数行写 48 会把「钉住了 2 个盒」读成「钉住了 48 个盒」。
+  const two = [
+    { key: 'section.scene', overX: 3, overY: 0, overscrollX: 'none', overscrollY: 'none' },
+    { key: 'span.node-label', overX: 210, overY: 0, overscrollX: 'none', overscrollY: 'none' },
+  ];
+  const s = sweep(sweptClean().map((x, i) => sample({ ...x, phase: `${i}/8`, stretchables: two })))
+  const res = judgeOverscroll(reading(s, cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+  assert.match(res.passes[0], /容器 2 个/, res.passes[0])
+  assert.doesNotMatch(res.passes[0], /容器 16 个/, '不许把 8 相 × 2 盒报成 16 个容器')
+})
+
 test('判据二：三条滚动容器 + 根计算值都钉住 → 绿', () => {
   const res = judgeOverscroll(reading(sweep(sweptClean()), cleanCss()))
   assert.deepEqual(res.fails, [], failText(res))
