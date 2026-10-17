@@ -96,7 +96,8 @@ Rust 侧新增 `platform::save_to_media(src, name, mime)`（沿用 `set_keep_ali
   > 「带比较」本身还不够（M3e 终审 Important-1）：`@Volatile var` + `if (pending !== payload) return false; pending = null` 是**读—比—清三步**，
   > `@Volatile` 只给可见性不给原子性，两条 ack 路（`deliver()` 的 JS 回调在 WebView 线程、`takePendingShare` 在插件命令线程）
   > 可以各自读到 `pending === payload` 再各自清位，于是**同一发被 ack 两次**。`ShareSlotTest` 里八条线程先在同一个数上热自旋、
-  > 主线程一改号同时冲进 `clearIfSame`，把这个交错打了出来：修复前 2 条线程同时报 true，修复后（`AtomicReference.compareAndSet`）恒为 1 条。
+  > 主线程一改号同时冲进 `clearIfSame`，把这个交错打了出来：修复前**同一发被 2–7 条线程同时报 true**（窄复评用手写夹具按同形状复跑 6 次，
+  > 读数 2、3、7、5、7、5——赢的条数取决于交错，不是常数），修复后（`AtomicReference.compareAndSet`）**6 次复跑恒为 1 条**，从未 0、从未 >1。
   > 判据与理由单源在
   > `crates/app/gen/android/app/src/main/java/com/oschat/app/ShareSlot.kt`，六条 JVM 单测钉住。
   > **落码在仓里、不在装机那份**（Kotlin ⇒ 归下一次合法重编），状态戳见 `m3-acceptance.md` §10。
