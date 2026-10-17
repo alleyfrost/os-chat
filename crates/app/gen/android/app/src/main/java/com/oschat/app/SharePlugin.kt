@@ -28,11 +28,9 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
   private var webView: WebView? = null
 
   // 「最后一发未消费」槽（spec §3）：页面还没准备好（冷启动、或 JS 钩子还没注上）时留在这里，
-  // 由 Rust 在启动完成时经 takePendingShare 取一次。这是**一次性取用**，不是轮询。
-  // @Volatile 是因为这个槽有两个线程：主线程（load/onNewIntent → intake/deliver）写，
-  // 插件命令线程（takePendingShare）读——JVM 不保证跨线程可见性，不写 volatile 可能永远读到 null。
-  // 不配锁：这条槽最坏情况是「取到 null，下一发 intent 再给」，不是数据损坏。
-  @Volatile private var pending: JSONObject? = null
+  // 由 Rust 在启动完成时经 takePendingShare 取一次——一次性取用，不是轮询。
+  // 为什么清槽必须带比较、为什么带 @Volatile：判据在 ShareSlot.kt，这里不写第二份。
+  private val slot = ShareSlot<JSONObject>()
 
   override fun load(webView: WebView) {
     this.webView = webView
@@ -59,7 +57,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       Log.i(TAG, "share intake dropped")
       return
     }
-    pending = payload
+    slot.put(payload)
     deliver()
   }
 
@@ -181,25 +179,25 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   private fun deliver() {
-    val payload = pending ?: return
+    val payload = slot.peek() ?: return
     val wv = webView ?: return
     // org.json 的 toString 会转义引号与控制字符，所以任意 EXTRA_TEXT 放进 JS 字符串是安全的
     // （ES2019 起 U+2028/2029 在字符串字面量里也合法，WebView 是现代 Chrome）。
     val script = "(function(){ if (window.__oschatShare) { window.__oschatShare(" + payload + "); return true } return false })()"
     wv.evaluateJavascript(script, ValueCallback { result ->
-      // 只有页面确实收到了才清槽；"false"/"undefined"（冷启动、JS 还没跑）都保留给 takePendingShare。
-      if (result == "true") pending = null
+      // 只有页面确实收到了才清槽；"false"/"undefined"（冷启动、JS 还没跑）都留给 takePendingShare。
+      // 带回载荷比一次：回调迟到而第二发已经覆盖槽时，这一句**不许**把新一发吞掉。
+      if (result == "true") slot.clearIfSame(payload)
     })
   }
 
   @Command
   fun takePendingShare(invoke: Invoke) {
-    val payload = pending
+    val payload = slot.take()
     if (payload == null) {
       invoke.resolve(JSObject())
       return
     }
-    pending = null
     val resp = JSObject()
     resp.put("payload", payload as Any)
     invoke.resolve(resp)

@@ -79,7 +79,7 @@ Task 1（es2018 下限）已完成并提交，本档不重述。
 - Produces: `judgeOverscroll(r)` 的 `fails` 文案变成「`<sel>（overflow-x:<值>）x 轴没钉住：overscroll-behavior-x=<值>`」
   与 y 轴同形；`schema` 仍是 3，**契约不升版**（旧读数喂进来照样判，判得更准）。
 
-- [ ] **Step 1（RED）：新增一条「inert 那一轴不许判红」**
+- [x] **Step 1（RED）：新增一条「inert 那一轴不许判红」**
 
 加进 `crates/app/ui/test/narrow-viewport-judge.test.js`：
 
@@ -96,10 +96,10 @@ test('判据二声明半截：只有用户真能滚的那一轴要钉，另一�
 })
 ```
 
-Run: `npm test --prefix crates/app/ui -- test/narrow-viewport-judge.test.js`
+Run: `node --test crates/app/ui/test/narrow-viewport-judge.test.js`
 Expected FAIL：现在的实现会回一条 `x` 的红（`fails.length === 1`）。**当场看到这条红再往下写。**
 
-- [ ] **Step 2（GREEN）：实现半截改逐轴各查各的**
+- [x] **Step 2（GREEN）：实现半截改逐轴各查各的**
 
 把 `judgeOverscroll` 里的
 
@@ -128,7 +128,7 @@ Expected FAIL：现在的实现会回一条 `x` 的红（`fails.length === 1`）
   }
 ```
 
-- [ ] **Step 3：把既有那条「只钉了一轴要红」改成它本来想钉的形状**
+- [x] **Step 3：把既有那条「只钉了一轴要红」改成它本来想钉的形状**
 
 `narrow-viewport-judge.test.js` 里那条测试（现 `:392-399`）用的是 `overflowX` 缺省的条目——按新口径那是合法的 inert 形状。
 把它改成**两轴都可滚、只钉一轴**（这才是那条测试的标题所指）：
@@ -144,12 +144,12 @@ test('判据二：两轴都能滚、只钉了一轴要红（旧门只比 shortha
 })
 ```
 
-- [ ] **Step 4：跑全套**
+- [x] **Step 4：跑全套**
 
 Run: `npm test --prefix crates/app/ui` → Expected **168/168 绿**（167 + 新增那条；改标题那条仍绿）。
 再跑 `node --test crates/app/ui/test/narrow-viewport-judge.test.js` 单看这一族。
 
-- [ ] **Step 5：Commit**
+- [x] **Step 5：Commit**
 
 ```bash
 git add scripts/m3/narrow_viewport_judge.mjs crates/app/ui/test/narrow-viewport-judge.test.js
@@ -182,7 +182,7 @@ git commit -m "fix(m3e): 窄屏门判据二的声明半截改逐轴各查——i
     （Global Constraints：依赖表不动）。泛型槽让测试用两个普通 `Any()` 就能钉死 CAS 语义，产线那一侧仍是 `JSONObject`。
 - Consumes：`SharePlugin` 里现有的 `deliver()` / `takePendingShare(invoke)` 调用点。
 
-- [ ] **Step 1（RED）：写 ShareSlotTest（四条，全用普通对象，不碰 org.json）**
+- [x] **Step 1（RED）：写 ShareSlotTest（四条，全用普通对象，不碰 org.json）**
 
 ```kotlin
 package com.oschat.app
@@ -237,7 +237,7 @@ class ShareSlotTest {
 Run: `cd crates/app/gen/android && ./gradlew :app:testUniversalDebugUnitTest --tests '*ShareSlotTest*' 2>&1 | tail -20`
 Expected：**编译失败**（`unresolved reference: ShareSlot`）——这就是这一条的 RED。
 
-- [ ] **Step 2（GREEN）：ShareSlot.kt**
+- [x] **Step 2（GREEN）：ShareSlot.kt**
 
 ```kotlin
 // 分享入向的「最后一发未消费」槽（M3c spec §3）。抽成独立类只为一件事：**清槽必须带比较**。
@@ -272,7 +272,7 @@ class ShareSlot<T : Any> {
 > 不与 `take()` 互斥也没关系——最坏结果是两次 CAS 都失败，槽留在原位，下一发覆盖它，没有丢数据。
 > 这个类不配锁之外的并发保证（原注释「最坏是取到 null，下一发 intent 再给」的口径不变）。
 
-- [ ] **Step 3：SharePlugin 接线**
+- [x] **Step 3：SharePlugin 接线**
 
 `SharePlugin.kt`（**写下时的现场行号**，2026-10-17 实测）：`@Volatile private var pending` 在 `:35`（注释 `:30-34`），
 写入点 `:62`，`deliver()` `:183-193`（清槽在 `:191`），`takePendingShare` `:195-206`（清槽在 `:202`）。
@@ -311,14 +311,14 @@ class ShareSlot<T : Any> {
   }
 ```
 
-- [ ] **Step 4：跑 Kotlin 单测 + 编译**
+- [x] **Step 4：跑 Kotlin 单测 + 编译**
 
 ```bash
 cd crates/app/gen/android && ./gradlew :app:testUniversalDebugUnitTest 2>&1 | tail -25
 ```
 Expected：`BUILD SUCCESSFUL`，ShareSlotTest 4 条全绿，既有 ShareRulesTest / SaveRulesTest 不红。
 
-- [ ] **Step 5：Commit**
+- [x] **Step 5：Commit**
 
 ```bash
 git add crates/app/gen/android/app/src/main/java/com/oschat/app/ShareSlot.kt \
