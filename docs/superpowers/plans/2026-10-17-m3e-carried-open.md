@@ -954,8 +954,10 @@ git add docs/superpowers/m3-acceptance.md docs/superpowers/plans/2026-10-17-m3e-
 git commit -m "docs(m3e): 五条尾巴的状态戳 + 本档复量读数（不重编，改动全归下一次合法重编）"
 ```
 
-- [ ] **Step 5：最终全分支评审**（`superpowers:requesting-code-review` 的最强模型，区间 `14cb55d..HEAD`）
+- [x] **Step 5：最终全分支评审**（`superpowers:requesting-code-review` 的最强模型，区间 `14cb55d..HEAD`）
 + 一轮修复 + 窄复评，然后按 `superpowers:finishing-a-development-branch` 收口（本仓无 remote ⇒ 选项落在「留在 main」）。
+**结论 With fixes**：两条 Important 全部当场亲验为真并按 TDD 修复（`3af4023` 值判据整值锚定、`0dbaabd` 挂起槽改
+`AtomicReference.compareAndSet`），五条 Minor 的裁定与两轮计数见 `m3-acceptance.md` §10 第 4 段。
 
 ---
 
@@ -963,8 +965,9 @@ git commit -m "docs(m3e): 五条尾巴的状态戳 + 本档复量读数（不重
 
 **1. 范围对账**：计划列的五条尾巴全部落码，一条没漏——Task 2 `58084a8`、Task 3 `10e4561`、Task 4 `55c61a9`、
 Task 5 `03b661e`、Task 6 `516ccf2`；Task 1（es2018 下限）在开工前就已完成并提交（`14cb55d` + `965ec7c`）。
-Task 7 收尾自己又落了三发：`eb12e5b`（补两条 fail-closed 测试）、`d20613f`（CAS 勘误进 spec §3 + ShareSlot 机制文案）、
-本发文档（§10 状态戳 + 复量读数 + 本节自审）。
+Task 7 收尾自己又落了六发：`eb12e5b`（补两条 fail-closed 测试）、`d20613f`（CAS 勘误进 spec §3 + ShareSlot 机制文案）、
+`1ea8cd3`（§10 状态戳 + 复量读数 + 本节自审）、终审修复轮 `3af4023`（值判据整值锚定 + 6 条测试）、
+`0dbaabd`（挂起槽改 `AtomicReference.compareAndSet` + 2 条并发测试 + spec §3 二次勘误）、`d9f43db`（Minor-3 逐轴口径注释）。
 每条都配了**离线可复跑**的判据，符合「不加真机判据」的裁决；**没有跑过任何 APK 重编**，
 五条改动凡进包的都登记给下一次合法重编，状态戳与复量读数写在 `m3-acceptance.md` **§10**。
 
@@ -977,7 +980,8 @@ Task 7 收尾自己又落了三发：`eb12e5b`（补两条 fail-closed 测试）
 - **计划 Task 5 引用的 `crates/app/ui/src/components/ShareSheet.vue` 不存在**，实际是 `crates/app/ui/src/ShareSheet.vue`；
   计划断言的 chip class `.act` 在 `:48` **实测确认**（`<button class="act">`）后才写进判据的 `CHIP` 条款。
 - **计划的 175 条前端测试基线过期**：那行写在 Task 2 加测试之前（167 + 8），Task 5 收口时实际 **176/176**；
-  Task 7 复量又补了两条 fail-closed ⇒ 本档收口读数是 **178/178**。不是缺口，是基线漂移；已在 ledger 记账。
+  Task 7 复量又补了两条 fail-closed ⇒ **178/178**；终审修复轮再补 6 条骗绿值 ⇒ 本档收口读数 **184/184**（含 judge 族 16 条）。
+  不是缺口，是基线漂移；已在 ledger 记账。
 
 **3. 一处 controller 级裁定（未落码的事）**：计划 Task 6 Step 3 让跑 `cargo fmt --all`，而这在 HEAD 上**不干净**——
 一次 churn **49 个文件 / +2611 −805**，全是超长行的换行归一，与本档无关。当场只保留 `crates/app/src/logcat.rs`，
@@ -991,7 +995,19 @@ Task 7 收尾自己又落了三发：`eb12e5b`（补两条 fail-closed 测试）
 四条 fail-closed 路径（空 CSS 读数、整块找不到（花括号不配平时也落进这条）、`css` 条目缺 `name`/`text`、读数 `schema` 不是 v1）
 里前两条 Task 5 就钉了测试，**后两条没钉住**——Task 7 复量时补了两条测试，并用变异检验证明它们测的正是那两个分支：
 把两处 bail 注释掉 ⇒ 恰好这两条红、其余 8 条仍绿；复原后 `git diff -- scripts/m3/share_sheet_checks.mjs` 为空。
+**终审轮把同一条 fail-closed 纪律挪到了「值」这一格**：`boundedSize`/`viewportBound` 从吃子串的正则改成拆 token +
+整值锚定 + 白名单单位，认不出的 token 一律算野 ⇒ 红（四种实测骗绿值见 §10 第 4 段），该族 10→**16** 条。
 `staleStaging` 与 `capBytes` 同族：**只删调用方交进来的名字**，判据不碰文件系统。
+
+**5. 终审一轮修复的两条 Important（都是「注释/判据说的比代码做的多」）**：
+- `ShareSlot`：注释与 spec 都写「CAS」，代码是 `@Volatile var` + 先 `if` 后写 = **读—比—清三步**。`@Volatile` 只给可见性，
+  `@Synchronized take()` 挡不住主线程的 `put()`/`clearIfSame()` ⇒ 两条 ack 路（WebView 线程的 `deliver()` 回调、
+  插件命令线程的 `takePendingShare`）拿同一个 payload 齐进 `clearIfSame` 会**都返回 true**，同一发分享被 ack 两次。
+  RED 实测 `hits = 2`，修复后恒为 1（`0dbaabd`）。并发用例的骨架换过三种写法才撞得出那个纳秒窗口，三次失败的形状记在 ledger，
+  成立的那条是「八线程先在同一个 volatile 上热自旋、主线程改号发令」。
+- `share_sheet_checks`：判据守的是「上界真的存在」，而子串正则的失效方式是**静默放行**——`calc(1100vw/10)` 里确有 `100vw`
+  子串，值是 110vw（比视口还宽的上界等于没有上界）。改完真源码仍 **exit 0**，说明收紧只打掉野值、没打掉合规写法（`3af4023`）。
+窄复评只喂修复轮那两个 commit 的 diff（`re-review-fix-round` 报告落在本档工作目录），结论回填在这句话所在的段落。
 
 **5. 结论**：本档以「落码 + 离线判据 + 文档状态戳」三件齐全收口，**没有**新增任何真机判定，也**没有**宣称任何装机证据。
 下一档开工条件照 §10 末段：一次合法重编（要单独授权）把五个 commit 带进包，之后 U62–U70 那一族才谈得上复验。
