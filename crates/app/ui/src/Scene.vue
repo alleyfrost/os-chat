@@ -11,7 +11,7 @@
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { orbitDriftSeconds, rttSubtitle, cycleIndex } from './state.js'
+import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -45,6 +45,35 @@ const busy = ref(false)
 // 挂在 .dev-node 上——浏览器原生焦点环与场景焦点态复用同一个位。
 // 节点数变动（peers/lan.devices 变化）时，focusedIndex 落到合法范围由 watcher 兜回 -1。
 const focusedIndex = ref(-1)
+// M4c-T4：悬停浮层。orbit 在转，mouseenter/mouseleave 按 key 跟踪——位置随节点漂走，
+// 但浮层是 .stage 的子元素、用 :fixed 定位绑到光标附近（popX/popY），不随 orbit 旋转。
+// 300ms 延迟显示：避免鼠标扫过节点时一路弹浮层。离开节点或离开浮层都收。
+const hoveredKey = ref(null)
+const popX = ref(0)
+const popY = ref(0)
+let popTimer = null
+function onNodeEnter(e, n) {
+  hoveredKey.value = n.key
+  popX.value = e.clientX
+  popY.value = e.clientY
+  if (popTimer) clearTimeout(popTimer)
+  popTimer = setTimeout(() => { hoveredKey.value = n.key }, 300)
+}
+function onNodeMove(e) {
+  if (hoveredKey.value === null) return
+  popX.value = e.clientX
+  popY.value = e.clientY
+}
+function onNodeLeave(n) {
+  if (popTimer) { clearTimeout(popTimer); popTimer = null }
+  hoveredKey.value = null
+}
+const popoverInfo = computed(() => {
+  if (hoveredKey.value === null) return null
+  const n = nodes.value.find((x) => x.key === hoveredKey.value)
+  if (!n) return null
+  return nodePopover(n, state.circle.virtualIpv4)
+})
 function onKeydown(e) {
   // 输入元素正写时不动导航——让键盘用户能正常打字。
   const t = e.target
@@ -89,6 +118,7 @@ function onKeydown(e) {
 // 同 hostname 以圈子面为准：入圈是比「局域网里见过」更强的事实，一个设备只画一个节点。
 // LAN 动作（互联/邀请）只对圈外设备有意义，去重不丢任何出口。
 // M4c-T2：PeerDto 带 rttMs，带进节点供副标题显示。LanPeerDto 不带（undefined → rttSubtitle 退回空串）。
+// M4c-T4：LanPeerDto 带 ip 字段，带进节点供悬停浮层显示；圈子设备共享同一个虚 IP（不进节点对象）。
 const nodes = computed(() => {
   const seen = new Set()
   const list = []
@@ -105,7 +135,7 @@ const nodes = computed(() => {
     list.push({
       key: d.hostname, source: 'lan', hostname: d.hostname,
       label: d.displayName || d.hostname, online: d.online, unread: d.unread || 0, friend: d.friend,
-      rttMs: undefined,
+      rttMs: undefined, ip: d.ip,
     })
   }
   return list
@@ -259,6 +289,9 @@ watch(nodes, (list) => {
               :tabindex="i === focusedIndex ? 0 : -1"
               @click="pick(n)"
               @contextmenu.prevent="onNodeMenu($event, n)"
+              @mouseenter="onNodeEnter($event, n)"
+              @mousemove="onNodeMove($event)"
+              @mouseleave="onNodeLeave(n)"
               @focus="focusedIndex = i"
               @blur="() => { if (focusedIndex === i) focusedIndex = -1 }"
             >
@@ -298,6 +331,21 @@ watch(nodes, (list) => {
           <span class="core-sub">{{ state.circle.joined ? (state.circle.ready ? '圈子在线' : '连接中…') : '未加入圈子' }}</span>
         </button>
       </div>
+    </div>
+
+    <!-- M4c-T4：节点悬停浮层。position: fixed 跟光标走，不随 orbit 旋转——
+         按节点 key 跟踪悬停意图，避免节点从光标底下转走时误判「离开」。
+         浮层本身的指针事件 pointer-events: none——光标透过浮层还在节点上，
+         onNodeMove 持续更新位置、onNodeLeave 按节点生命周期收口。 -->
+    <div
+      v-if="popoverInfo"
+      class="node-popover"
+      :style="{ left: popX + 'px', top: popY + 'px' }"
+    >
+      <div class="row">{{ popoverInfo.hostname }}</div>
+      <div class="row"><span class="muted">{{ popoverInfo.ipLabel }}</span> {{ popoverInfo.ipValue }}</div>
+      <div v-if="popoverInfo.rtt" class="row"><span class="muted">RTT</span> {{ popoverInfo.rtt }}</div>
+      <div v-if="popoverInfo.unread > 0" class="row"><span class="muted">未读</span> {{ popoverInfo.unread }} 条</div>
     </div>
 
     <div class="toolbar panel">

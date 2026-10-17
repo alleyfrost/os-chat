@@ -332,6 +332,21 @@ export function cycleIndex(current, total, step) {
   return ((current + step) % total + total) % total
 }
 
+// M4c-T4：节点悬停浮层。圈子设备显虚 IP（圈子共享同一个虚 IP，不是 peer 自己的字段），
+// 局域网设备显 LAN IP（节点自带 ip 字段）。RTT 用 rttSubtitle 同一套口径（在线才显）。
+// 返回 null = 没值得显的细节（虚 IP 空 / LAN IP 缺），调用方据此决定要不要画浮层。
+export function nodePopover(node, virtualIpv4) {
+  const ipValue = node.source === 'circle' ? (virtualIpv4 || '') : (node.ip || '')
+  if (!ipValue) return null
+  return {
+    hostname: node.hostname,
+    ipLabel: node.source === 'circle' ? '虚 IP' : 'LAN IP',
+    ipValue,
+    rtt: rttSubtitle(node.rttMs, node.online),
+    unread: node.unread || 0,
+  }
+}
+
 // M3h：反相层的相位来源。`.orbit` 的 computed transform 就是一个旋转矩阵，θ=atan2(b,a) 直接给出
 // 「这一圈已经走了多少」，θ/360*period 即已走的秒数——不需要 WAAPI（Element.getAnimations 是 Chrome 84+，
 // 下限机 Chrome/78 上是 undefined）。它必须在渲染路径上不抛：抛了等于整棵场景挂不上。

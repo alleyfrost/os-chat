@@ -5,7 +5,7 @@ import {
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
-  orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex,
+  orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -343,4 +343,40 @@ test('cycleIndex：total=0 给 -1，否则在 [0,total) 循环，起态 -1 按�
   assert.equal(cycleIndex(2, 3, 1), 0, '末尾 +1 循环回首')
   assert.equal(cycleIndex(0, 3, -1), 2, '首 -1 循环回末')
   assert.equal(cycleIndex(1, 3, 0), 1, 'step=0 不动——给 Esc 那种不改聚焦的键一个出口')
+})
+
+// M4c-T4：节点悬停浮层。圈子设备显虚 IP（圈子共享同一个虚 IP，不是 peer 自己的字段），
+// 局域网设备显 LAN IP（节点自带 ip 字段）。RTT 用 rttSubtitle 同一套口径（在线才显）。
+// 没有任何值得显的细节时返 null——调用方据此决定要不要画浮层。
+test('nodePopover：圈子设备给虚IP+RTT+未读，局域网设备给LAN IP，字段都缺时返 null', () => {
+  const circlePeer = {
+    hostname: 'dev-1', source: 'circle', online: true, unread: 0, rttMs: 9,
+  }
+  assert.deepEqual(nodePopover(circlePeer, '10.126.10.1'), {
+    hostname: 'dev-1',
+    ipLabel: '虚 IP',
+    ipValue: '10.126.10.1',
+    rtt: '9ms',
+    unread: 0,
+  })
+
+  const lanDev = {
+    hostname: 'lan-b', source: 'lan', online: true, unread: 2, rttMs: undefined,
+    ip: '192.168.1.42',
+  }
+  assert.deepEqual(nodePopover(lanDev, '10.126.10.1'), {
+    hostname: 'lan-b',
+    ipLabel: 'LAN IP',
+    ipValue: '192.168.1.42',
+    rtt: '',
+    unread: 2,
+  })
+
+  // 圈子设备没虚 IP（未入网时别的设备也不可能进圈，但 fixture 不破这条契约）→ 浮层没意义
+  assert.equal(nodePopover({ hostname: 'x', source: 'circle', online: true, unread: 0, rttMs: null }, ''),
+    null, '虚 IP 为空 = 圈子还没起，浮层不画')
+
+  // 局域网设备没 ip 字段 → 也没意义
+  assert.equal(nodePopover({ hostname: 'x', source: 'lan', online: true, unread: 0 }, '10.126.10.1'),
+    null, 'LAN IP 缺失不画浮层')
 })
