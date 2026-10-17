@@ -132,13 +132,29 @@ body {
   letter-spacing: 0.02em;
 }
 
+/* —— flex gap 的下限改写（M3g，口径只在这里说一遍，下面每条 margin 都照它做） ——
+   M3f 真机轮（CDY-AN00 = Chrome/78.0.3904.108）量到 flex `gap` 是「声明在 CSSOM 里、`CSS.supports` 也回 true，
+   **布局却不认**」那一族——写 gap 等于没写（子项间距实测 0）。判据单源 scripts/m3/css_floor_checks.mjs 现在把它判红。
+   等价改写：挨着的子项加 margin。
+   · 一行的容器（不换行）：`> * + * { margin-left: G }`——首子项不吃 margin，行首行尾都不偏移。
+   · 一列的容器：`> * + * { margin-top: G }`，同理。
+   · 会折行的容器：交叉轴给**全部**子项 `margin-top: R`（只给 `+ *` 会让同一行里首子项与其余子项错开 R，行就歪了），
+     多出来的那一截 R 由容器自己的 padding 吸收（padding 不够就让它长出那一截，装机复量看图判定）。
+     主轴按对齐方式选：CSS 表达不出「每行的首子项」，两头只能取其一，取看得见的那头——
+     左对齐的（.share-targets）用 `> * { margin-right: G }`，折下去每行行首仍贴左，代价是每行行尾多留 G；
+     居中且两枚按钮在 92px 里必然各占一行的（.node-acts）不写主轴 margin，那一族的横向缝从来没渲染出来过。
+   · 行里有一枚 `margin-left: auto`（.banner button / .drawer-head .close / .composer .hint）时，横向 margin
+     写在**前一个兄弟**上（`> :not(:last-child) { margin-right: G }`）：auto 会把「挨着加 margin」给它的
+     那一条整个盖掉，于是余量为零时文字与按钮贴脸——而 gap 的 G 是最小间距、与余量叠加，不吃余量。
+   · grid 的 gap 不动：Chrome 57+ 就生效，同一台真机上 `.filecard` 量到间距正常。 */
 .meta {
   display: flex;
   align-items: center;
-  gap: 10px;
   color: var(--muted);
   font-size: 12px;
 }
+
+.meta > * + * { margin-left: 10px; }
 
 .code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -149,8 +165,9 @@ body {
 .onboard {
   display: flex;
   align-items: center;
-  gap: 8px;
 }
+
+.onboard > * + * { margin-left: 8px; }
 
 input,
 textarea {
@@ -195,7 +212,6 @@ button.primary {
 .banner {
   display: flex;
   align-items: center;
-  gap: 10px;
   flex: none;
   margin: 8px 12px 0;
   padding: 8px 12px;
@@ -205,6 +221,11 @@ button.primary {
   border: 1px solid rgba(242, 139, 130, 0.34);
 }
 
+.banner > :not(:last-child) { margin-right: 10px; }
+
+/* 按钮贴右缘由 margin-left:auto 给，它盖掉「挨着加 margin」那条写法里的 10px；
+   而 gap 的 10px 是最小间距、与 auto 的余量叠加 ⇒ 这段缝反向写在**前一个兄弟**的右边才两头都在。
+   同一条口径适用于 .drawer-head 的 .close 与 .composer .row 的 .hint。 */
 .banner button { margin-left: auto; padding: 3px 10px; font-size: 12px; }
 
 .notice { margin: 6px 14px 0; flex: none; color: var(--danger); font-size: 12px; }
@@ -309,11 +330,13 @@ button.primary {
   animation: orbit-counter 150s linear infinite;
 }
 
-/* 悬停任一设备 = 全场停转（:has 向父层广播；两层同一规则，暂停即同相冻结）。
-   不支持 :has 的旧内核只是停不下来，布局不受影响。 */
-.stage:has(.dev-node:hover) .orbit,
-.stage:has(.dev-node:hover) .node-upright,
-.stage:has(.dev-node:hover) .ring { animation-play-state: paused; }
+/* 悬停任一设备 = 全场停转（orbit 与反相层用同一条规则，暂停即同相冻结）。
+   M3g：原来写的是 `.stage:has(.dev-node:hover)`——:has() 要 Chrome 105+，M3f 真机轮量到它在下限机上
+   **整条规则不进 CSSOM**（不是「停不下来」，是这条压根不存在）。改成绑一个类：悬停判定本来就该由
+   持有状态的一方给出（Scene.vue 的 mouseover/mouseleave → is-paused），CSS 这边只读结果。 */
+.stage.is-paused .orbit,
+.stage.is-paused .node-upright,
+.stage.is-paused .ring { animation-play-state: paused; }
 
 @media (prefers-reduced-motion: reduce) {
   .orbit, .node-upright, .ring { animation: none; }
@@ -335,7 +358,6 @@ button.primary {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
   padding: 0;
   background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.04) 58%), var(--panel-solid);
   border: 1px solid var(--stroke);
@@ -346,6 +368,9 @@ button.primary {
   border-color: rgba(125, 211, 192, 0.55);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 22px rgba(125, 211, 192, 0.28), var(--shadow);
 }
+
+/* 两行文字的缝加在第二行（.core-sub）上——首子项不吃 margin，口径第一条的「一列」形状。 */
+.core > * + * { margin-top: 2px; }
 
 /* 按下态：默认高亮被收掉后，「点到了」这件事由球自己缩一下给出（跟着圆形的形状走）。 */
 .core { transition: transform 120ms ease-out; }
@@ -402,11 +427,17 @@ button.primary {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
   transform: translate(-50%, -50%);
   cursor: pointer;
   z-index: 2;
 }
+
+/* 这一处**不用** `> * + *`：首子项 .fx-slot 是 position:absolute（不在流里，gap 从来不给它算缝），
+   按 DOM 顺序给「第二个元素」加 margin 会加到 .node-ball 上——整列往下偏 5px，gap 版没有这一偏。
+   流内首子项就是 .node-ball，所以缝点名加在它之后那三个流内成员上。 */
+.dev-node > .node-label,
+.dev-node > .badge,
+.dev-node > .node-acts { margin-top: 5px; }
 
 .node-ball {
   width: 46px;
@@ -482,10 +513,13 @@ button.primary {
 /* LAN 节点的动作条：选中即浮出（互联/取消互联/邀请入圈）。 */
 .node-acts {
   display: flex;
-  gap: 4px;
   flex-wrap: wrap;
   justify-content: center;
 }
+
+/* 92px 的节点里「互联/取消互联」与「邀请入圈」两枚必然各占一行 ⇒ 只补行间距，主轴那 4px 从没渲染出来过
+   （口径第三条：居中的折行容器不写主轴 margin）。代价是整块比 gap 版在顶部多出 4px，节点列因此下移 4px。 */
+.node-acts > * { margin-top: 4px; }
 
 .node-acts button { padding: 2px 8px; font-size: 11px; border-radius: 8px; }
 
@@ -497,10 +531,11 @@ button.primary {
   bottom: 12px;
   display: flex;
   align-items: center;
-  gap: 10px;
   padding: 8px 12px;
   z-index: 4;
 }
+
+.toolbar > * + * { margin-left: 10px; }
 
 .toolbar .dragfill { flex: 1; align-self: stretch; }
 
@@ -519,8 +554,12 @@ button.primary {
   .toolbar {
     flex-wrap: wrap;
     justify-content: center;
-    row-gap: 6px;
+    /* 折行后的行间距改由子项自己带（口径第三条）：容器上边从 8 收到 2，首行那 6px 补在上面，
+       合起来仍是原来的 8px 上边距——收 padding 不是审美微调，是为了让这一改动在合页上逐字等价。 */
+    padding-top: 2px;
   }
+
+  .toolbar > * { margin-top: 6px; }
 
   .toolbar .dragfill {
     display: none;
@@ -556,7 +595,10 @@ button.primary {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: min(330px, 86vw);
+  width: 330px;
+  /* M3g：原来写 width: min(330px, 86vw)——min() 要 Chrome 79+，下限机（Chrome/78）实测**整条声明不进 CSSOM**，
+     于是这张浮层既没有理想宽也没有上界。拆成 A + max-width:B，两者都是下限内写法，盒子尺寸逐字等价。 */
+  max-width: 86vw;
   max-height: 78vh;
   overflow-y: auto;
   /* 三个真滚动容器各自钉住 overscroll（另外两处在 `.share-files` 与 `.stream`）：拉伸回弹是
@@ -566,30 +608,35 @@ button.primary {
   overscroll-behavior: none;
   display: flex;
   flex-direction: column;
-  gap: 10px;
   padding: 14px;
   background: var(--panel-solid);
   z-index: 8;
 }
 
+.overlay > * + * { margin-top: 10px; }
+
 .overlay header { display: flex; align-items: center; justify-content: space-between; }
 
-.join-row { display: flex; gap: 8px; }
+.join-row { display: flex; }
+
+.join-row > * + * { margin-left: 8px; }
 
 .kv {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
   font-size: 12px;
 }
+
+.kv > * + * { margin-left: 10px; }
 
 /* 匹配码与其右侧的「刷新匹配码」按钮同一段：kv 的 space-between 只管「标签 / 值」两列。 */
 .code-row {
   display: flex;
   align-items: center;
-  gap: 8px;
 }
+
+.code-row > * + * { margin-left: 8px; }
 
 /* —— 会话抽屉：右侧滑入 —— */
 .panel-drawer {
@@ -601,13 +648,17 @@ button.primary {
   right: 12px;
   /* 停在底部工具条上方：toolbar 占 bottom 12 + 约 54 高，抽屉再留 12 的缝。 */
   bottom: 78px;
-  width: min(430px, 62vw);
+  /* M3g：原来写 width: min(430px, 62vw)——下限机整条丢掉，抽屉会退化成「没有宽约束」的满屏盒。
+     拆成 width + max-width（都在 Chrome 78 内），盒子尺寸逐字等价。 */
+  width: 430px;
+  max-width: 62vw;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   z-index: 10;
   animation: slide-in 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+.panel-drawer > * + * { margin-top: 12px; }
 
 @keyframes slide-in {
   from { transform: translateX(calc(100% + 24px)); }
@@ -618,17 +669,20 @@ button.primary {
    窄屏铺到 88vw：留约 30px 的场景边，既是「点外部关闭」的落点，也让抽屉仍浮在场景之上。
    底边同时收到贴着安全区——这一档抽屉是聚焦视图，底栏已由遮罩接管，不必再为它让 78px。
    **位置是承重的**：这一段必须在上面那条基础规则之后。同特异度下 CSS 是后者胜，
-   把它写在底栏那个 @media 块里（文件更靠前）会被基础的 62vw 静默盖掉——装机复量第一遍就是这么红的。 */
+   把它写在底栏那个 @media 块里（文件更靠前）会被基础的 max-width:62vw 静默盖掉——装机复量第一遍就是这么红的。 */
 @media (max-width: 520px) {
   .panel-drawer {
-    width: min(430px, 88vw);
+    max-width: 88vw;
     bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
 
   /* 抽屉铺到底之后，输入区正好压在折成两行的底栏上——半透明面板会把「扫描局域网」那行字
      透进「发送」键里（装机实拍）。窄屏这一档抽屉是聚焦视图：底栏本来也被遮罩接管、点不到，
-     与其透字不如收掉，关抽屉即回。`:has()` 在本文件已有先例（.stage:has(.dev-node:hover)）。 */
-  .shell:has(.panel-drawer) .toolbar {
+     与其透字不如收掉，关抽屉即回。
+     M3g：原来是 `.shell:has(.panel-drawer)`——:has() 要 Chrome 105+，下限机上**整条规则不进 CSSOM**，
+     于是这一隐藏根本不生效。抽屉开合本来就在 Vue 手里（state.active !== null，与那张 scrim 同一个位），
+     绑一个类上去即可；App.vue 的 .shell 上现在挂的是 drawer-open。 */
+  .shell.drawer-open .toolbar {
     display: none;
   }
 }
@@ -637,13 +691,16 @@ button.primary {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
   padding: 8px 12px;
   background: var(--panel-solid);
   border: 1px solid var(--stroke);
   border-radius: 14px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--shadow);
 }
+
+/* 末子项 .close 带 margin-left:auto（贴右缘），横向 margin 就得写在前面那些兄弟的**右边**——
+   按「挨着加 margin」的写法，auto 会把给 .close 的那 8px 整个盖掉（口径第四条）。 */
+.drawer-head > :not(:last-child) { margin-right: 8px; }
 
 /* 头部即下拉：不关抽屉直接切在线终端。appearance:none 收掉系统箭头，
    color-scheme:dark 让原生弹层跟玻璃深色一致。 */
@@ -688,24 +745,28 @@ button.primary {
   left: 50%;
   bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
-  width: min(520px, calc(100vw - 24px));
-  /* M3e：min() 要 Chrome 79+，下限机会整条丢掉 ⇒ 同块再钉一条 viewport 上界，
-     丢掉 min() 时这张弹层仍然不可能比视口宽。§7 尾巴第 6 条那条 379px 就是这么来的。 */
+  width: 520px;
+  /* M3g：M3e 那版写的是 width: min(520px, calc(100vw - 24px)) + 一条 belt-and-braces 的 max-width，
+     因为 min() 要 Chrome 79+、下限机整条丢掉（真机量到设计 336px、实测 121.995px）。
+     现在直接写下限内的等价形状：width:A + max-width:B 与 min(A,B) 同一个盒子，两条都进得了 CSSOM。
+     判据单源 scripts/m3/share_sheet_checks.mjs 判据①从此**要求**这一形状（min() 反而判红）。 */
   max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
-  gap: 10px;
   padding: 14px 16px 16px;
   border-radius: 18px;
   background: var(--panel-solid);
 }
 
+.share-sheet > * + * { margin-top: 10px; }
+
 .share-sheet header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
 }
+
+.share-sheet header > * + * { margin-left: 10px; }
 
 .share-sheet h2 {
   margin: 0;
@@ -735,19 +796,21 @@ button.primary {
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
   max-height: 30vh;
   overflow-y: auto;
   overscroll-behavior: none;
 }
 
+.share-files > * + * { margin-top: 6px; }
+
 .share-files li {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
   font-size: 13px;
 }
+
+.share-files li > * + * { margin-left: 10px; }
 
 .share-files .name {
   overflow: hidden;
@@ -770,7 +833,6 @@ button.primary {
 .share-targets {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
   /* M3e：目标列表以前无界——圈内设备一多，这张 fixed 弹层就往下长到出界。
      有界 + 自己滚 + 钉住 overscroll，与 .share-files 同一形状（窄屏门判据二逐轴口径要求后一条）。 */
   max-height: 32vh;
@@ -778,11 +840,18 @@ button.primary {
   overscroll-behavior: none;
 }
 
+/* M3g 的折行形状，走口径第三条里「左对齐」那一支：横向 margin 加在每一枚 chip 的**右边**
+   （每行行首因此仍贴左，代价是行尾多留 8px、折行点比 gap 版早 8px），行间距由子项自己带
+   （代价：这一块顶部多出 8px，弹层整体高 8px——装机复量看图判定）。 */
+.share-targets > * { margin-top: 8px; margin-right: 8px; }
+
 /* M3e：chip 里的 displayName 是用户自己起的，长度不可控；flex 子项默认 min-width:auto，
-   一个长名字会把整排撑破。四条款一起写才截断得下来（缺 min-width:0 时 overflow 不生效）。 */
+   一个长名字会把整排撑破。四条款一起写才截断得下来（缺 min-width:0 时 overflow 不生效）。
+   上限要比 100% 让出那 8px——上一段给的 margin-right 也在这个盒子里，让不出来就多一条横向滚动条
+   （overflow-y:auto 会把 overflow-x 从 visible 算成 auto）。 */
 .share-targets .act {
   min-width: 0;
-  max-width: 100%;
+  max-width: calc(100% - 8px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -797,8 +866,9 @@ button.primary {
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
+
+.stream > * + * { margin-top: 8px; }
 
 .bubble {
   max-width: 82%;
@@ -909,9 +979,13 @@ button.primary {
 }
 
 /* —— 发送框 —— */
-.composer { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.composer { display: flex; flex-direction: column; padding: 10px 12px; }
+.composer > * + * { margin-top: 8px; }
 .composer textarea { min-height: 58px; max-height: 160px; resize: none; line-height: 1.45; }
-.composer .row { display: flex; align-items: center; gap: 8px; }
+.composer .row { display: flex; align-items: center; }
+/* .hint 自己带 margin-left:auto ⇒ 走口径第四条那一支：8px 写在前两枚按钮的右边，不写在 hint 左边，
+   否则 auto 把它连值一起盖掉，窄抽屉里没有余量时「发送」和提示语就贴脸了。 */
+.composer .row > :not(:last-child) { margin-right: 8px; }
 .composer .hint { margin-left: auto; color: var(--muted); font-size: 11px; }
 
 /* 拖拽进窗的遮罩：pointer-events 必须 none，否则 drop 之后鼠标事件被遮罩吃掉、拖放不生效。 */

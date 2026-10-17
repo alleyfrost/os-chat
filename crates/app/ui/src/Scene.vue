@@ -8,7 +8,8 @@
 // 漂移：整层 .orbit 以 150s/圈慢转（纯 CSS，无定时器）；每个节点挂一层反向同速的 .node-upright
 // 把标签转回水平。反相层的负 animation-delay = orbit 自己的动画时钟（getAnimations().currentTime，
 // 唯一真相，不用模块时间戳去猜它的起点），每个节点只在首渲染对表一次，之后不再改（见下）。
-// 悬停任一节点时 :has() 把两层同时 paused——全场停转方便点选。
+// 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
+// :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, ref } from 'vue'
 
 const store = inject('store')
@@ -22,6 +23,15 @@ const R_OUT = 54
 const ORBIT_S = 150 // 一圈的秒数——够慢，是「漂移」不是「旋转木马」
 
 const orbitEl = ref(null)
+
+// 悬停任一设备 = 全场停转。M3g 起这一判在 JS 里（原先是 CSS 的 `.stage:has(.dev-node:hover)`，
+// 而 :has() 在下限机 Chrome/78 上实测整条规则不进 CSSOM ⇒ 那条规则根本不存在）。
+// 用 mouseover 而不是 mouseenter：它会从子元素冒上来，一次绑定就覆盖「球/标签/动作条」整列，
+// 命中判定交给 closest；mouseleave 一定复位，否则节点在光标底下被名单刷新摘掉时会卡在暂停态。
+const hovered = ref(false)
+function stageOver(e) {
+  hovered.value = !!(e.target && e.target.closest && e.target.closest('.dev-node'))
+}
 
 const settings = ref(false)
 const codeDraft = ref('')
@@ -77,7 +87,12 @@ const counterDelays = new Map()
 function counterDelay(key) {
   const cached = counterDelays.get(key)
   if (cached !== undefined) return cached
-  const anim = orbitEl.value && orbitEl.value.getAnimations()[0]
+  // Element.getAnimations() 要 Chrome 84+，下限机上实测是 undefined（M3f 第 5 节）——不判类型就抛，
+  // 而这一句在渲染路径上（模板里的 :style 调它），抛出等于整棵场景挂不上。
+  // 取不到相位就退回 -0s：那恰好是「orbit 与节点同帧启动」的正确相位，首渲染仍然对；
+  // 代价只有「名单后来才出现的节点」不再对表——它的标签会跟着轨道歪着转，不影响点击与布局。
+  const el = orbitEl.value
+  const anim = el && typeof el.getAnimations === 'function' ? el.getAnimations()[0] : null
   const drift = anim ? (anim.currentTime / 1000) % ORBIT_S : 0
   const delay = `-${drift.toFixed(2)}s`
   counterDelays.set(key, delay)
@@ -152,7 +167,7 @@ async function leave() {
   <section class="scene">
     <div class="dragstrip" data-tauri-drag-region></div>
 
-    <div class="stage">
+    <div class="stage" :class="{ 'is-paused': hovered }" @mouseover="stageOver" @mouseleave="hovered = false">
       <div class="ring"></div>
 
       <div ref="orbitEl" class="orbit" :style="{ animationDuration: ORBIT_S + 's' }">

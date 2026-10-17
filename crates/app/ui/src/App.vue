@@ -90,7 +90,10 @@ watch(
 </script>
 
 <template>
-  <div class="shell" :data-platform="state.circle.platform || 'unknown'">
+  <!-- drawer-open 与下面那张 scrim / 那个 aside 用的是同一个位（state.active !== null），不是第二个状态。
+       M3g：窄屏「抽屉开着就收掉底栏」原先写在 CSS 里（.shell:has(.panel-drawer)），:has() 在下限机
+       整条规则不进 CSSOM ⇒ 改成绑类，glass.css 那条 @media 读 .shell.drawer-open。 -->
+  <div class="shell" :class="{ 'drawer-open': state.active !== null }" :data-platform="state.circle.platform || 'unknown'">
     <div v-if="state.banner" class="banner">
       <span>本机记录库损坏过，已自动重建：文件都还在，收发历史需要重新同步。</span>
       <button @click="store.dismissBanner()">知道了</button>
