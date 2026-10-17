@@ -119,9 +119,12 @@ const cleanExpr = (v, units) => alternates(valueTokens(v), units)
 const boundedSize = (v) => cleanExpr(v, ALL_UNITS)
 // viewport 相对上界要同时满足三件：整值合法、里面**确有一条 100vw 那一档的长度**（110vw/50vw 都不算钉住视口）、
 // 并且这条值只可能往**窄**里收。往宽里走的写法一律算「没有上界」：`+`（视口外）、`*`（1.1 倍视口）、
-// `max()`/`clamp()`（只会取更大）都归这一类；`min()` 与「100vw 减去一段长度」才是收窄。
+// `max()`/`clamp()`（只会取更大）都归这一类。
 // 「算不出方向」按红处理：这条判据守的就是上界存在，判不了不算过。
-const SHRINK_FUNCS = new Set(['calc', 'min'])
+// M3g：`min()` 从这一族**退场**——它确实往窄里收，但下限机（Chrome/78）会整条丢掉它，
+// 于是「方向对」不再是充分条件。判据①在问方向之前先按「设备上存不存在」把 min/max/clamp 拦掉（hasFloorFn），
+// 这里的白名单只剩 calc。
+const SHRINK_FUNCS = new Set(['calc'])
 const viewportBound = (v) => {
   const toks = valueTokens(v)
   if (!alternates(toks, ALL_UNITS)) return false
@@ -130,6 +133,10 @@ const viewportBound = (v) => {
     !toks.some((t) => t === '+' || t === '*' || t === '/') &&
     toks.every((t) => !FUNCS.has(t) || SHRINK_FUNCS.has(t))
 }
+// 下限机会整条丢掉的算术函数。**按 token 认，不吃子串**：`calc(100vw - 24px)` 里的 calc 合法，
+// 而 `foo-min(x)` 那种语法非法的值本来就落在「野 token ⇒ 红」那一头，不该由这条来认。
+const FLOOR_FNS = new Set(['min', 'max', 'clamp'])
+const hasFloorFn = (v) => valueTokens(v).some((t) => FLOOR_FNS.has(t))
 
 /// 纯判决。reading = { schema, css: [{name, text}] }
 export function judgeShareSheet(reading) {
@@ -154,21 +161,26 @@ export function judgeShareSheet(reading) {
   const find = (cls, desc) =>
     files.flatMap((f) => f.blocks.filter((b) => (desc ? isDesc(cls, b) : isSelf(cls, b))).map((b) => ({ ...b, file: f.name })))
 
-  // ① 弹层本体的宽度必须系在 viewport 上，且同块得有 max-width 那条保险。
-  //    width 里的 min() 是 Chrome 79+；下限机（CDY-AN00 = Chrome/78）会整条丢掉它，
-  //    那时只剩 max-width:calc(100vw …) 撑得住——§7 尾巴第 6 条那条 379px 就是这么来的。
+  // ① 弹层本体必须有**设备认得的**收口上界：max-width 系在 100vw 上，且 width/max-width 两条值都不含
+  //    下限机会整条丢掉的算术函数。
+  //    M3g 为什么改这一条：旧半截要求 width 也 viewport 相对，作者只好写 `min(520px, calc(100vw - 24px))`
+  //    去满足它——而 M3f 真机轮量到 `min()` 在下限机（CDY-AN00 = Chrome/78.0.3904.108）上**整条声明不进 CSSOM**
+  //    ⇒ 那条门一直在把写法往设备上不存在的东西上推。现在 width 只要有界就行：最终盒宽由 max-width 封顶，
+  //    固定 px 在 360 CSS 视口上本来就不溢出（§7 尾巴那条 379px 的根因是**没有上界**，不是上界太宽）。
   const sheet = find('share-sheet', false)
   if (sheet.length === 0) fails.push(`${where} 里没有 .share-sheet 这一块——判不了就是红，不算过`)
   for (const b of sheet) {
     const w = b.decls.get('width')
     const mw = b.decls.get('max-width')
     const bad = []
-    if (w === undefined) bad.push('width 未写')
-    else if (!viewportBound(w)) bad.push(`width:${w} 不是 viewport 相对上界（写死 px 会自溢出）`)
-    if (mw === undefined) bad.push('缺 max-width:calc(100vw …)——min() 要 Chrome 79+，下限机丢掉 width 时这条是唯一的保险')
+    if (w === undefined) bad.push('width 未写（弹层没有理想宽）')
+    else if (hasFloorFn(w)) bad.push(`width:${w} 里的 min()/max()/clamp() 要 Chrome 79+，下限机（Chrome/78）实测整条声明不进 CSSOM ⇒ 设备上这条 width 不存在`)
+    else if (!boundedSize(w)) bad.push(`width:${w} 不是有界值（认不出的单位/函数一律算野）`)
+    if (mw === undefined) bad.push('缺 max-width——没有系在 100vw 上的收口上界，内容一宽就自溢出')
+    else if (hasFloorFn(mw)) bad.push(`max-width:${mw} 里的 min()/max()/clamp() 要 Chrome 79+，下限机整条丢 ⇒ 上界等于没有`)
     else if (!viewportBound(mw)) bad.push(`max-width:${mw} 没系在 100vw 上`)
     if (bad.length) fails.push(`${b.file} 的 ${b.sel}：${bad.join('；')}`)
-    else passes.push(`${b.file} 的 ${b.sel} width=${w} max-width=${mw}（两条都系在 100vw 上）`)
+    else passes.push(`${b.file} 的 ${b.sel} width=${w} + max-width=${mw}（上界系在 100vw，两条都不含下限机丢得起的算术函数）`)
   }
 
   // ② 目标列表：有界 + 自己滚 + 钉住可滚那一轴的 overscroll（与窄屏门判据二逐轴口径同一）。

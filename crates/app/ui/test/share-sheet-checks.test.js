@@ -1,8 +1,17 @@
+// 分享弹层 CSS 判据的离线回归（M3e-T5，M3g-T4 改了判据①）。
+//
+// M3g 那一改的来龙去脉：判据①旧半截要求 **width 也必须 viewport 相对**，而真实玻璃层用
+// `width: min(520px, calc(100vw - 24px))` 去满足它。M3f 真机轮量到 `min()` 在下限机
+// （CDY-AN00 = Chrome/78.0.3904.108）上**整条声明不进 CSSOM** ——那条门一直在把作者往一个
+// 设备上会整条丢掉的写法上推。现在的口径是「收口上界存在且设备认」：
+// width 写什么都行（有界即可，真值最终由 max-width 封顶），max-width 必须系在 100vw 上、
+// 且两条值都不许含 min()/max()/clamp()。330px 固定宽在 360 视口上本来就不溢出，
+// 旧断言把它判红是过强断言。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { judgeShareSheet } from '../../../../scripts/m3/share_sheet_checks.mjs'
 
-const SHEET = '.share-sheet{position:fixed;left:50%;width:min(520px, calc(100vw - 24px));max-width:calc(100vw - 24px)}'
+const SHEET = '.share-sheet{position:fixed;left:50%;width:520px;max-width:calc(100vw - 24px)}'
 const TARGETS = '.share-targets{display:flex;flex-wrap:wrap;gap:8px;max-height:32vh;overflow-y:auto;overscroll-behavior:none}'
 const CHIP = '.share-targets .act{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
 const ok = [{ name: 'glass.css', text: [SHEET, TARGETS, CHIP].join('\n') }]
@@ -46,10 +55,40 @@ test('chip 少了 text-overflow 要红（长 displayName 撑破盒子那条洞�
   assert.match(r.fails.join('\n'), /text-overflow/)
 })
 
-test('.share-sheet 只写死 width、没有 viewport 上界要红', () => {
+test('.share-sheet 只写 width、没有收口上界要红（写死 px 不再算罪，缺上界才是）', () => {
   const bad = '.share-sheet{position:fixed;width:520px}'
   const r = judge([{ name: 'g.css', text: bad + '\n' + TARGETS + '\n' + CHIP }])
   assert.match(r.fails.join('\n'), /max-width/)
+})
+
+test('width 用 min() 要红——下限机（Chrome/78）实测整条声明不进 CSSOM，写了等于没写', () => {
+  // 这一条正是旧判据**放行**的形状：它把 width 也要求成 viewport 相对，作者只好用 min() 去满足，
+  // 而 min() 在设备上会被整条丢掉。旧门在这里是绿的，所以它是这条测试的 RED。
+  const r = judge([{ name: 'g.css', text: '.share-sheet{width:min(520px, calc(100vw - 24px));max-width:calc(100vw - 24px)}\n' + TARGETS + '\n' + CHIP }])
+  assert.match(r.fails.join('\n'), /width.*min\(\)|min\(\).*width/)
+})
+
+test('max-width 用 min() 也要红——上界整条丢 ⇒ 等于没有上界，比 width 丢更糟', () => {
+  const r = judge([{ name: 'g.css', text: '.share-sheet{width:520px;max-width:min(100vw - 24px, 520px)}\n' + TARGETS + '\n' + CHIP }])
+  assert.match(r.fails.join('\n'), /max-width.*min\(\)|min\(\)/)
+})
+
+test('width/max-width 里的 max() 与 clamp() 同样要红——同一族下限机整条丢', () => {
+  for (const [prop, v] of [['width', 'max(520px, 10vw)'], ['width', 'clamp(300px, 50vw, 520px)'],
+    ['max-width', 'clamp(200px, 100vw - 24px, 520px)'], ['max-width', 'max(100vw, 3000px)']]) {
+    const sheet = prop === 'width'
+      ? `.share-sheet{width:${v};max-width:calc(100vw - 24px)}`
+      : `.share-sheet{width:520px;max-width:${v}}`
+    const r = judge([{ name: 'g.css', text: sheet + '\n' + TARGETS + '\n' + CHIP }])
+    assert.match(r.fails.join('\n'), /Chrome 78|下限机|整条/, `${prop}:${v} 该按设备下限判红`)
+  }
+})
+
+test('width 是认不出的值（auto / var(…) / 百分比以外的野值）要红——有界性判不了不算过', () => {
+  for (const v of ['auto', 'var(--w)', 'min-content']) {
+    const r = judge([{ name: 'g.css', text: `.share-sheet{width:${v};max-width:calc(100vw - 24px)}\n` + TARGETS + '\n' + CHIP }])
+    assert.match(r.fails.join('\n'), /width/, `width:${v} 该红`)
+  }
 })
 
 test('读数不是 v1 = 判不了，必须是红（哪怕 CSS 全合规）', () => {
@@ -114,9 +153,9 @@ test('calc(100vw + 1px) 要红——加号把上界推到视口之外，子串�
   assert.match(r.fails.join('\n'), /没系在 100vw 上/)
 })
 
-test('max(100vw, 3000px) 要红——max 只会往宽里走，min 才是往窄里收', () => {
+test('max(100vw, 3000px) 要红——它既往宽里走、又是下限机整条丢的那族（拦在方向判据之前）', () => {
   const r = judge([{ name: 'g.css', text: '.share-sheet{width:max(100vw, 3000px);max-width:max(100vw, 3000px)}\n' + TARGETS + '\n' + CHIP }])
-  assert.match(r.fails.join('\n'), /没系在 100vw 上/)
+  assert.match(r.fails.join('\n'), /Chrome 79/)
 })
 
 test('calc(100vw - -24px) 要红——相邻两个运算符是一元负号，减掉负数等于加宽', () => {
@@ -140,9 +179,9 @@ test('overflow-y:auto !important 与 overscroll-behavior:none !important 要继�
   assert.deepEqual(r.fails, [], r.fails.join('\n'))
 })
 
-// 收紧之后合规写法还是得绿：玻璃那份用的 min(…, calc(100vw - …)) 与裸 100vw、min(100vw, 520px) 三种形状。
-test('系在 100vw 上的三种合规形状都要绿（min 里减、裸 100vw、min(100vw, 520px)）', () => {
-  for (const w of ['min(520px, calc(100vw - 24px))', '100vw', 'min(100vw, 520px)', 'calc(100vw - 24px)']) {
+// 收紧之后合规写法还是得绿：设备认的下界写法——固定 px、calc 里的 vw、裸 100vw 三种都配 viewport 相对的 max-width。
+test('收口上界系在 100vw 上 + width 有界不含算术函数 ⇒ 绿（三种 width 写法一律）', () => {
+  for (const w of ['520px', 'calc(480px + 2vmin)', '84%', '30rem', '100vw']) {
     const r = judge([{ name: 'g.css', text: `.share-sheet{width:${w};max-width:calc(100vw - 24px)}\n` + TARGETS + '\n' + CHIP }])
     assert.deepEqual(r.fails, [], `${w} ⇒ ${r.fails.join('；')}`)
   }
