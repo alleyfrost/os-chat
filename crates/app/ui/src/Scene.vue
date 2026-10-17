@@ -11,7 +11,7 @@
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, ref } from 'vue'
-import { orbitDriftSeconds } from './state.js'
+import { orbitDriftSeconds, rttSubtitle } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -42,6 +42,7 @@ const busy = ref(false)
 
 // 同 hostname 以圈子面为准：入圈是比「局域网里见过」更强的事实，一个设备只画一个节点。
 // LAN 动作（互联/邀请）只对圈外设备有意义，去重不丢任何出口。
+// M4c-T2：PeerDto 带 rttMs，带进节点供副标题显示。LanPeerDto 不带（undefined → rttSubtitle 退回空串）。
 const nodes = computed(() => {
   const seen = new Set()
   const list = []
@@ -50,6 +51,7 @@ const nodes = computed(() => {
     list.push({
       key: p.hostname, source: 'circle', hostname: p.hostname,
       label: p.displayName || p.hostname, online: p.online, unread: p.unread || 0, friend: false,
+      rttMs: p.rttMs,
     })
   }
   for (const d of state.lan.devices) {
@@ -57,6 +59,7 @@ const nodes = computed(() => {
     list.push({
       key: d.hostname, source: 'lan', hostname: d.hostname,
       label: d.displayName || d.hostname, online: d.online, unread: d.unread || 0, friend: d.friend,
+      rttMs: undefined,
     })
   }
   return list
@@ -213,6 +216,7 @@ async function leave() {
               </span>
               <span class="node-ball" :class="{ breath: n.online }"></span>
               <span class="node-label">{{ n.label }}</span>
+              <span v-if="rttSubtitle(n.rttMs, n.online)" class="node-rtt">{{ rttSubtitle(n.rttMs, n.online) }}</span>
               <span v-if="n.unread > 0" class="badge">{{ n.unread }}</span>
 
               <div v-if="n.source === 'lan' && state.active === n.key && state.activeSource === 'lan'" class="node-acts" @click.stop>

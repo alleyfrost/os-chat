@@ -317,6 +317,12 @@ export function drawerTitleWithRtt(label, rttMs) {
   return `${label} · ${rttMs}ms`
 }
 
+// M4c-T2：径向节点 RTT 副标题。离线时即使有上次 RTT 也不显——别让屏幕暗示一个已死设备还活着。
+export function rttSubtitle(rttMs, online) {
+  if (!online || !Number.isFinite(rttMs)) return ''
+  return `${rttMs}ms`
+}
+
 // M3h：反相层的相位来源。`.orbit` 的 computed transform 就是一个旋转矩阵，θ=atan2(b,a) 直接给出
 // 「这一圈已经走了多少」，θ/360*period 即已走的秒数——不需要 WAAPI（Element.getAnimations 是 Chrome 84+，
 // 下限机 Chrome/78 上是 undefined）。它必须在渲染路径上不抛：抛了等于整棵场景挂不上。

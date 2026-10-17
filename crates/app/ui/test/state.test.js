@@ -5,7 +5,7 @@ import {
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
-  orbitDriftSeconds, drawerTitleWithRtt,
+  orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -320,4 +320,15 @@ test('drawerTitleWithRtt：带 RTT 拼成「label · Xms」，缺/null/非有限
   assert.equal(drawerTitleWithRtt('阿桃', null), '阿桃')
   assert.equal(drawerTitleWithRtt('阿桃', undefined), '阿桃')
   assert.equal(drawerTitleWithRtt('阿桃', NaN), '阿桃', 'NaN 退回纯 label——别让屏幕出现「NaNms」')
+})
+
+// M4c-T2：径向节点的 RTT 副标题。与抽屉头同语义但独立——节点离线时即使有上次 RTT 也不显（离线就不活着）。
+// PeerDto 带在线位（online:true/false）；LanPeerDto 没 rttMs，undefined 同样退回空串。
+test('rttSubtitle：在线且有有限 rttMs 给「Xms」，离线/缺/NaN 一律空串', () => {
+  assert.equal(rttSubtitle(9, true), '9ms')
+  assert.equal(rttSubtitle(0, true), '0ms', '0ms 也是有效读数')
+  assert.equal(rttSubtitle(9, false), '', '离线时不显——别让屏幕暗示一个已死设备还活着')
+  assert.equal(rttSubtitle(null, true), '')
+  assert.equal(rttSubtitle(undefined, true), '')
+  assert.equal(rttSubtitle(NaN, true), '', 'NaN 不上屏')
 })

@@ -440,6 +440,7 @@ button.primary {
    按 DOM 顺序给「第二个元素」加 margin 会加到 .node-ball 上——整列往下偏 5px，gap 版没有这一偏。
    流内首子项就是 .node-ball，所以缝点名加在它之后那三个流内成员上。 */
 .dev-node > .node-label,
+.dev-node > .node-rtt,
 .dev-node > .badge,
 .dev-node > .node-acts { margin-top: 5px; }
 
@@ -474,6 +475,15 @@ button.primary {
 }
 
 .dev-node.active .node-label { color: var(--text); }
+
+/* M4c-T2：RTT 副标题——比 label 更小、更暗，只在在线且 rttMs 有效时渲染。
+   不参与 .offline 的灰度：它在在线设备上才出现，不与 opacity:0.35 同时生效。 */
+.node-rtt {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0.7;
+}
 
 /* 在线慢呼吸：只在亮的时候呼吸，离线节点被 .offline 整支灰掉，不跑动画。 */
 .node-ball.breath { animation: breath 3.6s ease-in-out infinite; }
