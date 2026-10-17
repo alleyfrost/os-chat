@@ -100,4 +100,35 @@ class ShareRulesTest {
     // 本来就在上限内的名字原样通过。
     assertEquals("报告.txt", ShareRules.capBytes("报告.txt"))
   }
+
+  @Test
+  fun staleStagingKeepsWhatTheCurrentPayloadReferences() {
+    val existing = listOf("a.pdf" to 0L, "b.pdf" to 0L)
+    assertEquals(emptyList<String>(),
+      ShareRules.staleStaging(existing, setOf("a.pdf", "b.pdf"), nowMs = 10_000L, ttlMs = 60_000L))
+  }
+
+  @Test
+  fun staleStagingDeletesUnreferencedOnlyAfterTheTtl() {
+    // TTL 内**不删**：上一发还没发出去、Rust 可能正读着那两个字节（发送是异步的，删了就是一发失败）。
+    assertEquals(emptyList<String>(),
+      ShareRules.staleStaging(listOf("old.pdf" to 9_000L), emptySet(), nowMs = 10_000L, ttlMs = 60_000L))
+    // 70_000 - 9_000 = 61_000 > 60_000 才算老过 TTL（10_000 那一发差 1_000 毫秒，仍在窗内）。
+    assertEquals(listOf("old.pdf"),
+      ShareRules.staleStaging(listOf("old.pdf" to 9_000L), emptySet(), nowMs = 70_000L, ttlMs = 60_000L))
+  }
+
+  @Test
+  fun staleStagingDeletesOldUnreferencedEvenWhenSomethingElseIsKept() {
+    val existing = listOf("keep.pdf" to 60_000L, "junk.pdf" to 0L)
+    assertEquals(listOf("junk.pdf"),
+      ShareRules.staleStaging(existing, setOf("keep.pdf"), nowMs = 61_000L, ttlMs = 60_000L))
+  }
+
+  @Test
+  fun staleStagingTreatsUnreadableMtimeAsExpired() {
+    // lastModified() 对不存在的文件返回 0——0 必须落进「比现在老」那一档，不能因为读不到就永久留着。
+    assertEquals(listOf("ghost.pdf"),
+      ShareRules.staleStaging(listOf("ghost.pdf" to 0L), emptySet(), nowMs = 61_000L, ttlMs = 60_000L))
+  }
 }

@@ -348,7 +348,7 @@ git commit -m "fix(m3e): 分享挂起槽改 CAS 清位（ShareSlot）——回�
   输出**该删的名字列表**。纯函数，磁盘与时间都由调用方交进来（可测的全部理由）。
 - Consumes：`SharePlugin.intake()` 里 payload 建成之后、`slot.put()` 之前。
 
-- [ ] **Step 1（RED）：ShareRulesTest 追加四条**
+- [x] **Step 1（RED）：ShareRulesTest 追加四条**
 
 ```kotlin
   @Test fun staleStagingKeepsWhatTheCurrentPayloadReferences() {
@@ -382,7 +382,7 @@ git commit -m "fix(m3e): 分享挂起槽改 CAS 清位（ShareSlot）——回�
 Run: `cd crates/app/gen/android && ./gradlew :app:testUniversalDebugUnitTest --tests '*ShareRulesTest*' 2>&1 | tail -20`
 Expected：编译失败 `unresolved reference: staleStaging`。
 
-- [ ] **Step 2（GREEN）：ShareRules 里加纯函数**（放在 `disambiguate` 附近，同一文件同一职责族）
+- [x] **Step 2（GREEN）：ShareRules 里加纯函数**（放在 `disambiguate` 附近，同一文件同一职责族）
 
 ```kotlin
   // 暂存目录的有界清理：只删「本次载荷不引用、且老于 TTL」的那些。
@@ -392,7 +392,7 @@ Expected：编译失败 `unresolved reference: staleStaging`。
     existing.filter { (name, mtime) -> name !in keep && nowMs - mtime > ttlMs }.map { it.first }
 ```
 
-- [ ] **Step 3：SharePlugin 接线（一次调用，一条计数日志）**
+- [x] **Step 3：SharePlugin 接线（一次调用，一条计数日志）**
 
 `intake()` 里 `slot.put(payload)` **之前**插一段（文件名不进日志，只打条数——spec §3 末的口径）：
 
@@ -427,12 +427,12 @@ Expected：编译失败 `unresolved reference: staleStaging`。
 `companion object` 里加 `private const val STAGING_TTL_MS = 24L * 60 * 60 * 1000`（一天：一发未送意图的寿命上限，
 远大于一次发送的秒级窗口）。
 
-- [ ] **Step 4：复跑 Kotlin 全套 + 编译**
+- [x] **Step 4：复跑 Kotlin 全套 + 编译**
 
 `cd crates/app/gen/android && ./gradlew :app:testUniversalDebugUnitTest 2>&1 | tail -25` → BUILD SUCCESSFUL，
 `ShareRulesTest` 全绿（含新增 4 条）。
 
-- [ ] **Step 5：Commit**
+- [x] **Step 5：Commit**
 
 ```bash
 git add crates/app/gen/android/app/src/main/java/com/oschat/app/ShareRules.kt \

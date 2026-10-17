@@ -57,6 +57,8 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       Log.i(TAG, "share intake dropped")
       return
     }
+    // 暂存目录的有界清理（M3e）：本次载荷引用的那些不动，其余老过 TTL 的删掉。
+    pruneStaging(payload)
     slot.put(payload)
     deliver()
   }
@@ -178,6 +180,25 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  // 暂存目录的有界清理：判据在 ShareRules.staleStaging（纯函数，可单测），这里只做磁盘那一侧。
+  // 名字不进日志——只打删了几条（spec §3 末的口径：文件名、文本内容、上游异常原文一概不进日志）。
+  private fun pruneStaging(payload: JSONObject) {
+    val dir = File(activity.filesDir, SHARE_DIR_NAME)
+    val children = dir.list() ?: return
+    val keep = mutableSetOf<String>()
+    val files = payload.optJSONArray("files") ?: JSONArray()
+    for (i in 0 until files.length()) {
+      files.optJSONObject(i)?.optString("name")?.let { if (it.isNotEmpty()) keep.add(it) }
+    }
+    val stale = ShareRules.staleStaging(
+      children.map { it to File(dir, it).lastModified() }, keep, System.currentTimeMillis(), STAGING_TTL_MS)
+    var deleted = 0
+    for (name in stale) {
+      if (File(dir, name).delete()) deleted++
+    }
+    if (deleted > 0) Log.i(TAG, "share staging pruned=" + deleted)
+  }
+
   private fun deliver() {
     val payload = slot.peek() ?: return
     val wv = webView ?: return
@@ -206,5 +227,9 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
   companion object {
     private const val TAG = "oschat-share"
     const val SHARE_DIR_NAME = "oschat-share"
+
+    // 暂存文件的老化窗口：一天。一发未送意图的寿命上限，远大于一次发送的秒级窗口——
+    // 窗内的旧文件可能还被输入框里的上一发引用着，删它就是制造一次失败发送。
+    private const val STAGING_TTL_MS = 24L * 60 * 60 * 1000
   }
 }

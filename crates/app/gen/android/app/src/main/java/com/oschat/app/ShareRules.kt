@@ -38,6 +38,13 @@ object ShareRules {
   // 有干净显示名就用它，没有就用 oschat-<序号>；调用方拿到结果还要过 disambiguate。
   fun storedName(raw: String?, index: Long): String = safeName(raw).ifEmpty { "oschat-$index" }
 
+  // 暂存目录的有界清理：只删「本次载荷不引用、且老于 TTL」的那些。
+  // 为什么不立刻删非引用的：发送是异步的——上一发还躺在输入框里、Rust 可能正读同一批字节，
+  // 收了新分享就把旧的清掉会直接制造一次失败发送。TTL 是这条时间窗的显式上界。
+  // 磁盘与时间都由调用方交进来：这条判据要能在 JVM 单测里跑（同本文件头部那条口径）。
+  fun staleStaging(existing: List<Pair<String, Long>>, keep: Set<String>, nowMs: Long, ttlMs: Long): List<String> =
+    existing.filter { (name, mtime) -> name !in keep && nowMs - mtime > ttlMs }.map { it.first }
+
   // 按 UTF-8 字节封顶：只删不增、从头保留，逐个码点走（所以绝不让代理对劈成半个字符）。
   // 尾扩展名要保住——削的是茎名，不是 ".txt"；扩展名自己就超上限（或吃掉整个预算）时退化成整串截断。
   // 保留的是名字的头部，所以原名头部的字母数字不会因封顶而丢（safeName 已把内容放在最前）。
