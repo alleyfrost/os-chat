@@ -238,17 +238,15 @@ pub fn run() {
             };
             // 裁决 B：独立线程执行 block_on，主线程只等 3s。
             // App::run 把调用线程记为 main_thread_id——绝不能在退出回调里阻塞主线程。
-            let (tx, rx) = std::sync::mpsc::channel::<()>();
-            std::thread::spawn(move || {
-                tauri::async_runtime::block_on(app::supervisor::shutdown(s));
-                let _ = tx.send(());
-            });
-            if rx
-                .recv_timeout(app::supervisor::SHUTDOWN_TIMEOUT)
-                .is_err()
-            {
-                tracing::warn!("收尾超过 3s，直接进入进程退出");
-            }
+            //
+            // §7.3(i) BACK→SIGABRT：JoinHandle 不许丢。原先 `std::thread::spawn` 直接扔掉 handle，
+            // 超时即返回 ⇒ run_return 接着返回 ⇒ `__cxa_finalize` 跑静态析构，而 spawn 线程的
+            // tokio runtime 仍活着 ⇒ 并发销毁 ⇒ `pthread_mutex_lock on a destroyed mutex` ⇒ SIGABRT。
+            // `spawn_blocking_shutdown` 超时后仍 `join()` 等线程收尾——主线程多阻塞一会，换进程不崩。
+            let _ = app::supervisor::spawn_blocking_shutdown(
+                || tauri::async_runtime::block_on(app::supervisor::shutdown(s)),
+                app::supervisor::SHUTDOWN_TIMEOUT,
+            );
         }
     });
 }

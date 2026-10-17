@@ -429,6 +429,42 @@ pub async fn shutdown(state: AppState) {
     }
 }
 
+/// 收尾 spawn 线程的两种结局：预算内完成 vs 超时后 join 等。
+/// `SlowCompleted` 不是错误——`run_return` 返回前只要 join 拿了，runtime 销毁次序就稳；
+/// 进程退出的总时长会多出 spawn 线程未跑完的那段时间，不报错。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownOutcome {
+    WithinTimeout,
+    SlowCompleted,
+}
+
+/// §7.3(i) BACK→SIGABRT：`run_return` 返回前必须 join 完收尾 spawn 线程。
+/// `__cxa_finalize` 跑静态析构时 spawn 线程的 tokio runtime 还活着 ⇒ 并发销毁 ⇒
+/// `pthread_mutex_lock on a destroyed mutex` ⇒ SIGABRT。
+/// spawn 的 JoinHandle 不许丢：超时只走 `warn!`，仍 `join().unwrap()` 阻塞至线程退出。
+///
+/// 主线程在 `Exit` 回调里阻塞的代价是「进程退出多等几秒」，远低于「进程崩溃」的代价。
+/// 这是对裁决 B「主线程只等 3s」的修订：3s 是给用户体感一个「不会卡死」的承诺，
+/// 但超时**不**意味着丢掉 spawn 线程，而是记一笔后再等它收尾。
+pub fn spawn_blocking_shutdown<F>(shutdown: F, timeout: Duration) -> ShutdownOutcome
+where
+    F: FnOnce() + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        shutdown();
+        let _ = tx.send(());
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(()) => ShutdownOutcome::WithinTimeout,
+        Err(_) => {
+            tracing::warn!("收尾超过 {:?}，等待 spawn 线程完成后再退出", timeout);
+            let _ = handle.join();
+            ShutdownOutcome::SlowCompleted
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -576,5 +612,62 @@ mod tests {
         shutdown(s.clone()).await;
         assert!(s.is_shutting_down(), "收尾开跑后 bootstrap 的门必须永久关闭");
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// §7.3(i) BACK→SIGABRT：收尾 spawn 的线程不许被丢弃 JoinHandle。
+    /// 原先 `lib.rs:241` 的 `std::thread::spawn` 直接把 JoinHandle 扔在地上，主线程 `recv_timeout`
+    /// 超时即返回；run_return 接着返回 → `__cxa_finalize` 跑静态析构，而 spawn 线程的 tokio
+    /// runtime 还活着，并发销毁 → `pthread_mutex_lock on a destroyed mutex` → SIGABRT。
+    /// 修复的契约：即便超时，调用方返回前必须 join 完 spawn 线程——这样新生的 runtime 与
+    /// 静态析构次序被钉死，不会并发销毁。
+    ///
+    /// 这条钉的是「即使 timeout 触发，spawn 线程仍要先完成再返回」——所以 mock 让 shutdown
+    /// 睡 2×timeout 再递增计数；若丢 JoinHandle，返回时计数还是 0。
+    #[test]
+    fn blocking_shutdown_waits_for_thread_even_when_timeout_fires() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let done = Arc::new(AtomicUsize::new(0));
+        let done_clone = done.clone();
+        let timeout = Duration::from_millis(50);
+        let shutdown_fn = move || {
+            std::thread::sleep(timeout * 2);
+            done_clone.fetch_add(1, Ordering::SeqCst);
+        };
+
+        let outcome = spawn_blocking_shutdown(shutdown_fn, timeout);
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            1,
+            "超时后仍须 join 完 spawn 线程再返回"
+        );
+        assert_eq!(
+            outcome,
+            ShutdownOutcome::SlowCompleted,
+            "超时即算 SlowCompleted"
+        );
+    }
+
+    /// 对照组：shutdown 在预算内完成时返回 WithinTimeout，且线程的副作用照样落到调用方身上。
+    #[test]
+    fn blocking_shutdown_returns_within_timeout_when_fast() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let done = Arc::new(AtomicUsize::new(0));
+        let done_clone = done.clone();
+        let timeout = Duration::from_millis(200);
+        let shutdown_fn = move || {
+            done_clone.fetch_add(1, Ordering::SeqCst);
+        };
+
+        let outcome = spawn_blocking_shutdown(shutdown_fn, timeout);
+        assert_eq!(done.load(Ordering::SeqCst), 1, "spawn 线程必须真的跑过");
+        assert_eq!(
+            outcome,
+            ShutdownOutcome::WithinTimeout,
+            "预算内完成 = WithinTimeout"
+        );
     }
 }
