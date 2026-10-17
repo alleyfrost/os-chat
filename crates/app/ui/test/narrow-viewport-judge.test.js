@@ -1,0 +1,351 @@
+// M3d 窄屏真机门的**判据**回归测试。
+// 为什么这份测试住在 UI 的 test/ 里：`npm test`（node --test test/*.test.js）是仓库唯一在跑的
+// node 测试入口，判据放进别的目录就不会被任何命令跑到，等于没有测试。被测对象是
+// scripts/m3/narrow_viewport_judge.mjs——它是 Mac 侧纯函数（吃页内采到的读数 JSON，出 PASS/红），
+// 不碰设备，所以能离线回归。
+//
+// 这一批用例是 2026-10-17 那次评审的直接产物，三条主线：
+// ① 横轴两截都要判：归档的红读数里 `docSW 375 > visualWidth 374.22`（8 个相位里 7 个），
+//    而同期 `bodySW` 是干净的 374——旧门只断言 bodySW，那一发是**看着绿走过去**的。
+// ② 判不了必须是红：NaN / 缺字段 / 空 samples / 扫描没生效，这些路径在旧门里会**空过**
+//    （`typeof NaN === "number"`，`Math.max(...[]) === -Infinity`，两者与上界比都是 false）。
+// ③ overscroll 要按**测到的可滚溢出**判，不按「CSS 里写了没写」判：`.scene` 的 overflow:hidden
+//    把溢出从根搬到自己身上，声明式枚举看不见它。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { judgeOverflow, judgeOverscroll } from '../../../../scripts/m3/narrow_viewport_judge.mjs'
+
+const execFileP = promisify(execFile)
+const JUDGE = fileURLToPath(new URL('../../../../scripts/m3/narrow_viewport_judge.mjs', import.meta.url))
+
+// 真机 CSS 视口（Huawei HBP-AL00，1260×2844，dpr 3.375）——取自归档读数，逐字。
+const VW = 374.22222900390625
+const VH = 843.25927734375
+
+/// 一个相位的读数。默认值是**修好后**那份（gate-green.txt：374/374/843/843 八个相位全平）。
+/// orbitRight 默认逐相位摆动，因为门的效力守卫要求「各相位真的测到不同的包围盒」——
+/// 常数会让守卫红，所以干净读数也必须显式摆动它。
+function sample(over = {}) {
+  return {
+    phase: '0/8', bodySW: 374, docSW: 374, bodySH: 843, docSH: 843,
+    innerW: 374, innerH: 843, orbitRight: 325, maxRight: 325,
+    overflowers: [], stretchables: [], ...over,
+  }
+}
+
+function sweep(samples, over = {}) {
+  return {
+    phases: samples.length, seek: 'currentTime', spinnerCount: 13,
+    orbitFound: true, orbitAnimations: 1, periodMs: 150000, samples,
+    // 在场节点数。0 = 圈里没人（桌面替身就是这一发），这时歪不歪无从判起，见下面那条测试。
+    uprightCount: 0, ...over,
+  }
+}
+
+/// orbitRight 在 325..378 之间摆动 8 档——修后真机上 `.orbit` 的包围盒确实出界（被 .scene 裁掉），
+/// 但根上没有可滚溢出；这个摆动同时满足效力守卫。
+function sweptClean() {
+  return Array.from({ length: 8 }, (_, i) =>
+    sample({ phase: `${i}/8`, orbitRight: 325 + i * 7, maxRight: 325 + i * 7 }))
+}
+
+function reading(sweepVal, cssVal) {
+  return { schema: 2, visualWidth: VW, visualHeight: VH, sweep: sweepVal, css: cssVal }
+}
+
+function cleanCss(over = {}) {
+  return {
+    sheetCount: 1, ruleCount: 142, cssomBlocked: [],
+    rootOverscrollX: 'none', rootOverscrollY: 'none',
+    bodyOverscrollX: 'none', bodyOverscrollY: 'none',
+    scrollers: [
+      { sel: '.overlay', overflowY: 'auto', overscrollX: 'none', overscrollY: 'none' },
+      { sel: '.share-files', overflowY: 'auto', overscrollX: 'none', overscrollY: 'none' },
+      { sel: '.stream', overflowY: 'auto', overscrollX: 'none', overscrollY: 'none' },
+    ],
+    ...over,
+  }
+}
+
+const failText = (res) => res.fails.join('\n')
+
+// —— 判据一：根上没有可滚动溢出 ——
+
+test('判据一：修后读数（两轴四值都 ≤ 可视）绿', () => {
+  const r = reading(sweep(sweptClean()), cleanCss())
+  const res = judgeOverflow(r)
+  assert.deepEqual(res.fails, [], failText(res))
+  assert.ok(res.passes.length > 0)
+})
+
+test('判据一：归档红读数——bodySW 干净但 docSW 出界，必须红在横轴', () => {
+  // gate-red.txt 的 samples 逐字：0..5/8 与 7/8 是 bodySW 374 / docSW 375 / docSH 846，6/8 是 382/382。
+  const red = Array.from({ length: 8 }, (_, i) =>
+    sample({
+      phase: `${i}/8`,
+      bodySW: i === 6 ? 382 : 374,
+      docSW: i === 6 ? 382 : 375,
+      docSH: 846, bodySH: 843, innerW: 375, innerH: 846,
+      orbitRight: 325 + i * 7,
+    }))
+  const res = judgeOverflow(reading(sweep(red), cleanCss()))
+  assert.equal(res.fails.length, 2, '要同时红在 docSW 与 docSH 两截')
+  assert.match(failText(res), /docSW/)
+  assert.match(failText(res), /bodySW/, '6/8 那一相 bodySW 382 也要点名')
+})
+
+test('判据一：只有 bodySH 出界（根竖向可滚）必须红——旧门没有这一轴', () => {
+  const s = sweptClean().map((x, i) => sample({ ...x, phase: `${i}/8`, bodySH: 850 }))
+  const res = judgeOverflow(reading(sweep(s), cleanCss()))
+  assert.equal(res.fails.length, 1)
+  assert.match(failText(res), /bodySH/)
+})
+
+// —— 判据一：判不了必须红（旧门的空过路径）——
+
+test('判据一：缺字段 / NaN / 非数 一律红，不许空过', () => {
+  for (const key of ['bodySW', 'docSW', 'bodySH', 'docSH']) {
+    const bad = sweptClean().map((x, i) => sample({ ...x, phase: `${i}/8`, [key]: undefined }))
+    const res = judgeOverflow(reading(sweep(bad), cleanCss()))
+    assert.equal(res.fails.length, 1, `${key} 缺失要红：` + failText(res))
+    assert.match(failText(res), new RegExp(key))
+
+    const nan = sweptClean().map((x, i) => sample({ ...x, phase: `${i}/8`, [key]: NaN }))
+    const res2 = judgeOverflow(reading(sweep(nan), cleanCss()))
+    assert.equal(res2.fails.length, 1, `${key}=NaN 要红（typeof NaN === "number" 是旧门的洞）`)
+  }
+  const badVw = reading(sweep(sweptClean()), cleanCss())
+  badVw.visualWidth = NaN
+  assert.ok(judgeOverflow(badVw).fails.length === 1)
+})
+
+test('判据一：空 samples / 样本数与 phases 不符 / phases 太少 都红', () => {
+  assert.match(failText(judgeOverflow(reading(sweep([]), cleanCss()))), /个样本/)
+  const mismatch = sweep(sweptClean())
+  mismatch.phases = 12
+  assert.match(failText(judgeOverflow(reading(mismatch, cleanCss()))), /对不上/)
+  const few = sweep(sweptClean().slice(0, 3))
+  assert.match(failText(judgeOverflow(reading(few, cleanCss()))), /相位/)
+})
+
+test('判据一：Math.max(...[]) 那种 -Infinity 空过——扫到 0 个样本不能算绿', () => {
+  const s = sweep(sweptClean())
+  s.samples = []
+  s.phases = 0
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.ok(res.fails.length >= 1, '空样本必须红')
+})
+
+// —— 判据一：扫描效力守卫（旧门把「同一活帧采 8 次」也当扫描）——
+
+test('判据一：扫描没生效的六种形状各自要红', () => {
+  const cases = [
+    ['spinnerCount 0（选择器改名后静默退化）', (s) => { s.spinnerCount = 0 }],
+    ['找不到 .orbit', (s) => { s.orbitFound = false }],
+    ['.orbit 没有动画（拿不到 currentTime）', (s) => { s.orbitAnimations = 0 }],
+    ['没用确定性 seek', (s) => { s.seek = 'none' }],
+    ['周期读不出来', (s) => { s.periodMs = 0 }],
+    ['周期与 Scene.vue 的 150s 差一个数量级', (s) => { s.periodMs = 1 }],
+  ]
+  for (const [label, mut] of cases) {
+    const s = sweep(sweptClean())
+    mut(s)
+    const res = judgeOverflow(reading(s, cleanCss()))
+    assert.equal(res.fails.length, 1, label + ' 要红：' + failText(res))
+    assert.match(failText(res), /生效|扫不动/, label + ' 的红要说「扫描没生效」')
+  }
+})
+
+test('判据一：各相位 .orbit 包围盒不摆动 = 根本没跳到相位，红', () => {
+  const s = sweep(sweptClean().map((x) => ({ ...x, orbitRight: 325 })))
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1)
+  assert.match(failText(res), /没有随相位变化/)
+})
+
+test('判据一：两相摆动但只差 0.2px（没真跳）也红', () => {
+  const s = sweep(sweptClean().map((x, i) => ({ ...x, orbitRight: 325 + (i % 2) * 0.2 })))
+  assert.match(failText(judgeOverflow(reading(s, cleanCss()))), /没有随相位变化/)
+})
+
+// —— 判据一：扫描不许把反相层歪掉（Scene.vue 那个每 key 缓存的负延迟是承重的）——
+// 生产里 `.node-upright` 的负 animation-delay 抵消 `.orbit` 的漂移，节点标签恒正立。
+// 旧写法给所有 upright 写**同一个** delay ⇒ 每个相位量到的都是一幅生产里从不存在的歪斜场景，
+// 而歪过的 92×70 盒子包围盒更大 ⇒ 取到的 max 不是产品的 max。现在按各自 t0 加同一增量定相，
+// 并把实测倾角交上来当守卫。
+
+test('判据一：有在场节点且实测倾角小 → 绿', () => {
+  const s = sweep(sweptClean(), { uprightCount: 3 })
+  s.samples = s.samples.map((x) => ({ ...x, uprightTiltMax: 0.12 }))
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+})
+
+test('判据一：扫描把节点歪了要红（那一相量到的包围盒不属于生产）', () => {
+  const s = sweep(sweptClean(), { uprightCount: 3 })
+  s.samples = s.samples.map((x, i) => ({ ...x, uprightTiltMax: i === 6 ? 34.5 : 0.1 }))
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1)
+  assert.match(failText(res), /歪/)
+  assert.match(failText(res), /34\.5/)
+})
+
+test('判据一：报了在场节点却没交倾角读数 = 判不了，红', () => {
+  const s = sweep(sweptClean(), { uprightCount: 3 })
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /倾角/)
+})
+
+test('判据一：一个节点都不在场（圈里没人）时不判倾角，也不许因此红', () => {
+  const s = sweep(sweptClean(), { uprightCount: 0 })
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+})
+
+test('判据一：uprightCount 这个字段本身缺失 = 页内没按 v2 交账，红', () => {
+  const s = sweep(sweptClean())
+  delete s.uprightCount
+  assert.equal(judgeOverflow(reading(s, cleanCss())).fails.length, 1)
+})
+
+test('判据一：倾角是 null（页内 NaN 序列化过来的）= 有层没量到盒子，红', () => {
+  // 页内那条写法：`.node-upright` 底下没有可测盒子就记 NaN，JSON.stringify 把 NaN 落成 null。
+  // 不许「一个盒子都没量到」被读成「倾角 0°，全绿」。
+  const s = sweep(sweptClean(), { uprightCount: 2 })
+  s.samples = s.samples.map((x) => ({ ...x, uprightTiltMax: null }))
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /倾角/)
+})
+
+test('判据一：绿那行的 PASS 要把实测倾角与在场节点数一起交出来（归档那行得是证据不是自称）', () => {
+  const s = sweep(sweptClean(), { uprightCount: 3 })
+  s.samples = s.samples.map((x, i) => ({ ...x, uprightTiltMax: 0.03 + i * 0.01 }))
+  const res = judgeOverflow(reading(s, cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+  assert.match(res.passes[0], /倾角/)
+  assert.match(res.passes[0], /0\.1/, '要带上八相里最大的那个实测倾角')
+  assert.match(res.passes[0], /3/, '要带上在场节点数')
+})
+
+// —— 判据二：overscroll 钉住 ——
+
+test('判据二：三条滚动容器 + 根计算值都钉住 → 绿', () => {
+  const res = judgeOverscroll(reading(sweep(sweptClean()), cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+})
+
+test('判据二：归档红读数——三条 (未写) 要逐条点名', () => {
+  const css = cleanCss({
+    rootOverscrollX: 'auto', rootOverscrollY: 'auto',
+    bodyOverscrollX: 'auto', bodyOverscrollY: 'auto',
+    scrollers: ['.overlay', '.share-files', '.stream'].map((sel) =>
+      ({ sel, overflowY: 'auto', overscrollX: '(未写)', overscrollY: '(未写)' })),
+  })
+  const res = judgeOverscroll(reading(sweep(sweptClean()), css))
+  for (const sel of ['.overlay', '.share-files', '.stream']) {
+    assert.match(failText(res), new RegExp(sel.replace('.', '\\.')), sel + ' 要出现在红里')
+  }
+  assert.match(failText(res), /html/)
+  assert.match(failText(res), /body/)
+})
+
+test('判据二：CSSOM 读不动是红，不是「空集合全绿」', () => {
+  const a = judgeOverscroll(reading(sweep(sweptClean()), cleanCss({ cssomBlocked: ['inline'] })))
+  assert.equal(a.fails.length, 1)
+  assert.match(failText(a), /读不动/)
+  const b = judgeOverscroll(reading(sweep(sweptClean()), cleanCss({ scrollers: [] })))
+  assert.match(failText(b), /一条/)
+  const c = judgeOverscroll(reading(sweep(sweptClean()), cleanCss({ ruleCount: 3 })))
+  assert.match(failText(c), /读不动/)
+})
+
+test('判据二：只钉了一轴要红（旧门只比 shorthand，x 轴是洞）', () => {
+  const css = cleanCss({
+    scrollers: [{ sel: '.stream', overflowY: 'auto', overscrollX: 'auto', overscrollY: 'none' }],
+  })
+  const res = judgeOverscroll(reading(sweep(sweptClean()), css))
+  assert.equal(res.fails.length, 1)
+  assert.match(failText(res), /x/)
+})
+
+test('判据二：根只钉了 y、x 还 auto 要红', () => {
+  const res = judgeOverscroll(reading(sweep(sweptClean()), cleanCss({ rootOverscrollX: 'auto' })))
+  assert.equal(res.fails.length, 1)
+  assert.match(failText(res), /html/)
+})
+
+// —— 判据二：按「测到的可滚溢出」判，这一条是 .scene 那处的执法者 ——
+
+test('判据二：元素有实测横向溢出却没钉住 → 红，即使 CSS 里根本没有这条规则', () => {
+  // 评审 Critical ③：`.scene{overflow:hidden}` 不删溢出、只是把父主从根换成 .scene——
+  // 危险相位上它自己有 ~4.4px 横向可滚溢出，而声明式枚举（只看 overflow-y:auto|scroll 的规则）看不见它。
+  const s = sweep(sweptClean().map((x, i) => i === 6
+    ? { ...x, stretchables: [{ key: 'DIV.scene', overX: 4.4, overY: 0, overscrollX: 'auto', overscrollY: 'auto' }] }
+    : x))
+  const res = judgeOverscroll(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1, failText(res))
+  assert.match(failText(res), /scene/)
+})
+
+test('判据二：同一个实测溢出但已钉住 → 绿（评审那条 fork 两种答案都被这条盖住）', () => {
+  const s = sweep(sweptClean().map((x, i) => i === 6
+    ? { ...x, stretchables: [{ key: 'DIV.scene', overX: 4.4, overY: 0, overscrollX: 'none', overscrollY: 'none' }] }
+    : x))
+  const res = judgeOverscroll(reading(s, cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+})
+
+test('判据二：竖向实测溢出同样要判（拉伸发生在滚动边界那一轴）', () => {
+  const s = sweep(sweptClean().map((x, i) => i === 3
+    ? { ...x, stretchables: [{ key: 'TEXTAREA.composer-input', overX: 0, overY: 22, overscrollX: 'auto', overscrollY: 'auto' }] }
+    : x))
+  const res = judgeOverscroll(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1)
+  assert.match(failText(res), /textarea/i)
+})
+
+test('判据二：亚像素噪声（0.4px）不算溢出——不许把 float 抖动判成红', () => {
+  const s = sweep(sweptClean().map((x, i) => i === 6
+    ? { ...x, stretchables: [{ key: 'DIV.scene', overX: 0.4, overY: 0.3, overscrollX: 'auto', overscrollY: 'auto' }] }
+    : x))
+  const res = judgeOverscroll(reading(s, cleanCss()))
+  assert.deepEqual(res.fails, [], failText(res))
+})
+
+test('判据二：读数缺字段要红，不许静默当「没溢出」', () => {
+  const s = sweep(sweptClean().map((x) => ({
+    ...x,
+    stretchables: [{ key: 'DIV.scene', overX: undefined, overY: 0, overscrollX: 'auto', overscrollY: 'auto' }],
+  })))
+  const res = judgeOverscroll(reading(s, cleanCss()))
+  assert.equal(res.fails.length, 1, failText(res))
+})
+
+// —— CLI 契约：出话时机本身是判据（Task 12 的回归教训）——
+
+test('CLI：红只走 stderr，stdout 保持 0 字节；绿才打 stdout', async () => {
+  const green = reading(sweep(sweptClean()), cleanCss())
+  const red = reading(sweep(sweptClean().map((x, i) => ({ ...x, phase: `${i}/8`, docSW: 999 }))), cleanCss())
+  const dir = await mkdtemp(join(tmpdir(), 'm3d-judge-'))
+  await writeFile(join(dir, 'green.json'), JSON.stringify(green))
+  await writeFile(join(dir, 'red.json'), JSON.stringify(red))
+
+  const ok = await execFileP('node', [JUDGE, join(dir, 'green.json')])
+  assert.match(ok.stdout, /PASS/, '绿要在 stdout 上给人话')
+  assert.equal(ok.stderr.trim(), '')
+
+  let threw = null
+  try { await execFileP('node', [JUDGE, `${dir}/red.json`]) } catch (e) { threw = e }
+  assert.ok(threw, '红必须非 0 退出')
+  assert.equal(threw.code, 1)
+  assert.equal(threw.stdout, '', '红一个字节都不许往 stdout 吐')
+  assert.match(threw.stderr, /docSW/)
+})

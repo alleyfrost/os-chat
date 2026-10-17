@@ -1,26 +1,37 @@
 #!/usr/bin/env bash
-# M3 平台面真机门（spec §6/§7）：两条判据，都读**装在这台机上的那份产物**。
-# ① 根上不许有可滚动溢出（横竖两轴）：max(body.scrollWidth) <= visualViewport.width 且
-#    max(documentElement.scrollHeight) <= visualViewport.height（§1 完成判据 4 的两轴）。
-#    取 N 个相位的最大值而不是单帧：径向场景 150s 转一圈，`.orbit` 这个转动正方形的轴对齐包围盒
-#    随相位变宽（修前实测峰值 scrollWidth 382 > 可视 374.22、scrollHeight 846 > 843.26）——
-#    单帧采样等于抛硬币（2026-10-17 同一份产物两次跑出 374 与 377 两个数）。
-# ② 滚动容器必须钉住 overscroll：shipped CSS 里每条 `overflow-y: auto|scroll` 的规则都要写
-#    `overscroll-behavior: none`，且 html/body 的**计算值**为 none。
-#    为什么钉这条：Android 12+ 的 WebView 在滚动边界上会画「拉伸回弹」——整页被拽变形、
-#    半透明面板后面露出白色窗口底。症状是 2026-10-17 用户口报（「背景没固定…出现白边」），
-#    两条机制的前提都在真机量到了；`adb shell input swipe` 的合成拖拽没能把它画进截图，
-#    读数与这条局限见 capture/m3d-overscroll-2026-10-17/readouts.txt。拉伸只由 overscroll 触发，钉住即无。
-#    判在 CSSOM 规则上而不是判在场元素上：抽屉/分享弹层要人点开才有 DOM，门不许依赖界面态。
-# 需要：手机插着（USB 调试）+ oschat 在跑 + debug APK（WebView 自带 devtools socket，不必重编、不装任何东西）。
-# **不进** android_apk.sh——那条构建门不许依赖设备；口径同 scripts/m1/hub_preflight.sh 那种「可单跑的门」。
+# M3 平台面真机门（spec §6/§7）：两条判据，都读**装在这台机上的那份产物**。判决在
+# scripts/m3/narrow_viewport_judge.mjs 一份里（本脚本只测量、只交读数，不判）。
+#
+# 判据一「根上没有可滚动溢出」：body 与 documentElement 两个元素 × 横竖两轴，四个 scroll 尺寸都
+#   不许超过 visualViewport。要扫 N 个相位而不是单帧：径向场景 150s 转一圈，`.orbit` 这个转动正方形的
+#   轴对齐包围盒随相位变宽，**危险角只有 ±10.7°**（45° mod 90° 那一小段），单帧采样等于抛硬币。
+#   相位用 WAAPI 的 `Animation.currentTime` 同步定相（不是负 animation-delay，也不是多等帧）：
+#   24 相 ⇒ 15° 间隔 < 21.4° 的窗口 ⇒ **必落到峰值**，且把各动画各自的起点当偏移保留，
+#   所以节点的反相层不会歪（`.node-upright` 那个每 key 缓存的负延迟在生产里是承重的，不能覆盖它）。
+#   这条保真不是自称的：页内复合「根→`.dev-node`」整条 transform 链量出实测倾角，逐相交来由判据一判
+#  （> 2° 即红——歪了的相位量到的是生产里不存在的场景，它取到的 max 就不是产品的 max）。
+#   圈里没节点 ⇒ uprightCount 0 ⇒ 不判倾角；有层却量不到盒子 ⇒ 倾角记 NaN，判据一红在「判不了」。
+#   为什么以前只判 body：`body.scrollWidth` 是**内容**溢出，`documentElement.scrollWidth` 才是根这一档
+#   可滚的那一截；归档的红读数里出界的正是后者（docSW 375 > 374.22，同期 bodySW 干净的 374）。
+# 判据二「滚动容器钉住 overscroll」：Android 12+ 的 WebView 在滚动边界画「拉伸回弹」——整页被拽变形、
+#   半透明面板后面露出白色窗口底。症状是 2026-10-17 用户口报（「背景没固定…出现白边」），机制的两条
+#   前提都在真机量到了，但 `adb shell input swipe` 的合成拖拽没能把它画进截图（读数与这条局限见
+#   capture/m3d-overscroll-2026-10-17/readouts.txt）——**所以本门判的是声明与实测状态，不是「不再画回弹」这个观感**。
+#   两半：不依赖界面态的那半判 shipped CSS 里每条 `overflow-x|y: auto|scroll` 规则（x 与 y 两个轴都要钉）；
+#   依赖在场元素的那半判**实测真有可滚溢出**的盒子的计算值——`.scene{overflow:hidden}` 就是把溢出从根
+#   搬到自己身上，只按声明枚举看不见它。
+#
+# 需要：手机插着（USB 调试）+ oschat 在跑 + **debug** APK（WebView 自带 devtools socket，不必重编、不装任何东西）。
+#   release 包不暴露 `webview_devtools_remote_<pid>`（实测 socket 数 0）⇒ 这条门对 release 装机**结构性跑不了**，
+#   GREEN 只 certify debug 那一份产物；两者共用同一个 ui/dist，残余风险登记在验收台账里。
+# 不进 android_apk.sh——那条构建门不许依赖设备；口径同 scripts/m1/hub_preflight.sh 那种「可单跑的门」。
 # 跑法：bash scripts/m3/narrow_viewport.sh（仓库根）
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ -f "$HOME/.zshenv" ] && . "$HOME/.zshenv"
 
 ADB="${ANDROID_HOME:?ANDROID_HOME 未设（~/.zshenv）}/platform-tools/adb"
-OUT=${OUT_DIR:-docs/superpowers/capture/m3b-platform-$(date +%F)}
+OUT=${OUT_DIR:-docs/superpowers/capture/m3d-overscroll-$(date +%F)}
 mkdir -p "$OUT"
 TMP=$(mktemp -d)
 FORWARDED=0
@@ -59,7 +70,7 @@ console.log(p.webSocketDebuggerUrl);
 test -n "$WS" || { echo "② 拿不到 webSocketDebuggerUrl（上一条 node 的报错就是原因）"; exit 1; }
 echo "target=$WS"
 
-step "③ Runtime.evaluate 读两组量（横向溢出 + shipped CSS 的 overscroll）"
+step "③ 页内采样：扫 24 个相位取四轴 scroll 尺寸 + 可滚容器实测 + shipped CSS 声明"
 # Node 内建 WebSocket（v24 起无需 flag）——不新增任何 npm 依赖。
 cat > "$TMP/cdp.mjs" <<'EOF'
 // 顶部一条 20s 硬超时：socket 连上了、`Runtime.evaluate` 却永不返回（WebView 卡死——正是这一档会出的那种失败）
@@ -87,143 +98,177 @@ ws.onmessage = (ev) => { const m = JSON.parse(ev.data); const p = pending.get(m.
   if (p) { pending.delete(m.id); m.error ? p.rej(new Error(JSON.stringify(m.error))) : p.res(m.result); } };
 ws.onerror = () => { console.log('WS-ERROR (is adb forward alive?)'); process.exit(1); };
 EOF
-# CDP 那发带 `awaitPromise:true`，所以表达式可以是 async IIFE（扫相位要 await 两帧落定）。
-EXPR='(async () => {
-  // 径向场景在转：`.orbit` 是转动的正方形，它的轴对齐包围盒随相位变化（45° 时最宽，比视口还宽几 px），
-  // 所以**按时间采样会把「有没有溢出」变成抛硬币**（150s 一圈，1.4s 窗口只走 0.3%）。
-  // 办法：给 `.orbit` 与反向自转的 `.node-upright` 打**负 animation-delay** 直接跳到指定相位，
-  // 配 `paused` 钉住，一圈扫 8 个相位取最大值——判据不靠运气，也不靠多等两分钟。
-  const spinners = [...document.querySelectorAll(".orbit, .node-upright")];
-  const saved = spinners.map((el) => ({ el, delay: el.style.animationDelay, state: el.style.animationPlayState }));
-  const PERIOD = 150, PHASES = 8;
-  const samples = [];
-  try {
-    for (let i = 0; i < PHASES; i++) {
-      for (const el of spinners) { el.style.animationPlayState = "paused"; el.style.animationDelay = "-" + (PERIOD * i / PHASES) + "s"; }
-      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
-      const de = document.documentElement;
-      samples.push({ phase: i + "/" + PHASES, bodySW: document.body.scrollWidth, docSW: de.scrollWidth,
-                     docSH: de.scrollHeight, cw: de.clientWidth, ch: de.clientHeight,
-                     iw: innerWidth, ih: innerHeight });
-    }
-  } finally {
-    for (const s of saved) { s.el.style.animationDelay = s.delay; s.el.style.animationPlayState = s.state; }
-  }
-  const max = (k) => Math.max(...samples.map((s) => s[k]));
+# 页内**只测量、只交原始读数**：最大值、判定、门槛全在 narrow_viewport_judge.mjs 里——
+# 那样判决才能离线回归（那份 .mjs 有 27 条 node --test 钉着，含「旧门会空过」的每一种形状）。
+EXPR='(() => {
+  const PHASES = 24;          // 15° 间隔 < 危险角的 ±10.7° 窗口 ⇒ 峰值必被采到
+  const TOL = 0.5;            // 亚像素余量
+  const de = document.documentElement;
+  const orbit = document.querySelector(".orbit");
   const vw = visualViewport.width, vh = visualViewport.height;
-  const tb = document.querySelector(".toolbar");
-  const over = [];
-  for (const el of document.querySelectorAll("body *")) {
-    const r = el.getBoundingClientRect();
-    if (r.right > vw + 0.5) over.push(el.tagName + "." + (el.className || "-") + "@" + Math.round(r.right));
+
+  // 要定相的是「会转的那些盒子」上的 CSS 动画：.orbit 的 orbit-spin 与各 .node-upright 的 orbit-counter。
+  // 按 animationName 取，不按 getAnimations()[0] 的位置取——加一条 fade 就会把位置取错拿成别的动画。
+  const tracks = [];
+  for (const el of document.querySelectorAll(".orbit, .node-upright")) {
+    for (const a of el.getAnimations()) {
+      if (a.animationName !== "orbit-spin" && a.animationName !== "orbit-counter") continue;
+      tracks.push({ a, t0: typeof a.currentTime === "number" ? a.currentTime : 0, wasPaused: a.playState === "paused" });
+    }
   }
-  // shipped CSS 里每一条**真正的竖向滚动容器**（overflow-y: auto|scroll）都必须钉 overscroll-behavior。
-  // 递归一层 @media：漏进嵌套块的选择器会变成「门绿、真机白边还在」那种静默假绿。
-  const scrollers = [];
-  let ruleCount = 0;
-  const blocked = [];
+  const orbitAnim = orbit ? tracks.find((t) => t.a.animationName === "orbit-spin") : null;
+  const timing = orbitAnim ? orbitAnim.a.effect.getComputedTiming() : null;
+  const periodMs = timing && typeof timing.duration === "number" ? timing.duration : NaN;
+
+  // 反相层保真的实测：`.dev-node` 在生产里恒正立（orbit/upright 同速反向，每个 key 的负延迟保住
+  // 挂载时的对表——Scene.vue:70-85 那条缓存不变式）。倾角要复合**从根到该元素的整条 transform 链**：
+  // 只读 `.node-upright` 自己的 computed transform 只含反相那一半，正相在 `.orbit` 上，看不见的。
+  // 层里没有可测盒子 ⇒ 记 NaN：判据那条「有在场节点却没交倾角读数 = 判不了」会接住它，
+  // 绝不让「量了 0 个盒子」读成「倾角 0°，全绿」。
+  const uprightEls = [...document.querySelectorAll(".node-upright")];
+  const tiltDegOf = (el) => {
+    const own = [];
+    for (let n = el; n && n !== de; n = n.parentElement) own.push(getComputedStyle(n).transform);
+    let m = new DOMMatrixReadOnly();
+    for (let i = own.length - 1; i >= 0; i--) {
+      const t = own[i];
+      if (t && t !== "none") m = m.multiply(new DOMMatrixReadOnly(t));
+    }
+    return Math.abs(Math.atan2(m.b, m.a) * 180 / Math.PI);
+  };
+
+  // 可拉伸容器候选：计算值 overflow-x/y 非 visible 的元素。同步扫描期间 DOM 不动，读一次算候选与计算值。
+  // 判据二实测那一半只报**真的滚得动**（scroll 尺寸 > client 尺寸）的那几个：满屏的
+  // `overflow:hidden + text-overflow:ellipsis` 文本框永远没有可滚的一截，要它们钉只是 CSS 噪音。
+  const candidates = [];
+  for (const el of document.querySelectorAll("*")) {
+    const cs = getComputedStyle(el);
+    if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
+    candidates.push({ el, key: el.tagName.toLowerCase() + ((typeof el.className === "string" && el.className.trim()) ? "." + el.className.trim().split(/\s+/)[0] : ""),
+                      overscrollX: cs.overscrollBehaviorX, overscrollY: cs.overscrollBehaviorY });
+  }
+
+  // 元素 rect 出界是**诊断**不是判据：修好后 `.orbit` 的包围盒照样超过视口，只是被 `.scene` 裁掉了。
+  // 所以它只在红的时候用来点名，绝不参与判决。随相位动的只有 .orbit 那一族，静态的测一次就够。
+  const movers = orbit ? [orbit, ...orbit.querySelectorAll("*")] : [];
+  const statics = [...document.querySelectorAll("body *")].filter((el) => !orbit || !orbit.contains(el));
+  const rightOf = (el) => el.getBoundingClientRect().right;
+  let staticMaxRight = -Infinity; const staticOverflowers = [];
+  for (const el of statics) {
+    const rr = rightOf(el);
+    if (rr > staticMaxRight) staticMaxRight = rr;
+    if (rr > vw + TOL && staticOverflowers.length < 8) staticOverflowers.push(el.tagName.toLowerCase() + "@" + Math.round(rr));
+  }
+
+  const samples = [];
+  let seek = "currentTime";
+  if (!orbit || !orbitAnim || !Number.isFinite(periodMs) || periodMs <= 0) {
+    seek = "unreadable";   // 判不了——交空样本，由判据红成「扫描没生效」，绝不交一份看起来绿的读数
+  } else {
+    try {
+      for (const t of tracks) t.a.pause();
+      for (let i = 0; i < PHASES; i++) {
+        const delta = (periodMs * i) / PHASES;
+        // 每个动画按**自己的** t0 加同一个增量 ⇒ 相对相位不变，节点保持生产里的正立。
+        for (const t of tracks) t.a.currentTime = t.t0 + delta;
+        const body = document.body;
+        let moverMaxRight = -Infinity; const overflowers = [];
+        for (const el of movers) {
+          const rr = rightOf(el);
+          if (rr > moverMaxRight) moverMaxRight = rr;
+          if (rr > vw + TOL && overflowers.length < 4) overflowers.push(el.tagName.toLowerCase() + "@" + Math.round(rr));
+        }
+        const stretchables = [];
+        for (const c of candidates) {
+          const overX = c.el.scrollWidth - c.el.clientWidth;
+          const overY = c.el.scrollHeight - c.el.clientHeight;
+          if (overX > TOL || overY > TOL) {
+            if (stretchables.length < 8) stretchables.push({ key: c.key, overX: +overX.toFixed(2), overY: +overY.toFixed(2),
+                                                             overscrollX: c.overscrollX, overscrollY: c.overscrollY });
+          }
+        }
+        let uprightTiltMax = 0;
+        for (const u of uprightEls) {
+          const box = u.firstElementChild;
+          const d = box ? tiltDegOf(box) : NaN;
+          // NaN 一旦进来就留在最大值里（比较永不成立）——那是「判不了」，不是「0°」。
+          if (!(d < uprightTiltMax)) uprightTiltMax = d;
+        }
+        samples.push({ phase: i + "/" + PHASES,
+                       bodySW: body.scrollWidth, docSW: de.scrollWidth,
+                       bodySH: body.scrollHeight, docSH: de.scrollHeight,
+                       innerW: innerWidth, innerH: innerHeight,
+                       orbitRight: +rightOf(orbit).toFixed(2), moverMaxRight: +moverMaxRight.toFixed(2),
+                       uprightTiltMax: +uprightTiltMax.toFixed(2),
+                       overflowers, stretchables });
+      }
+    } finally {
+      // 复位必须在**同步**路径上：同步抛错也走 finally，装机那份产物不会被留在 paused + 错相位的状态
+      //（旧写法要等两帧落定，页面一冻结 finally 就不执行，⑥ 再截一张失败现场留下的图）。
+      for (const t of tracks) {
+        try { t.a.currentTime = t.t0; if (!t.wasPaused) t.a.play() } catch (e) {}
+      }
+    }
+  }
+
+  // shipped CSS 的声明半截：递归一层 @media（漏进嵌套块的选择器会变成「门绿、真机白边还在」那种静默假绿）。
+  const scrollers = []; let ruleCount = 0; const blocked = [];
   const walk = (rs) => {
     for (const r of rs) {
       if (r.cssRules && !r.selectorText) { walk(r.cssRules); continue }
       if (!r.selectorText || !r.style) continue;
       ruleCount++;
-      const oy = r.style.overflowY;
-      if (oy === "auto" || oy === "scroll") {
-        scrollers.push({ sel: r.selectorText, overscroll: r.style.overscrollBehavior || "(未写)",
-                         overscrollY: r.style.overscrollBehaviorY || "(未写)" });
-      }
+      const ox = r.style.overflowX || "(未写)", oy = r.style.overflowY || "(未写)";
+      if (ox !== "auto" && ox !== "scroll" && oy !== "auto" && oy !== "scroll") continue;
+      // 长手优先（`overscroll-behavior-x: auto` 这种半钉的形状只有长手看得出来）；长手取不到值时
+      // 才认 shorthand 的 none——否则 `overscroll-behavior: none` 会被读成 (未写)，是假红。
+      const sb = r.style.overscrollBehavior || "";
+      const px = r.style.overscrollBehaviorX || (sb === "none" ? "none" : "(未写)");
+      const py = r.style.overscrollBehaviorY || (sb === "none" ? "none" : "(未写)");
+      scrollers.push({ sel: r.selectorText, overflowX: ox, overflowY: oy, overscrollX: px, overscrollY: py });
     }
   };
   for (const sh of document.styleSheets) {
     try { walk(sh.cssRules) } catch (e) { blocked.push(sh.href || "inline") }
   }
+  const root = getComputedStyle(de), bodyCs = getComputedStyle(document.body);
+
   return {
-    phaseCount: PHASES,
-    visualWidth: vw,
-    visualHeight: vh,
-    maxBodyScrollWidth: max("bodySW"),
-    maxDocScrollWidth: max("docSW"),
-    maxDocScrollHeight: max("docSH"),
-    docClientWidth: max("cw"),
-    docClientHeight: max("ch"),
-    maxInnerWidth: max("iw"),
-    maxInnerHeight: max("ih"),
-    samples: samples,
-    toolbarRight: tb ? tb.getBoundingClientRect().right : null,
-    hint: document.querySelector(".hint") ? document.querySelector(".hint").textContent : null,
-    overflowers: over.slice(0, 8),
-    overflowerCount: over.length,
-    sheetCount: document.styleSheets.length,
-    ruleCount: ruleCount,
-    cssomBlocked: blocked,
-    rootOverscroll: getComputedStyle(document.documentElement).overscrollBehavior,
-    bodyOverscroll: getComputedStyle(document.body).overscrollBehavior,
-    scrollerCount: scrollers.length,
-    scrollers: scrollers,
-    unpinned: scrollers.filter(s => s.overscroll !== "none").map(s => s.sel + "=" + s.overscroll),
+    schema: 2,
+    visualWidth: vw, visualHeight: vh,
+    sweep: { phases: PHASES, seek, spinnerCount: tracks.length, orbitFound: !!orbit,
+             orbitAnimations: orbit ? orbit.getAnimations().length : 0, periodMs,
+             uprightCount: uprightEls.length, samples },
+    // 诊断段（不参与判决）：谁把 rect 顶出界、顶到哪。
+    diagnostics: { staticMaxRight: +staticMaxRight.toFixed(2), staticOverflowers,
+                   moverMaxRightMax: samples.length ? Math.max(...samples.map((s) => s.moverMaxRight)) : null,
+                   innerWMax: samples.length ? Math.max(...samples.map((s) => s.innerW)) : null,
+                   innerHMax: samples.length ? Math.max(...samples.map((s) => s.innerH)) : null },
+    css: { sheetCount: document.styleSheets.length, ruleCount, cssomBlocked: blocked,
+           rootOverscrollX: root.overscrollBehaviorX, rootOverscrollY: root.overscrollBehaviorY,
+           bodyOverscrollX: bodyCs.overscrollBehaviorX, bodyOverscrollY: bodyCs.overscrollBehaviorY,
+           scrollers },
   };
 })()'
 READ=$(CDP_WS="$WS" CDP_EXPR="$EXPR" node "$TMP/cdp.mjs" || true)
 # cdp.mjs 把失败打成一行话（`THROW: …` / `ERR …` / `WS-ERROR …`），不是 JSON；
-# 不在这里拦的话，④ 的 JSON.parse 会抛一堆 Node 栈，把「forward 没成 / socket 断了」这种人话盖掉。
+# 不在这里拦的话，判据的 JSON.parse 会抛一堆 Node 栈，把「forward 没成 / socket 断了」这种人话盖掉。
 # `|| true` 是这条 guard 能生效的前提：`ws.onerror` 走 `process.exit(1)`，set -e 下失败赋值会当场终止，
 # 那一行话连同 `READ` 一起被丢掉、下面这个 case 永远不执行——本脚本最可能红的路径就成了一场静默死亡。
 case "$READ" in
   '{'*) ;;
   *) echo "③ CDP 没给出读数：$READ"; exit 1;;
 esac
-echo "$READ" | tee "$OUT/narrow-viewport.json"
+printf '%s\n' "$READ" > "$OUT/narrow-viewport.json"
+echo "读数落盘 $OUT/narrow-viewport.json"
 
-step "④ 断言根上没有可滚动溢出（横竖两轴，取 N 帧最大值）"
-node -e '
-const r = JSON.parse(process.argv[1]);
-if (typeof r.maxBodyScrollWidth !== "number" || typeof r.visualWidth !== "number") {
-  throw new Error("读数不成立，判不了：\n" + JSON.stringify(r));
-}
-if (r.phaseCount < 4) throw new Error("④ 只扫了 " + r.phaseCount + " 个相位——场景在转，少帧判不了");
-const bad = [];
-// 横轴：§6 第 8 项原判据（§1 完成判据 4）。
-if (r.maxBodyScrollWidth > r.visualWidth) {
-  bad.push("横向：body.scrollWidth 峰值 " + r.maxBodyScrollWidth + " > visualViewport.width " + r.visualWidth +
-           "（越界元素 " + r.overflowerCount + " 个：" + r.overflowers.join(" / ") + "）");
-}
-// 竖轴：同一条判据的另一轴。根上多出的一截会被 WebView 拿去撑大布局视口
-// （`innerHeight` 从 843 涨到 862 那一发），半透明面板后面就露出白色窗口底。
-if (r.maxDocScrollHeight > r.visualHeight) {
-  bad.push("竖向：documentElement.scrollHeight 峰值 " + r.maxDocScrollHeight +
-           " > visualViewport.height " + r.visualHeight +
-           "（布局视口 innerHeight 峰值 " + r.maxInnerHeight + "）");
-}
-if (bad.length) throw new Error("④ 根上仍有可滚动溢出：\n  - " + bad.join("\n  - "));
-console.log("PASS 根上无可滚动溢出：scrollWidth 峰值 " + r.maxBodyScrollWidth + " <= " + r.visualWidth +
-            "，scrollHeight 峰值 " + r.maxDocScrollHeight + " <= " + r.visualHeight +
-            "（一圈扫 " + r.phaseCount + " 个相位，innerWidth/Height 峰值 " + r.maxInnerWidth + "/" + r.maxInnerHeight +
-            "，toolbar.right " + r.toolbarRight + "，hint「" + r.hint + "」）");
-' "$READ"
+step "④ 判决（判据单源：scripts/m3/narrow_viewport_judge.mjs）"
+# 门吃 exit code；红的时候原因已经由判据打在 stderr 上，这里只补一句是哪个调用点。
+node scripts/m3/narrow_viewport_judge.mjs "$OUT/narrow-viewport.json" \
+  || { echo "④ 两条判据没过（上一条判据的 stderr 就是原因）"; exit 1; }
 
-step "⑤ 断言 overscroll 已钉住（shipped CSS 的每条滚动容器 + 根计算值）"
-node -e '
-const r = JSON.parse(process.argv[1]);
-// 读不动 CSSOM 就判不了——判不了必须是红，不能因为 scrollers 是空数组而「全绿」。
-if (r.cssomBlocked.length || r.sheetCount < 1 || r.ruleCount < 20) {
-  throw new Error("⑤ shipped CSS 读不动（sheetCount=" + r.sheetCount + " ruleCount=" + r.ruleCount +
-                  " blocked=" + JSON.stringify(r.cssomBlocked) + "）——判不了，不算绿");
-}
-if (r.scrollerCount < 1) throw new Error("⑤ shipped CSS 里一条 overflow-y:auto|scroll 都没有？判不了，不算绿");
-const bad = [];
-if (r.rootOverscroll !== "none") bad.push("html=" + r.rootOverscroll);
-if (r.bodyOverscroll !== "none") bad.push("body=" + r.bodyOverscroll);
-for (const u of r.unpinned) bad.push(u);
-if (bad.length) {
-  throw new Error("⑤ overscroll 没钉住：" + bad.join(" / ") +
-                  "（滚动容器共 " + r.scrollerCount + " 条：" + r.scrollers.map(s => s.sel).join(", ") + "）");
-}
-console.log("PASS overscroll " + r.scrollerCount + " 条滚动容器全钉 none（html=" + r.rootOverscroll +
-            " body=" + r.bodyOverscroll + "，规则 " + r.ruleCount + " 条）");
-' "$READ"
-
-step "⑥ 截图落盘"
+step "⑤ 截图落盘（只在成功路径上截——失败时界面停在哪儿是未知的，截了反而像证据）"
 "$ADB" exec-out screencap -p > "$OUT/narrow-viewport.png"
 ls -l "$OUT/narrow-viewport.png"
 echo
-echo "NARROW VIEWPORT GATE PASS: 无横向溢出 + 滚动容器钉住 overscroll（抽屉与底栏的观感归 U59 肉眼）"
+echo "NARROW VIEWPORT GATE PASS: 根上无可滚动溢出（两轴 × body/documentElement）+ 滚动容器钉住 overscroll（抽屉与底栏的观感归 U70 肉眼）"
