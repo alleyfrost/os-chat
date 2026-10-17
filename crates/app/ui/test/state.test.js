@@ -5,6 +5,7 @@ import {
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
+  orbitDriftSeconds,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -267,4 +268,46 @@ test('shareSummary 一行说清意图：文本截到 60 字，文件只报条数
 test('两句分享门是成品句，不是 token', () => {
   assert.equal(SHARE_NEED_CIRCLE, '你还没加入圈子——先加入一个圈子，才能把分享的东西发出去')
   assert.equal(SHARE_TARGET_GONE, '那台设备已经不在了，请重新选一台')
+})
+
+// ---- M3h：反相层的相位来源换成「轨道自己的 computed transform」----
+// 原先读的是 Element.getAnimations()（Chrome 84+）。下限机 Chrome/78 上它是 undefined，
+// counterDelay 退到 -0s ⇒ 凡是在 orbit 起转之后才挂载的节点，标签永久歪着一个常量角
+//（2026-10-17 真机实拍：Mac/手机/release-phone 三个标签歪 23.58°）。
+test('orbitDriftSeconds：从 computed transform 反解轨道已走的秒数（无 WAAPI）', () => {
+  assert.equal(orbitDriftSeconds('none', 150), 0, '还没有 transform 就是刚起转')
+  assert.equal(orbitDriftSeconds('matrix(1, 0, 0, 1, 0, 0)', 150), 0)
+  assert.equal(orbitDriftSeconds('matrix(0, 1, -1, 0, 0, 0)', 150), 37.5, '90° = 1/4 圈')
+  assert.equal(orbitDriftSeconds('matrix(0, -1, 1, 0, 0, 0)', 150), 112.5,
+    '−90° 要折成 270°：延迟必须落在 [0, period) 里，反相层才能对上轨道的同一相位')
+  assert.ok(Math.abs(orbitDriftSeconds('matrix(0.7071067811865476, 0.7071067811865476, -0.7071067811865476, 0.7071067811865476, 0, 0)', 150) - 18.75) < 1e-6,
+    '45° = 1/8 圈')
+})
+
+test('orbitDriftSeconds 带缩放也只看旋转角（atan2(b, a) 对等比缩放不敏感）', () => {
+  const s = Math.SQRT2 * Math.cos(Math.PI / 4) // = 1，配合 b 得到 45°
+  const m = `matrix(${s}, ${Math.SQRT2 * Math.sin(Math.PI / 4)}, ${-Math.SQRT2 * Math.sin(Math.PI / 4)}, ${s}, 12, -34)`
+  assert.ok(Math.abs(orbitDriftSeconds(m, 150) - 18.75) < 1e-6, 'e/f 平移分量不参与旋转角')
+})
+
+test('orbitDriftSeconds 的返回值恒在 [0, period)：一圈的末尾不会溢出成下一圈', () => {
+  for (let deg = 0; deg < 360; deg += 7) {
+    const r = deg * Math.PI / 180
+    const m = `matrix(${Math.cos(r)}, ${Math.sin(r)}, ${-Math.sin(r)}, ${Math.cos(r)}, 0, 0)`
+    const d = orbitDriftSeconds(m, 150)
+    assert.ok(d >= 0 && d < 150, `${deg}° 反解出 ${d}`)
+  }
+})
+
+test('orbitDriftSeconds 判不了就交 NaN，由调用方退回 -0s（不猜、不抛）', () => {
+  // 渲染路径上的函数：抛出等于整棵场景挂不上（Scene.vue 的 :style 直接调它）。
+  assert.ok(Number.isNaN(orbitDriftSeconds(null, 150)))
+  assert.ok(Number.isNaN(orbitDriftSeconds(undefined, 150)))
+  assert.ok(Number.isNaN(orbitDriftSeconds('', 150)))
+  assert.ok(Number.isNaN(orbitDriftSeconds('rotate(45deg)', 150)), '计算值不会是这种写法；出现就是读错了地方')
+  assert.ok(Number.isNaN(orbitDriftSeconds('matrix(1, 2)', 150)), '分量不齐的 matrix 不是可用读数')
+  assert.ok(Number.isNaN(orbitDriftSeconds('matrix(0, 1, -1, 0, 0, 0)', 0)), '周期为 0 反解不出秒数')
+  assert.ok(Number.isNaN(orbitDriftSeconds('matrix(0, 1, -1, 0, 0, 0)', NaN)))
+  assert.ok(Number.isNaN(orbitDriftSeconds('matrix3d(0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)', 150)),
+    'matrix3d 本仓的 CSS 产不出（rotate() 是 2D）；真出现就退回 -0s，别按 2D 分量猜')
 })

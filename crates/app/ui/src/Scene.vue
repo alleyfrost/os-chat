@@ -6,11 +6,12 @@
 // 临时局域网设备 R2=54%（环外）。
 // angle_i = i*360/max(n,8)（12 点方向起头顺时针，最少按 8 个槽位铺开，节点少也不挤成一坨）。
 // 漂移：整层 .orbit 以 150s/圈慢转（纯 CSS，无定时器）；每个节点挂一层反向同速的 .node-upright
-// 把标签转回水平。反相层的负 animation-delay = orbit 自己的动画时钟（getAnimations().currentTime，
-// 唯一真相，不用模块时间戳去猜它的起点），每个节点只在首渲染对表一次，之后不再改（见下）。
+// 把标签转回水平。反相层的负 animation-delay = orbit 此刻已走的秒数（从 .orbit 自己的 computed
+// transform 反解，见 counterDelay），每个节点只在首渲染对表一次，之后不再改（见下）。
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, ref } from 'vue'
+import { orbitDriftSeconds } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -77,8 +78,11 @@ function pos(i) {
   }
 }
 
-// 反相层（.node-upright）与 .orbit 同速反向；负延迟 = orbit 已转的秒数（只从它自己的
-// Animation 对象读，模块时间戳猜不到它的真实起点）。
+// 反相层（.node-upright）与 .orbit 同速反向；负延迟 = orbit 已转的秒数。
+// 相位只从轨道自己读：`getComputedStyle(orbit).transform` 是浏览器维护的当前值（动画进行中就是动画值），
+// 反解出角度就得到秒数。原先读的是 Element.getAnimations()——那是 Chrome 84+，下限机（Chrome/78）
+// 实测是 undefined（M3f 第 5 节），于是凡在轨道起转之后才挂载的节点都拿到 -0s，标签永久歪着一个常量角
+//（2026-10-17 真机实拍：三个标签歪 23.58°）。computed transform 在 78 上是有的，两边都对表。
 // 关键不变式：每个 key 的延迟只在首渲染算一次并缓存。CSS 里改运行中动画的 animation-delay
 // 会立刻重定相位（progress = t - start + delay）——每次渲染重算会把已挂载节点整体歪掉，
 // 所以已缓存的 key 永不重算，只有新节点从当前相位对表。初挂载时 orbitEl 还没 ref，
@@ -87,14 +91,12 @@ const counterDelays = new Map()
 function counterDelay(key) {
   const cached = counterDelays.get(key)
   if (cached !== undefined) return cached
-  // Element.getAnimations() 要 Chrome 84+，下限机上实测是 undefined（M3f 第 5 节）——不判类型就抛，
-  // 而这一句在渲染路径上（模板里的 :style 调它），抛出等于整棵场景挂不上。
-  // 取不到相位就退回 -0s：那恰好是「orbit 与节点同帧启动」的正确相位，首渲染仍然对；
-  // 代价只有「名单后来才出现的节点」不再对表——它的标签会跟着轨道歪着转，不影响点击与布局。
+  // 这一句在渲染路径上（模板里的 :style 调它），所以反解函数判不了只交 NaN、绝不抛。
+  // 退回 -0s：那恰好是「orbit 与节点同帧启动」的正确相位，首渲染仍然对；代价只有读不到相位时
+  // 「名单后来才出现的节点」不对表，不影响点击与布局。
   const el = orbitEl.value
-  const anim = el && typeof el.getAnimations === 'function' ? el.getAnimations()[0] : null
-  const drift = anim ? (anim.currentTime / 1000) % ORBIT_S : 0
-  const delay = `-${drift.toFixed(2)}s`
+  const drift = orbitDriftSeconds(el ? getComputedStyle(el).transform : null, ORBIT_S)
+  const delay = `-${(Number.isFinite(drift) ? drift : 0).toFixed(2)}s`
   counterDelays.set(key, delay)
   return delay
 }

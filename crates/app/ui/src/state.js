@@ -308,3 +308,19 @@ export function shareSummary(share) {
   if (share.files.length > 0) parts.push(`${share.files.length} 个文件`)
   return parts.join(' · ')
 }
+
+// M3h：反相层的相位来源。`.orbit` 的 computed transform 就是一个旋转矩阵，θ=atan2(b,a) 直接给出
+// 「这一圈已经走了多少」，θ/360*period 即已走的秒数——不需要 WAAPI（Element.getAnimations 是 Chrome 84+，
+// 下限机 Chrome/78 上是 undefined）。它必须在渲染路径上不抛：抛了等于整棵场景挂不上。
+// 判不了就交 NaN，由调用方退回 -0s（新挂载的节点从 0° 起转，是旧行为，不是回归）。
+export function orbitDriftSeconds(transformString, periodS) {
+  if (!Number.isFinite(periodS) || periodS <= 0) return NaN
+  if (transformString === 'none') return 0
+  const inner = /^matrix\(([^)]*)\)$/.exec(transformString || '')
+  if (!inner) return NaN
+  const parts = inner[1].split(',').map((x) => Number(x))
+  if (parts.length !== 6 || parts.some((n) => !Number.isFinite(n))) return NaN
+  let deg = (Math.atan2(parts[1], parts[0]) * 180) / Math.PI
+  if (deg < 0) deg += 360 // 反相层的延迟必须落在 [0, period)，−90° 就是 270°
+  return (deg / 360) * periodS
+}
