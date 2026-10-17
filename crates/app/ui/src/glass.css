@@ -146,7 +146,11 @@ body {
    · 行里有一枚 `margin-left: auto`（.banner button / .drawer-head .close / .composer .hint）时，横向 margin
      写在**前一个兄弟**上（`> :not(:last-child) { margin-right: G }`）：auto 会把「挨着加 margin」给它的
      那一条整个盖掉，于是余量为零时文字与按钮贴脸——而 gap 的 G 是最小间距、与余量叠加，不吃余量。
-   · grid 的 gap 不动：Chrome 57+ 就生效，同一台真机上 `.filecard` 量到间距正常。 */
+   · grid 的 gap 不动：Chrome 57+ 就生效，同一台真机上 `.filecard` 量到间距正常。
+   · 容器类**写两遍**（`.share-sheet.share-sheet > * + *`）：这条 margin 会被子项自己那条单子类规则
+     （`.share-summary { margin: 0 }`，同为 (0,1,0)）按书写顺序整个吃掉——M3g-T6 真机实测 header 与文案之间
+     声明 10px、computed **0px**。提到 (0,2,0) 就不靠书写顺序活了：特异度赢过任何单子类的组件规则。
+     判据单源 scripts/m3/share_sheet_checks.mjs 判据⑤。 */
 .meta {
   display: flex;
   align-items: center;
@@ -745,12 +749,16 @@ button.primary {
   left: 50%;
   bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
-  width: 520px;
   /* M3g：M3e 那版写的是 width: min(520px, calc(100vw - 24px)) + 一条 belt-and-braces 的 max-width，
      因为 min() 要 Chrome 79+、下限机整条丢掉（真机量到设计 336px、实测 121.995px）。
      现在直接写下限内的等价形状：width:A + max-width:B 与 min(A,B) 同一个盒子，两条都进得了 CSSOM。
      判据单源 scripts/m3/share_sheet_checks.mjs 判据①从此**要求**这一形状（min() 反而判红）。 */
   max-width: calc(100vw - 24px);
+  /* M3g-T6 真机复量补的一刀：本文件通篇 content-box，那条 max-width 封的是**内容盒**，
+     可见盒还要再加左右 padding(16+16) 与 .panel 的左右描边(1+1)＝34px——360 视口上内容盒 336、
+     可见盒 370，左右各被切掉 5px（rect.left=-5 / rect.right=365）。判据④钉住这一条。 */
+  box-sizing: border-box;
+  width: 520px;
   display: flex;
   flex-direction: column;
   padding: 14px 16px 16px;
@@ -758,7 +766,7 @@ button.primary {
   background: var(--panel-solid);
 }
 
-.share-sheet > * + * { margin-top: 10px; }
+.share-sheet.share-sheet > * + * { margin-top: 10px; }
 
 .share-sheet header {
   display: flex;
@@ -766,7 +774,7 @@ button.primary {
   justify-content: space-between;
 }
 
-.share-sheet header > * + * { margin-left: 10px; }
+.share-sheet.share-sheet header > * + * { margin-left: 10px; }
 
 .share-sheet h2 {
   margin: 0;
