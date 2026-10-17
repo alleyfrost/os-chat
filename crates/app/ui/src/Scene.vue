@@ -105,6 +105,27 @@ function pick(n) {
   store.selectPeer(n.hostname, n.source)
 }
 
+// M4b-T2：设备节点右键菜单。圈子设备 = 选中/复制虚IP/重命名（本机）/退出圈子（本机）；
+// 局域网设备 = 选中/互联/取消互联/邀请入圈（与左键后弹出的动作条同款，右键给一条捷径）。
+function onNodeMenu(e, n) {
+  const items = []
+  items.push({ label: '选中对话', action: () => pick(n) })
+  if (n.source === 'circle') {
+    items.push({ label: '复制虚 IP', action: () => copyText(state.circle.virtualIpv4) })
+    if (n.hostname === state.circle.hostname) {
+      items.push({ label: '重命名本机', action: startRename })
+      items.push({ label: '退出圈子', danger: true, action: leave })
+    }
+  } else {
+    items.push({ label: n.friend ? '取消互联' : '互联', disabled: busy, action: () => n.friend ? store.lanUnfriend(n.hostname) : store.lanInterconnect(n.hostname) })
+    items.push({ label: '邀请入圈', disabled: busy, action: () => store.lanInvite(n.hostname) })
+  }
+  store.openContextMenu(e.clientX, e.clientY, items)
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text) } catch (e) { /* 忽略：非安全上下文或无权限 */ }
+}
+
 const selfLabel = computed(() => {
   if (state.circle.joined) return state.circle.displayName || state.circle.hostname
   return state.onboardName.trim() || 'oschat'
@@ -179,6 +200,7 @@ async function leave() {
               class="dev-node"
               :class="[n.source, { offline: !n.online, friend: n.friend, active: state.active === n.key }]"
               @click="pick(n)"
+              @contextmenu.prevent="onNodeMenu($event, n)"
             >
               <span class="fx-slot">
                 <span
@@ -232,6 +254,14 @@ async function leave() {
       <button :disabled="!state.circle.ready || busy" @click="store.refreshPeers()">刷新名单</button>
       <button class="primary" :disabled="state.lan.scanning" @click="store.lanScan()">
         {{ state.lan.scanning ? '扫描中…' : '扫描局域网' }}
+      </button>
+      <!-- M4b-T3：齿轮入口——与核心球同一条 settings 浮层，但位置在底栏右端更直觉。
+           核心球保留点击开浮层（它是状态指示兼入口，两个入口指向同一个浮层不冲突）。 -->
+      <button class="gear" @click="settings = !settings" :class="{ active: settings }" title="设置" aria-label="设置">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
       </button>
     </div>
 

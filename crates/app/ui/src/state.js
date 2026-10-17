@@ -51,6 +51,7 @@ export function initialState() {
     fx: {},                // hostname | '__self' -> {kind:'ripple'|'flash'|'fail', seq}
     activeSource: 'circle', // 'circle' | 'lan'——Composer 的发送路由就认这一个位
     onboardName: '',       // Scene 浮层与入圈邀请共用（顶栏输入搬进来）
+    contextMenu: null,     // M4b-T2：{ x, y, items: [{label, action, danger, disabled}] } | null
   }
 }
 

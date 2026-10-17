@@ -329,6 +329,13 @@ export function createStore(ipc) {
     shareArrived,
     shareSend,
     dismissShare: () => S.clearShare(state),
+    // M4b-T2：右键菜单——items 的 action 在点击时执行（闭包已绑好上下文），这里只管摆位与清位。
+    openContextMenu(x, y, items) {
+      state.contextMenu = { x, y, items }
+    },
+    closeContextMenu() {
+      state.contextMenu = null
+    },
     // —— M5 局域网面动作（九个命令的前端对手；文案单源仍在 Rust 表里）
     async lanScan() {
       S.setLanScanning(state, true)

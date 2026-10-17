@@ -73,13 +73,34 @@ async function cancelOut(row) {
   }
   await store.cancel(row.id, row.target)
 }
+
+// M4b-T2：气泡右键菜单。收件 → 删除/另存；出站 queued/failed → 取消/重试（failed）；出站 delivered → 删除。
+function onBubbleMenu(e, it) {
+  const items = []
+  if (it.dir === 'in') {
+    items.push({ label: '删除', danger: true, action: () => removeOne(it) })
+    if (it.row.hasBlob) {
+      items.push({ label: state.circle.saveMode === 'media' ? '存到手机' : '另存到…', action: () => saveAs(it.row) })
+    }
+  } else {
+    if (it.row.state === 'failed') {
+      items.push({ label: '重试', action: () => store.retry(it.row.id, it.row.target) })
+    }
+    const cancelLabel = it.row.state === 'delivered' ? '删除' : '取消'
+    const danger = it.row.state === 'delivered'
+    items.push({ label: cancelLabel, danger, action: () => cancelOut(it.row) })
+  }
+  store.openContextMenu(e.clientX, e.clientY, items)
+}
 </script>
 
 <template>
   <div class="stream">
     <p v-if="items.length === 0" class="empty">还没有消息。发一条试试。</p>
 
-    <div v-for="it in items" :key="it.key" class="bubble" :class="it.dir">
+    <div v-for="it in items" :key="it.key" class="bubble" :class="it.dir"
+      @contextmenu.prevent="onBubbleMenu($event, it)"
+    >
       <span v-if="state.active === ALL" class="who">{{ who(it) }}</span>
 
       <!-- 未知 kind / meta 坏掉：原文摘要 + 升级提示，不隐藏不报错（spec §7）。

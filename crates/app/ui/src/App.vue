@@ -5,6 +5,7 @@ import Scene from './Scene.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
 import ShareSheet from './ShareSheet.vue'
+import ContextMenu from './ContextMenu.vue'
 
 const store = inject('store')
 const host = inject('host')
@@ -128,5 +129,8 @@ watch(
     <!-- F-4（spec §9）：局域网面降级的人话常驻状态区——circle_status 的 lanError 是它的唯一出界通道。
          notice 与装配错误各占前一位，都不在场时才轮到它（同一时刻只说一句最该说的话）。 -->
     <p v-else-if="state.circle.lanError" class="status">{{ state.circle.lanError }}</p>
+
+    <!-- M4b-T2：全局右键菜单浮层。z 30 压在所有面板之上。 -->
+    <ContextMenu :menu="state.contextMenu" @close="store.closeContextMenu()" />
   </div>
 </template>
