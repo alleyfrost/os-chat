@@ -219,6 +219,8 @@ export function judgeOverscroll(r) {
     // 逐轴**各查各的**（M3e：与实测半截同一口径，见文件头评审 Important ⑦ 那段）。
     // 以前是「任一轴 auto|scroll ⇒ 两轴都得钉」，那条 x 轴上根本没有 UA 滚动机制、overscroll 是 inert，
     // 拿它判红等于让作者为不存在的滚动机制买单。
+    // 缺字段（overflowX/overflowY 不是字符串）在这条口径下同样算「没有用户可滚机制」⇒ 那一轴**不检查**：
+    // 判决这半截不猜采集侧漏了什么，轴名单是实测半截交给它的。终审 Minor-3 登记的就是这一点。
     if (USER_SCROLLABLE(s.overflowX)) {
       checkedAxes++;
       if (!isNone(s.overscrollX)) {
