@@ -1,4 +1,4 @@
-// 分享弹层 CSS 判据的离线回归（M3e-T5，M3g-T4 改了判据①）。
+// 分享弹层 CSS 判据的离线回归（M3e-T5，M3g-T4 改了判据①，M3g-T7 加判据④⑤）。
 //
 // M3g 那一改的来龙去脉：判据①旧半截要求 **width 也必须 viewport 相对**，而真实玻璃层用
 // `width: min(520px, calc(100vw - 24px))` 去满足它。M3f 真机轮量到 `min()` 在下限机
@@ -7,11 +7,15 @@
 // width 写什么都行（有界即可，真值最终由 max-width 封顶），max-width 必须系在 100vw 上、
 // 且两条值都不许含 min()/max()/clamp()。330px 固定宽在 360 视口上本来就不溢出，
 // 旧断言把它判红是过强断言。
+//
+// M3g-T6 真机复量又量到两头判据①看不见的：可见盒比内容盒宽出 34px（⇒ 判据④），
+// 以及子项自己那条 `margin: 0` 把容器间距按书写顺序吃掉（⇒ 判据⑤）。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { judgeShareSheet } from '../../../../scripts/m3/share_sheet_checks.mjs'
 
-const SHEET = '.share-sheet{position:fixed;left:50%;width:520px;max-width:calc(100vw - 24px)}'
+const SPACING = '.share-sheet.share-sheet > * + *{margin-top:10px}'
+const SHEET = '.share-sheet{position:fixed;left:50%;box-sizing:border-box;width:520px;max-width:calc(100vw - 24px)}\n' + SPACING
 const TARGETS = '.share-targets{display:flex;flex-wrap:wrap;gap:8px;max-height:32vh;overflow-y:auto;overscroll-behavior:none}'
 const CHIP = '.share-targets .act{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
 const ok = [{ name: 'glass.css', text: [SHEET, TARGETS, CHIP].join('\n') }]
@@ -20,7 +24,7 @@ const judge = (css) => judgeShareSheet({ schema: 1, css })
 test('合规样张全绿', () => {
   const r = judge(ok)
   assert.deepEqual(r.fails, [], r.fails.join('\n'))
-  assert.equal(r.passes.length >= 3, true)
+  assert.equal(r.passes.length >= 5, true)
 })
 
 test('空 css 列表 = 判不了，必须是红（一条 CSS 都没交进来不许当绿）', () => {
@@ -56,8 +60,8 @@ test('chip 少了 text-overflow 要红（长 displayName 撑破盒子那条洞�
 })
 
 test('.share-sheet 只写 width、没有收口上界要红（写死 px 不再算罪，缺上界才是）', () => {
-  const bad = '.share-sheet{position:fixed;width:520px}'
-  const r = judge([{ name: 'g.css', text: bad + '\n' + TARGETS + '\n' + CHIP }])
+  const bad = '.share-sheet{position:fixed;box-sizing:border-box;width:520px}'
+  const r = judge([{ name: 'g.css', text: bad + '\n' + SPACING + '\n' + TARGETS + '\n' + CHIP }])
   assert.match(r.fails.join('\n'), /max-width/)
 })
 
@@ -77,8 +81,8 @@ test('width/max-width 里的 max() 与 clamp() 同样要红——同一族下限
   for (const [prop, v] of [['width', 'max(520px, 10vw)'], ['width', 'clamp(300px, 50vw, 520px)'],
     ['max-width', 'clamp(200px, 100vw - 24px, 520px)'], ['max-width', 'max(100vw, 3000px)']]) {
     const sheet = prop === 'width'
-      ? `.share-sheet{width:${v};max-width:calc(100vw - 24px)}`
-      : `.share-sheet{width:520px;max-width:${v}}`
+      ? `.share-sheet{box-sizing:border-box;width:${v};max-width:calc(100vw - 24px)}`
+      : `.share-sheet{box-sizing:border-box;width:520px;max-width:${v}}`
     const r = judge([{ name: 'g.css', text: sheet + '\n' + TARGETS + '\n' + CHIP }])
     assert.match(r.fails.join('\n'), /Chrome 78|下限机|整条/, `${prop}:${v} 该按设备下限判红`)
   }
@@ -182,7 +186,73 @@ test('overflow-y:auto !important 与 overscroll-behavior:none !important 要继�
 // 收紧之后合规写法还是得绿：设备认的下界写法——固定 px、calc 里的 vw、裸 100vw 三种都配 viewport 相对的 max-width。
 test('收口上界系在 100vw 上 + width 有界不含算术函数 ⇒ 绿（三种 width 写法一律）', () => {
   for (const w of ['520px', 'calc(480px + 2vmin)', '84%', '30rem', '100vw']) {
-    const r = judge([{ name: 'g.css', text: `.share-sheet{width:${w};max-width:calc(100vw - 24px)}\n` + TARGETS + '\n' + CHIP }])
+    const r = judge([{ name: 'g.css', text: `.share-sheet{box-sizing:border-box;width:${w};max-width:calc(100vw - 24px)}\n` + SPACING + '\n' + TARGETS + '\n' + CHIP }])
     assert.deepEqual(r.fails, [], `${w} ⇒ ${r.fails.join('；')}`)
   }
+})
+
+// —— M3g-T7 判据④⑤：两头都由 M3g-T6 的真机读数引出，静态门原本都看不见 ——
+const sheetBlock = (decls, spacing = SPACING) => `.share-sheet{${decls}}\n${spacing}\n${TARGETS}\n${CHIP}`
+const onlySheet = (r) => r.fails.filter((f) => !/share-targets/.test(f))
+
+test('判据④：同一条规则里 width/max-width 齐了但不写 box-sizing 要红——可见盒比内容盒宽出 padding+border', () => {
+  // 这一条正是上一版判据**放行**的形状：判据①只问「有没有一条系在 100vw 上的上界」，
+  // 不问那条上界封的是哪个盒。真机（360 视口）读到的却是 336 的内容盒 + 370 的可见盒。
+  const r = judge([{ name: 'g.css', text: sheetBlock('width:520px;max-width:calc(100vw - 24px)') }])
+  assert.equal(onlySheet(r).length, 1, JSON.stringify(r.fails))
+  assert.match(onlySheet(r)[0], /box-sizing/)
+  assert.match(onlySheet(r)[0], /370px/)
+})
+
+test('判据④：padding 与 border 写在另一条规则里（.panel）也要红——判的是这一条声明，不是差值', () => {
+  const r = judge([{ name: 'g.css', text: sheetBlock('width:520px;max-width:calc(100vw - 24px);padding:14px 16px 16px') }])
+  assert.match(onlySheet(r).join('\n'), /box-sizing/)
+})
+
+test('判据④：content-box 显式写出来同样要红（写没写死都是内容盒封顶）', () => {
+  const r = judge([{ name: 'g.css', text: sheetBlock('box-sizing:content-box;width:520px;max-width:calc(100vw - 24px)') }])
+  assert.match(onlySheet(r).join('\n'), /box-sizing:content-box/)
+})
+
+test('判据④：box-sizing:border-box 绿——同一条规则里 width 与 max-width 都齐', () => {
+  const r = judge([{ name: 'g.css', text: sheetBlock('box-sizing:border-box;width:520px;max-width:calc(100vw - 24px)') }])
+  assert.deepEqual(onlySheet(r), [], JSON.stringify(r.fails))
+})
+
+test('判据⑤：容器类只写一遍要红——子项那条单子类 margin:0 在同特异度下按顺序吃掉它', () => {
+  // 真机读数：`.share-summary` 的 margin-top 声明 10px、computed 0px（被同文件后面的 `.share-summary{margin:0}` 吃掉）。
+  const r = judge([{ name: 'g.css', text: sheetBlock('box-sizing:border-box;width:520px;max-width:calc(100vw - 24px)', '.share-sheet > * + *{margin-top:10px}') }])
+  assert.match(onlySheet(r).join('\n'), /特异度 \(0,1,0\)/)
+})
+
+test('判据⑤：`.share-sheet header > * + *` 那种 (0,1,1) 同样要红——元素段不补 b 那一档', () => {
+  const r = judge([{ name: 'g.css', text: sheetBlock('box-sizing:border-box;width:520px;max-width:calc(100vw - 24px)', '.share-sheet header > * + *{margin-left:10px}') }])
+  assert.match(onlySheet(r).join('\n'), /特异度 \(0,1,1\)/)
+})
+
+test('判据⑤：容器类写两遍绿；`:not(:last-child)`、`> *` 两种写法走同一条尺子', () => {
+  for (const sp of [
+    '.share-sheet.share-sheet > * + *{margin-top:10px}',
+    '.share-sheet.share-sheet > :not(:last-child){margin-bottom:10px}',
+    '.share-sheet.share-sheet > *{margin-top:8px}',
+    '.share-sheet.share-sheet .x > * + *{margin-left:8px}',
+  ]) {
+    const r = judge([{ name: 'g.css', text: sheetBlock('box-sizing:border-box;width:520px;max-width:calc(100vw - 24px)', sp) }])
+    assert.deepEqual(onlySheet(r), [], `${sp} ⇒ ${r.fails.join('；')}`)
+  }
+})
+
+test('判据⑤：一条子项间距规则都没有要红——判不了不算过', () => {
+  const r = judge([{ name: 'g.css', text: sheetBlock('box-sizing:border-box;width:520px;max-width:calc(100vw - 24px)', '') }])
+  assert.match(onlySheet(r).join('\n'), /没有点到 \.share-sheet 的子项间距规则/)
+})
+
+test('判据⑤：一条规则都盖不住子项的野选择器不算间距规则（`* + *` 前面没点容器名 ⇒ 落回「没有间距规则」）', () => {
+  const r = judge([{ name: 'g.css', text: sheetBlock('box-sizing:border-box;width:520px;max-width:calc(100vw - 24px)', '* + *{margin-top:10px}') }])
+  assert.match(onlySheet(r).join('\n'), /没有点到 \.share-sheet 的子项间距规则/)
+})
+
+test('判据④⑤一起上：两头都缺就是两条红（各管一头，不合并成一条）', () => {
+  const r = judge([{ name: 'g.css', text: sheetBlock('width:520px;max-width:calc(100vw - 24px)', '.share-sheet > * + *{margin-top:10px}') }])
+  assert.equal(onlySheet(r).length, 2, JSON.stringify(r.fails))
 })

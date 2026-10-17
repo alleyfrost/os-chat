@@ -1,7 +1,13 @@
 #!/usr/bin/env node
-// 分享弹层的 CSS 声明判据（M3e-T5）：只判决，不测量、不改 CSS。
+// 分享弹层的 CSS 声明判据（M3e-T5；M3g-T4 改了判据①；M3g-T7 加了判据④⑤）。
+// 只判决，不测量、不改 CSS。
 // 读的是**源码** glass.css（作者的声明），不是 dist——dist 里这几条会被 lightningcss 重写，
 // 判据跟着重写后的形状走，就会随构建器版本漂。
+// M3g-T6 真机复量新增的两条各钉一头：
+//   ④ 弹层按整盒封顶——content-box 下判据①那条 max-width 封的是内容盒，可见盒还要加左右 padding/border
+//      （真机 336px 的内容盒量出 370px 的可见盒，360 视口两侧各切 5px）。
+//   ⑤ 子项间距那条 margin 要盖得住子项自己——同特异度的单子类 `margin: 0` 会按顺序把它归零
+//      （真机 `.share-summary` 声明 10px、computed 0px）。
 import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -62,6 +68,30 @@ const parts = (sel) => sel.split(',').map((p) => p.trim()).filter(Boolean)
 const isSelf = (cls, b) => parts(b.sel).some((p) => p === '.' + cls)
 const isDesc = (cls, b) =>
   parts(b.sel).some((p) => p !== '.' + cls && new RegExp('^\\.' + cls + '(?=[\\s>+~])').test(p))
+// 特异度按 (id, 类/伪类/属性, 元素/伪元素) 三段算，只取**选择器列表里最高的那一段**：
+// 这条判据问的是「这条容器间距规则会不会被子项自己的规则盖住」，最低那一段盖不住不等于最高那段也盖不住。
+// 计数用词法扫：`#id`→a，`.类`/`:伪类`/`[属性]`→b，元素名→c（`*` 与组合符不计数）。
+// `:not(:last-child)` 只数到外层那个伪类（参数的特异度按 CSS 规格取最高一条，这里参数就是 `:last-child`
+// ⇒ 同一档），`:where(…)` 恒 0 但本文件没用。认不出来的形状一律往**高**算，宁可漏判形状不误判安全。
+const SPEC_TOKEN = /(\[[^\]]*\])|(#[\w-]+)|(\.[\w-]+)|(:[\w-]+(?:\([^()]*\))?)|([*])|([\w-]+)/g
+const specificity = (sel) => {
+  let best = [0, 0, 0]
+  for (const part of parts(sel)) {
+    let a = 0, b = 0, c = 0
+    for (const m of part.matchAll(SPEC_TOKEN)) {
+      const t = m[0]
+      if (t.startsWith('#')) a++
+      else if (t.startsWith('.') || t.startsWith(':') || t.startsWith('[')) b++
+      else if (t !== '*' && /^[a-z]/i.test(t)) c++
+    }
+    if (a > best[0] || (a === best[0] && (b > best[1] || (b === best[1] && c > best[2])))) best = [a, b, c]
+  }
+  return best
+}
+// 「弹层的子项间距规则」= 某一段选择器里点到 `.share-sheet`、结尾是子项组合符
+// （`> * + *` / `> *` / `> :not(:last-child)`——三种写法同一件事：给挨着的子项一条缝）。
+const SPACING_TAIL = /(?:^|[\s>+])\*\s*\+\s*\*$|(?:^|[\s>+])\*$|:not\(:last-child\)$/
+const sheetSpacingParts = (sel) => parts(sel).filter((p) => p.includes('.share-sheet') && SPACING_TAIL.test(p.trim()))
 // 值判据一律**整值锚定**，不吃子串。最早那版是 /100vw/ 和 /\d(\.\d+)?(vh|px|%)/ 这种子串正则，
 // 实测被四种值骗绿：foo-100vw-bar、calc(1100vw/10)（那是 110vw，比视口还宽的上界=没有上界）、
 // -20px（负长度）、1e3px（CSS 长度没有科学计数法）。子串正则的失效方式是**静默放行**，
@@ -217,6 +247,55 @@ export function judgeShareSheet(reading) {
         `${best.b.file} 的 ${best.b.sel} 缺 ${best.missing.map(([k, v]) => `${k}:${v}`).join(' / ')}` +
           '——长 displayName 会把这一排撑破',
       )
+    }
+  }
+
+  // ④ 弹层必须按**整盒**封顶（M3g-T6 真机复量）。判据①钉的是「有一条系在 100vw 上的上界」，
+  //    但盒模型默认 content-box：max-width 封的是**内容盒**，可见盒还要再加左右 padding 与左右 border。
+  //    真机读数（CDY-AN00，360 CSS 视口，padding:14px 16px 16px + .panel 的 1px 描边）：
+  //    computed width 336px = 设计值，可 getBoundingClientRect().width = **370px**、
+  //    rect.left = -5、rect.right = 365 ⇒ 左右各被视口切掉 5px（圆角和描边出界）。
+  //    两条路：这一条里写 box-sizing:border-box（本判据钉这条），或把 padding/border 那 34px 从 max-width 里减掉
+  //    （那条要跨规则做算术，padding 一改判据就跟着漂，所以不选）。
+  for (const b of sheet) {
+    const bs = b.decls.get('box-sizing')
+    if (bs !== 'border-box') {
+      fails.push(
+        `${b.file} 的 ${b.sel}：box-sizing:${bs ?? '未写（= content-box）'} —— 判据①那条 max-width 封的是内容盒，` +
+        '可见盒还要加左右 padding 与左右 border；真机实测 computed width=336px 而 rect.width=370px，' +
+        '在 360 视口上左右各被切掉 5px ⇒ 这一条必须写 box-sizing:border-box',
+      )
+    } else {
+      passes.push(`${b.file} 的 ${b.sel} box-sizing=border-box（max-width 封的是可见整盒）`)
+    }
+  }
+
+  // ⑤ 子项间距那条 margin 要**盖得住子项自己**（M3g-T6 真机复量）。M3g 把 flex gap 换成
+  //    `> * + * { margin-top: G }` 之后，同文件后面那条 `.share-summary{margin:0}`（同为 0,1,0）
+  //    按书写顺序赢，把这条缝静默归零——真机读数：`.share-summary` 的 margin-top 声明 10px、
+  //    computed **0px**，header 与文案之间实测 0px。
+  //    口径：容器类写两遍（`.share-sheet.share-sheet > * + *`）把 b 提到 ≥2，单子类的组件规则就盖不动它。
+  //    特异度比书写顺序可靠——顺序会被下一次搬动悄悄改掉，而这条门读的是源码、看不见 computed 值。
+  const MARGIN_PROPS = ['margin-top', 'margin-right', 'margin-bottom', 'margin-left']
+  const spacing = files.flatMap((f) => f.blocks
+    .filter((b) => sheetSpacingParts(b.sel).length > 0 && MARGIN_PROPS.some((k) => b.decls.has(k)))
+    .map((b) => ({ ...b, file: f.name })))
+  if (spacing.length === 0) {
+    fails.push(`${where} 里没有点到 .share-sheet 的子项间距规则（\`> * + *\` / \`> *\` / \`> :not(:last-child)\` 三种写法之一）` +
+      '——gap 在这一族的设备上本来就是坏的，缝必须由一条盖得住子项的 margin 给出')
+  }
+  for (const b of spacing) {
+    // 只对**真正带子项组合符的那几段**算特异度：列表里另一段（比如同一条规则顺带写的本体选择器）不算这条的武器。
+    const spec = specificity(parts(b.sel).filter((p) => SPACING_TAIL.test(p.trim())).join(', '))
+    const props = MARGIN_PROPS.filter((k) => b.decls.has(k))
+    if (spec[1] < 2) {
+      fails.push(
+        `${b.file} 的 ${b.sel}：子项间距的特异度 (${spec[0]},${spec[1]},${spec[2]}) 低于 (0,2,0) —— ` +
+        '子项规则里任何一条 `.share-summary{margin:0}` 式单子类归零都会在同特异度下按顺序吃掉它' +
+        `（真机实测 .share-summary 声明 10px、computed 0px）⇒ 容器类写两遍，${props.join(' / ')} 那条才留得住`,
+      )
+    } else {
+      passes.push(`${b.file} 的 ${b.sel} 子项间距特异度 (${spec[0]},${spec[1]},${spec[2]}) ≥ (0,2,0)（${props.join(' / ')}）`)
     }
   }
   return { fails, passes }
