@@ -59,8 +59,37 @@ const parts = (sel) => sel.split(',').map((p) => p.trim()).filter(Boolean)
 const isSelf = (cls, b) => parts(b.sel).some((p) => p === '.' + cls)
 const isDesc = (cls, b) =>
   parts(b.sel).some((p) => p !== '.' + cls && new RegExp('^\\.' + cls + '(?=[\\s>+~])').test(p))
-const boundedSize = (v) => /\d(\.\d+)?(vh|px|%)/.test(v ?? '')
-const viewportBound = (v) => /100vw/.test(v ?? '')
+// 值判据一律**整值锚定**，不吃子串。上一版是 /100vw/ 和 /\d(\.\d+)?(vh|px|%)/ 这种子串正则，
+// 实测被四种值骗绿：foo-100vw-bar、calc(1100vw/10)（那是 110vw，比视口还宽的上界=没有上界）、
+// -20px（负长度）、1e3px（CSS 长度没有科学计数法）。子串正则的失效方式是**静默放行**，
+// 而这条判据守的正是「上界真的存在」，所以宁可严：认不出的 token 一律算野 ⇒ 红。
+const stripImportant = (v) => String(v ?? '').replace(/\s*!\s*important\s*$/, '').trim()
+// 分隔符里**不放** `-` 和 `+`：它们既出现在标识符和负号里，也出现在 calc 的运算符位上，
+// 拆进去就退回子串匹配那个坑——foo-100vw-bar 必须整体是一个野 token 才判得出红。
+const valueTokens = (v) => stripImportant(v).replace(/[(),]/g, ' ').split(/[\s*/]+/).filter(Boolean)
+const NUM = '0|[1-9]\\d*(?:\\.\\d+)?'
+// NUM 必须整段包进非捕获组再拼：`^` + `0|1…` 直拼出来的正则是 `^0` 或 `…$` 两半，
+// 前半把后半的起始锚吃掉了——于是 `-20px`、`1e3px` 这类带前缀的值照样匹配（这条是踩过的现场，
+// 靠上面那两条红测试抓出来的）。
+const isNum = (t) => new RegExp('^(?:' + NUM + ')$').test(t)
+const isLength = (t, units) => new RegExp('^(?:' + NUM + ')(?:' + units.join('|') + ')$').test(t)
+// 允许的 token 只有四类：这几个算术函数名、独立运算符、纯数字（乘除的系数）、白名单单位的长度。
+// var()/env()/CSS 关键字（auto|none|min-content…）都落进「野 token」——它们要么无上界，要么判不了。
+const FUNCS = new Set(['calc', 'min', 'max', 'clamp'])
+const ALL_UNITS = ['px', '%', 'em', 'rem', 'vh', 'vw', 'vmin', 'vmax', 'ch', 'pt', 'cm', 'mm', 'in']
+const cleanExpr = (v, units) => {
+  const toks = valueTokens(v)
+  let lengths = 0
+  for (const t of toks) {
+    if (FUNCS.has(t) || t === '+' || t === '-' || isNum(t)) continue
+    if (!isLength(t, units)) return false
+    lengths++
+  }
+  return lengths > 0
+}
+const boundedSize = (v) => cleanExpr(v, ['vh', 'px', '%'])
+// viewport 相对上界：整值合法 **且** 里面确有一条 `100vw` 那一档的长度（110vw / 50vw 都不算钉住视口）。
+const viewportBound = (v) => cleanExpr(v, ALL_UNITS) && valueTokens(v).includes('100vw')
 
 /// 纯判决。reading = { schema, css: [{name, text}] }
 export function judgeShareSheet(reading) {
