@@ -88,6 +88,14 @@ Rust 侧新增 `platform::save_to_media(src, name, mime)`（沿用 `set_keep_ali
   Kotlin 侧留一格「最后一发未消费」的挂起槽，前端启动完成时经 Rust 取一次——新增一条**普通 tauri 命令**
   `pending_share()`（Rust → Kotlin 用已有的 `run_mobile_plugin_async` 通道，Kotlin 侧那条 `@Command` 叫
   `takePendingShare`；JS 面前不新增 plugin 白名单），取到即清槽。**这是启动时的一次性取用，不是轮询**（热启动那一发仍然是事件驱动的推）。
+  > **勘误（M3e-T3，`10e4561`；设计叙述不变，只改「清」的口径）**：上面那句「取到即清槽」按字面实现成**无条件清位**会有 ack 竞态——
+  > 推 JS 的回调（`deliver()`）迟到时，槽里躺的已经是**第二发**intent，无比较的清位会把用户刚分享的那一发静默吞掉。
+  > 现在清位一律**带比较**（compare-and-clear：只清自己先前读到的那一发，比对失败什么都不动），比的是**引用同一性**（`===`）而不是内容——
+  > `org.json.JSONObject` 没重写 `equals`（`android-37.0` 的 `android.jar` 里 `javap` 数到 0 个 `equals`，`==` 与 `.equals` 在这一格等价），
+  > 而按内容比（比 `toString()`）会把**连发的两发同样文本**当成同一发：第一发消费完照样对得上，于是把还该展示的第二发清掉。
+  > 判据与理由单源在
+  > `crates/app/gen/android/app/src/main/java/com/oschat/app/ShareSlot.kt`，四条 JVM 单测钉住。
+  > **落码在仓里、不在装机那份**（Kotlin ⇒ 归下一次合法重编），状态戳见 `m3-acceptance.md` §10。
 - **日志口径**：只打条数与字节数，不打文件名、不打文本内容（与 M3b spec §4 通知那条「只打发方显示名与固定正文」同一条闸，本文 §8）。
 
 **前端**（`crates/app/ui/src/`）：`main.js` 注进 `window.__oschatShare`（**只注这一个钩子**，host.js 的注入缝纪律不变），
