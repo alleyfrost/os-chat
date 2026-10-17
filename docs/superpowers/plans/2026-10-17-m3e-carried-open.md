@@ -927,7 +927,7 @@ git commit -m "fix(m3e): logcat 出口按 target 分 tag（easytier 系→oschat
 - Modify: `docs/superpowers/m3-acceptance.md`（新增 §10 或把各条尾巴的状态戳改到「M3e 已落码，读数如下」）
 - Modify: `docs/superpowers/plans/2026-10-17-m3e-carried-open.md`（本档自审与结论）
 
-- [ ] **Step 1：全套便宜门复量（当场重跑，不引用旧数）**
+- [x] **Step 1：全套便宜门复量（当场重跑，不引用旧数）**
 
 ```bash
 npm test --prefix crates/app/ui
@@ -941,13 +941,13 @@ bash -n scripts/m3/android_apk.sh scripts/m3/android_apk_release.sh
 ```
 逐条记下实测数字（测试条数、gzip 字节、gradle 的 executed/up-to-date）。
 
-- [ ] **Step 2：离线判据对真实源码/产物各跑一发**（`share_sheet_checks.mjs` 吃 `glass.css`、`es_floor_judge.mjs` 吃 `dist`）
+- [x] **Step 2：离线判据对真实源码/产物各跑一发**（`share_sheet_checks.mjs` 吃 `glass.css`、`es_floor_judge.mjs` 吃 `dist`）
 
-- [ ] **Step 3：文档回填**——四处尾巴状态：§7.6（弹层自溢出）、§7.8（logcat tag）、
+- [x] **Step 3：文档回填**——四处尾巴状态：§7.6（弹层自溢出）、§7.8（logcat tag）、
 ledger Task 185 的 out-of-scope 那条、M3c spec §3 的挂起槽段（只加「清槽改 CAS」一句勘误，不改设计叙述）。
 每条都要写「落码在仓里、**不在装机那份**，归下一次合法重编」，并把本档实测数字落进去。
 
-- [ ] **Step 4：Commit**
+- [x] **Step 4：Commit**
 
 ```bash
 git add docs/superpowers/m3-acceptance.md docs/superpowers/plans/2026-10-17-m3e-carried-open.md
@@ -956,3 +956,42 @@ git commit -m "docs(m3e): 五条尾巴的状态戳 + 本档复量读数（不重
 
 - [ ] **Step 5：最终全分支评审**（`superpowers:requesting-code-review` 的最强模型，区间 `14cb55d..HEAD`）
 + 一轮修复 + 窄复评，然后按 `superpowers:finishing-a-development-branch` 收口（本仓无 remote ⇒ 选项落在「留在 main」）。
+
+---
+
+## 本档自审与结论（controller 内联执行，2026-10-17 晚）
+
+**1. 范围对账**：计划列的五条尾巴全部落码，一条没漏——Task 2 `58084a8`、Task 3 `10e4561`、Task 4 `55c61a9`、
+Task 5 `03b661e`、Task 6 `516ccf2`；Task 1（es2018 下限）在开工前就已完成并提交（`14cb55d` + `965ec7c`）。
+Task 7 收尾自己又落了三发：`eb12e5b`（补两条 fail-closed 测试）、`d20613f`（CAS 勘误进 spec §3 + ShareSlot 机制文案）、
+本发文档（§10 状态戳 + 复量读数 + 本节自审）。
+每条都配了**离线可复跑**的判据，符合「不加真机判据」的裁决；**没有跑过任何 APK 重编**，
+五条改动凡进包的都登记给下一次合法重编，状态戳与复量读数写在 `m3-acceptance.md` **§10**。
+
+**2. 计划自身的四条缺陷/偏差（登记，不改写计划正文——正文是执行时的历史快照）**：
+- **Step 1 那条 `narrow_viewport_judge.mjs 2>&1 | head -3` 测不出它自己声明的东西**：注释要求「无参数应报用法、exit≠0」，
+  而管道后的 `$?` 读的是 `head`（我第一次照抄跑，读出来是 `exit=0` ⇒ 假绿）。去掉管道复跑得 **exit=2**，用法行照打。
+  这条与 `reference-shell-gate-pipefail` 里那十三类坑同源，后续档的门命令别把 `exit code` 接在管道后面。
+- **计划写的尾巴编号与实际位置不符**：正文说「§7.6 / §7.8」，而那份尾巴清单实际在 **§8 末**（§7 是平台面 U56–U60）。
+  戳打在真位置（§8 尾巴第 6、8 条）+ §10 汇总，没有为了对齐编号去搬清单。
+- **计划 Task 5 引用的 `crates/app/ui/src/components/ShareSheet.vue` 不存在**，实际是 `crates/app/ui/src/ShareSheet.vue`；
+  计划断言的 chip class `.act` 在 `:48` **实测确认**（`<button class="act">`）后才写进判据的 `CHIP` 条款。
+- **计划的 175 条前端测试基线过期**：那行写在 Task 2 加测试之前（167 + 8），Task 5 收口时实际 **176/176**；
+  Task 7 复量又补了两条 fail-closed ⇒ 本档收口读数是 **178/178**。不是缺口，是基线漂移；已在 ledger 记账。
+
+**3. 一处 controller 级裁定（未落码的事）**：计划 Task 6 Step 3 让跑 `cargo fmt --all`，而这在 HEAD 上**不干净**——
+一次 churn **49 个文件 / +2611 −805**，全是超长行的换行归一，与本档无关。当场只保留 `crates/app/src/logcat.rs`，
+其余 49 处 `git checkout --` revert（那批字节全部由我刚跑的 fmt 产生，不含人工工作）。
+**Ruling**：后续各档**不要**再跑全量 fmt，只对本档碰过的文件用 `rustfmt --check --edition 2021 <file>` 判；
+要不要单发一次 `chore: cargo fmt --all` 归用户裁定，已登记为 `m3-acceptance.md` §8 尾巴第 10 条。
+
+**4. 判据形状自检（对照 M3c/M3d 立下的纪律）**：五处判决全部做成纯函数（`judgeOverscroll` / `ShareSlot.clearIfSame` /
+`ShareRules.staleStaging` / `judgeShareSheet` / `tag_for_target`），磁盘、时间、DOM、Android 都由调用方交进；
+两份 `.mjs` 都守「红话只上 stderr、stdout 只在全部判据过时打、门吃 exit code」；`judgeShareSheet` **判不了即红**，
+四条 fail-closed 路径（空 CSS 读数、整块找不到（花括号不配平时也落进这条）、`css` 条目缺 `name`/`text`、读数 `schema` 不是 v1）
+里前两条 Task 5 就钉了测试，**后两条没钉住**——Task 7 复量时补了两条测试，并用变异检验证明它们测的正是那两个分支：
+把两处 bail 注释掉 ⇒ 恰好这两条红、其余 8 条仍绿；复原后 `git diff -- scripts/m3/share_sheet_checks.mjs` 为空。
+`staleStaging` 与 `capBytes` 同族：**只删调用方交进来的名字**，判据不碰文件系统。
+
+**5. 结论**：本档以「落码 + 离线判据 + 文档状态戳」三件齐全收口，**没有**新增任何真机判定，也**没有**宣称任何装机证据。
+下一档开工条件照 §10 末段：一次合法重编（要单独授权）把五个 commit 带进包，之后 U62–U70 那一族才谈得上复验。
