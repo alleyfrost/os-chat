@@ -41,6 +41,9 @@ const parseBlocks = (text) => {
 
 // 一条声明 = 「属性: 值」。CSS 用分号分隔声明，值里不会有分号；calc()/min() 里只有逗号和空格，
 // 所以按分号切不会把值劈开。属性名与值统一小写：CSS 这两者本就 ASCII 大小写不敏感，判据不该因大小写漂红绿。
+// `!important` 是**声明级**的后缀，剥在这里：留给每个判据各自剥，就会漏掉下一个用值的判据
+// （上一版只剥了尺寸那两条，`overflow-y:auto !important` 这种合规值被判红）。
+const stripImportant = (v) => String(v ?? '').replace(/\s*!\s*important\s*$/, '').trim()
 const parseDecls = (body) => {
   const m = new Map()
   for (const raw of body.split(';')) {
@@ -48,7 +51,7 @@ const parseDecls = (body) => {
     if (!d) continue
     const k = d.indexOf(':')
     if (k <= 0) continue // 没冒号（或空属性名）不是声明：丢掉，不猜它是什么
-    m.set(d.slice(0, k).trim().toLowerCase(), d.slice(k + 1).trim().toLowerCase())
+    m.set(d.slice(0, k).trim().toLowerCase(), stripImportant(d.slice(k + 1).trim().toLowerCase()))
   }
   return m
 }
@@ -59,37 +62,74 @@ const parts = (sel) => sel.split(',').map((p) => p.trim()).filter(Boolean)
 const isSelf = (cls, b) => parts(b.sel).some((p) => p === '.' + cls)
 const isDesc = (cls, b) =>
   parts(b.sel).some((p) => p !== '.' + cls && new RegExp('^\\.' + cls + '(?=[\\s>+~])').test(p))
-// 值判据一律**整值锚定**，不吃子串。上一版是 /100vw/ 和 /\d(\.\d+)?(vh|px|%)/ 这种子串正则，
+// 值判据一律**整值锚定**，不吃子串。最早那版是 /100vw/ 和 /\d(\.\d+)?(vh|px|%)/ 这种子串正则，
 // 实测被四种值骗绿：foo-100vw-bar、calc(1100vw/10)（那是 110vw，比视口还宽的上界=没有上界）、
 // -20px（负长度）、1e3px（CSS 长度没有科学计数法）。子串正则的失效方式是**静默放行**，
 // 而这条判据守的正是「上界真的存在」，所以宁可严：认不出的 token 一律算野 ⇒ 红。
-const stripImportant = (v) => String(v ?? '').replace(/\s*!\s*important\s*$/, '').trim()
-// 分隔符里**不放** `-` 和 `+`：它们既出现在标识符和负号里，也出现在 calc 的运算符位上，
-// 拆进去就退回子串匹配那个坑——foo-100vw-bar 必须整体是一个野 token 才判得出红。
-const valueTokens = (v) => stripImportant(v).replace(/[(),]/g, ' ').split(/[\s*/]+/).filter(Boolean)
-const NUM = '0|[1-9]\\d*(?:\\.\\d+)?'
+// 拆 token 时**运算符要留在流里**（`calc(100vw*1.1)` 的 `*` 可以贴着操作数写，所以先给它垫空格再切）：
+// 上一版把 `*` `/` 当分隔符吃掉，乘出来的 110vw 就从另一头混进来了（窄复评 F1）。
+// 逗号**保留**成 token：它把 min(a, b) 的两个操作数隔开，去掉就会出现「两个操作数贴在一起」的假野值。
+const OPS = new Set(['+', '-', '*', '/'])
+const valueTokens = (v) => String(v ?? '')
+  .replace(/[-*/+,]/g, (m) => ` ${m} `)
+  .replace(/[()]/g, ' ')
+  .split(/\s+/)
+  .filter(Boolean)
 // NUM 必须整段包进非捕获组再拼：`^` + `0|1…` 直拼出来的正则是 `^0` 或 `…$` 两半，
 // 前半把后半的起始锚吃掉了——于是 `-20px`、`1e3px` 这类带前缀的值照样匹配（这条是踩过的现场，
-// 靠上面那两条红测试抓出来的）。
+// 靠上面那两条红测试抓出来的）。小数那一支要写成 `\d+(\.\d+)?|\.\d+`：上一版的 `0|[1-9]\d*(…)?`
+// 让 `0` 那一支丢了小数部分，`0.5vh`/`.5vh` 这些**合法**值被误判红、`calc(100vh*1.5)` 反倒绿（窄复评 F2）。
+// 科学计数法仍然算野：CSS 长度里没有 `1e3px` 这种写法。
+const NUM = '\\d+(?:\\.\\d+)?|\\.\\d+'
 const isNum = (t) => new RegExp('^(?:' + NUM + ')$').test(t)
 const isLength = (t, units) => new RegExp('^(?:' + NUM + ')(?:' + units.join('|') + ')$').test(t)
-// 允许的 token 只有四类：这几个算术函数名、独立运算符、纯数字（乘除的系数）、白名单单位的长度。
-// var()/env()/CSS 关键字（auto|none|min-content…）都落进「野 token」——它们要么无上界，要么判不了。
+// 算术函数名。var()/env()/CSS 关键字（auto|none|min-content…）都不在这里——它们要么无上界，要么判不了，
+// 落进「野 token」⇒ 红。
 const FUNCS = new Set(['calc', 'min', 'max', 'clamp'])
+// 单位白名单。**两个判据共用同一份**（上一版尺寸用 vh/px/%、viewport 用全表，同族的判据两套词汇，
+// `calc(100vh - 0.5rem)` 这种合法有界值被自己的词汇差判红）。
+// dvh/svh/lvh 与 dvw/sw/lw 这一族**故意不进**：它们在下限机（Chrome/78）上整条丢弃，
+// 判据给它开绿等于把「这条 CSS 在低端机上不存在」判成成立。要带它们进来，得连 es_floor 那条门一起改。
 const ALL_UNITS = ['px', '%', 'em', 'rem', 'vh', 'vw', 'vmin', 'vmax', 'ch', 'pt', 'cm', 'mm', 'in']
-const cleanExpr = (v, units) => {
-  const toks = valueTokens(v)
+// 括号被丢掉 ⇒ 这条流是**平铺**的：判据只问「操作数与运算符是否交替」，不问嵌套。
+// 平铺会不会让更宽的写法混进来？viewport 那条不吃 `+ * /`、也不吃 max()/clamp()，
+// 嵌套想变宽必须用这几个之一，所以嵌套本身不构成绕过面（窄复评里问过这一点，答案在这句）。
+const alternates = (toks, units) => {
   let lengths = 0
+  let slot = 'operand' // 开头、函数名后、逗号后、运算符后都要一个操作数
   for (const t of toks) {
-    if (FUNCS.has(t) || t === '+' || t === '-' || isNum(t)) continue
-    if (!isLength(t, units)) return false
-    lengths++
+    if (FUNCS.has(t)) {
+      if (slot !== 'operand') return false
+      continue // 函数名占住「操作数」这一格，它里面还要再来一个操作数
+    }
+    if (t === ',' || OPS.has(t)) {
+      if (slot !== 'op') return false
+      slot = 'operand'
+      continue
+    }
+    if (slot !== 'operand') return false // 两个操作数贴在一起 = 少了运算符
+    if (isLength(t, units)) { lengths++; slot = 'op'; continue }
+    if (isNum(t)) { slot = 'op'; continue }
+    return false // 认不出的 token：野 ⇒ 红
   }
-  return lengths > 0
+  return slot === 'op' && lengths > 0
 }
-const boundedSize = (v) => cleanExpr(v, ['vh', 'px', '%'])
-// viewport 相对上界：整值合法 **且** 里面确有一条 `100vw` 那一档的长度（110vw / 50vw 都不算钉住视口）。
-const viewportBound = (v) => cleanExpr(v, ALL_UNITS) && valueTokens(v).includes('100vw')
+const cleanExpr = (v, units) => alternates(valueTokens(v), units)
+// 有界 = 整值合法（只由这几个算术函数、运算符、纯数字和白名单单位的长度组成）**且**里面至少有一条长度。
+const boundedSize = (v) => cleanExpr(v, ALL_UNITS)
+// viewport 相对上界要同时满足三件：整值合法、里面**确有一条 100vw 那一档的长度**（110vw/50vw 都不算钉住视口）、
+// 并且这条值只可能往**窄**里收。往宽里走的写法一律算「没有上界」：`+`（视口外）、`*`（1.1 倍视口）、
+// `max()`/`clamp()`（只会取更大）都归这一类；`min()` 与「100vw 减去一段长度」才是收窄。
+// 「算不出方向」按红处理：这条判据守的就是上界存在，判不了不算过。
+const SHRINK_FUNCS = new Set(['calc', 'min'])
+const viewportBound = (v) => {
+  const toks = valueTokens(v)
+  if (!alternates(toks, ALL_UNITS)) return false
+  const vw = toks.filter((t) => t.endsWith('vw'))
+  return vw.length > 0 && vw.every((t) => t === '100vw') &&
+    !toks.some((t) => t === '+' || t === '*' || t === '/') &&
+    toks.every((t) => !FUNCS.has(t) || SHRINK_FUNCS.has(t))
+}
 
 /// 纯判决。reading = { schema, css: [{name, text}] }
 export function judgeShareSheet(reading) {
