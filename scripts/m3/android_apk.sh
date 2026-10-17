@@ -28,6 +28,8 @@ source "$(dirname "$0")/toolchain_check.sh"
 step "② vite build + 前端下限门 + 分享弹层判据（APK 内嵌 dist，先产）"
 npm run build --prefix crates/app/ui
 # 判据单源在 scripts/m3/es_floor_judge.mjs（离线回归：crates/app/ui/test/es-floor.test.js）。
+# 它吃三条：① JS 语法下限 es2018（判红）② CSS 写法下限（判红名单三族，单源 scripts/m3/css_floor_checks.mjs，
+# 离线回归 crates/app/ui/test/css-floor-checks.test.js）③ 运行时 API 暴露面（只点名）。
 # 吃 exit code 不吃 stdout——与 ④ 的 manifest 门同一口径。
 node scripts/m3/es_floor_judge.mjs crates/app/ui/dist \
   || { echo "② 前端产物没过构建下限门（上一条 node 的 stderr 就是原因）"; exit 1; }

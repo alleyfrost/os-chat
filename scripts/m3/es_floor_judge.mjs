@@ -9,16 +9,21 @@
 // class 字段（六个探针样本全 PARSE OK，2026-10-17 实测）——它按插件集解析，版本号不设语法门。用它当判据会**空过**。
 // 所以这里解析成 AST 之后按**节点类型**扫：ES2018 之后引入的每一形各自有一条判据。
 //
-// 两条口径严格分开：
+// 三条口径严格分开：
 // ① 语法按构建下限（es2018）判红。这条界比 Chrome 78 的真实支持面**更严**（比如公开类字段 78 其实支持），
 //    所以红话只说「比下限新」，绝不说「这台设备不支持」——替设备下结论要 CDP 实测。
-// ② CSS 写法与运行时 API 的 Chrome 下限**只点名不判红**：静态扫描给的是暴露面，生效与否归设备实测。
+// ② CSS 写法**判红**，但判红名单只有真机量过的三族（`min()`/`max()`/`clamp()`、flex `gap`、`:has()`），
+//    判据在单源 `css_floor_checks.mjs`（M3f 真机轮的读数：整条声明不进 CSSOM / 声明在但布局不认 / 整条规则不进 CSSOM）。
+//    那一族之外的写法在它那儿仍然只点名——`inset` 就是「supports 回 false 却生效」的活例，静态扫描判不了设备。
+// ③ 运行时 API 的 Chrome 下限**只点名不判红**：静态扫描给的是暴露面，生效与否归设备实测。
 import { createRequire } from 'node:module'
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { judgeCssFloor, SCHEMA as CSS_FLOOR_SCHEMA } from './css_floor_checks.mjs'
 
-export const SCHEMA = 1
+// v2：读数必须带 CSS 那一份（判据②要吃它）。只交 JS 读数的旧合同在这里判不成绿。
+export const SCHEMA = 2
 export const FLOOR_TARGET = 'es2018'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -27,34 +32,16 @@ const REPO_ROOT = resolve(HERE, '..', '..')
 const requireFromUi = createRequire(join(REPO_ROOT, 'crates/app/ui/package.json'))
 const { parse } = requireFromUi('@babel/parser')
 
-// 点名用的下限表。CSS 与 API 那两个是**公开口径**（MDN / Chrome Platform），只用来告诉读门的人
-// 「这一形在老引擎上要留意」，真正的设备结论来自 CDP 实测，而 supports() 单独不算实测：Chrome 78 那一发
-// 量到 `CSS.supports("gap","10px")` = true、声明也在 CSSOM 里，**布局却不认**（实测间距 0）；
-// 反过来 `inset` supports 回 false 却**生效**——lightningcss 按 target 把它降级成了四个长写，dist 里根本没有简写。
-// 所以设备结论要 CSSOM 在不在 + 几何对不对两头一起读（Element.getAnimations 那一条是 undefined，WAAPI 真缺）。
+// CSS 那一份判据不在这里，单源在 `css_floor_checks.mjs`（红名单三族 + 只点名名单，含「为什么只点名」那句话）。
+// 本文件只保留 JS 侧的两件事：AST 语法扫描（判红）与运行时 API 暴露面（点名）。
 //
-// 每条是「显示名 + 匹配式 + 下限」。匹配式必须是**属性/API 本身**的形状而不是裸子串：按裸子串数
-// `inset` 在真实 dist 上量到 ×16，而本仓真正用 `inset` 属性只有 5 处——其余全是 `box-shadow: inset …`
-// 的关键字和 `--inset: 84px` 的自定义属性名。点名的数错了，读门的人就照错数字决策。
-const CSS_FLOORS = [
-  ['inset', '(?<![-\\w])inset\\s*:', 'Chrome 87+'],
-  [':has()', ':has\\(', 'Chrome 105+'],
-  [':is()', ':is\\(', 'Chrome 88+'],
-  [':where()', ':where\\(', 'Chrome 88+'],
-  ['aspect-ratio', '(?<![-\\w])aspect-ratio\\s*:', 'Chrome 88+'],
-  ['content-visibility', '(?<![-\\w])content-visibility\\s*:', 'Chrome 85+'],
-  ['@container', '@container', 'Chrome 105+'],
-  ['@layer', '@layer', 'Chrome 99+'],
-  ['gap', '(?<![-\\w])gap\\s*:', 'flex 子项间距需 Chrome 84+（grid 57+；row-gap/column-gap 另算）'],
-  // CSS 数学函数不在 lightningcss 的降级范围内：target 降了它们照样留在产物里，旧引擎直接丢整条声明。
-  // min-width/max-width 这类媒体特性带连字符，靠「紧跟左括号」的形状区分，不吃它们。
-  ['min()', '(?<![-\\w])min\\(', 'Chrome 79+'],
-  ['max()', '(?<![-\\w])max\\(', 'Chrome 79+'],
-  ['clamp()', '(?<![-\\w])clamp\\(', 'Chrome 79+'],
-]
-
+// 点名的下限是**公开口径**（MDN / Chrome Platform），只用来告诉读门的人「这一形在老引擎上要留意」。
+// 设备结论不能靠它下：Chrome 78 那一发量到 `CSS.supports("gap","10px")` = true、声明也在 CSSOM 里，**布局却不认**；
+// 反过来 `inset` supports 回 false 却**生效**（lightningcss 按 target 降级成长写）。所以生效与否要 CSSOM + 几何两头一起量。
+// 匹配式必须是**属性/API 本身**的形状而不是裸子串——按裸子串数 `inset` 在真实 dist 上量到 ×16，
+// 而本仓真正用 `inset` 属性只有 5 处，其余全是 `box-shadow: inset …` 的关键字和 `--inset: 84px` 的属性名。数错了，读门的人就照错数字决策。
 const API_FLOORS = [
-  ['getAnimations', '\\bgetAnimations\\b', 'Chrome 84+（窄屏门 v3 的定相靠它）'],
+  ['getAnimations', '\\bgetAnimations\\b', 'Chrome 84+（窄屏门 v3 的定相靠它；Scene.vue 用它是**带 typeof 守卫的可选对表**，缺了只退化不成红）'],
   ['structuredClone', '\\bstructuredClone\\b', 'Chrome 98+'],
   ['Object.hasOwn', 'Object\\.hasOwn\\b', 'Chrome 93+'],
   ['.at()', '\\.at\\(', 'Array/String.prototype.at Chrome 92+'],
@@ -66,7 +53,6 @@ const API_FLOORS = [
 ]
 
 const compile = (rows) => rows.map(([name, source, floor]) => [name, new RegExp(source, 'g'), floor])
-const CSS_RE = compile(CSS_FLOORS)
 const API_RE = compile(API_FLOORS)
 
 // 跨文件加总：同一形散在几个产物文件里也只点一次名。
@@ -233,11 +219,15 @@ export function judgeEsFloor(reading) {
   }
   passes.push(`PASS 判据一 语法下限 ${FLOOR_TARGET}：${reading.js.length} 个 JS 文件按 AST 扫完，没有 ES2018 之后的语法节点`)
 
-  // —— 判据二：暴露面只点名 ——
+  // —— 判据二：CSS 写法下限（红名单三族判红，其余只点名）——
+  // 三族之外的写法为什么不能在这儿判红，见 css_floor_checks.mjs 的头注释（inset 反例）。
+  const cssVerdict = judgeCssFloor({ schema: CSS_FLOOR_SCHEMA, css: reading.css ?? [] })
+  if (cssVerdict.fails.length) return { fails: [...fails, ...cssVerdict.fails], passes }
+  passes.push(...cssVerdict.passes)
+
+  // —— 判据三：运行时 API 暴露面只点名 ——
   const apiSeen = tallyExposure(reading.js, (f) => f.code, API_RE)
-  const cssSeen = tallyExposure(reading.css ?? [], (c) => c?.text, CSS_RE)
-  passes.push(`点名 CSS 暴露面（不判红，生效与否归设备实测）：${cssSeen || '无'}`)
-  passes.push(`点名 API 暴露面（不判红，同上）：${apiSeen || '无'}`)
+  passes.push(`点名 API 暴露面（不判红，生效与否归设备实测）：${apiSeen || '无'}`)
   return { fails, passes }
 }
 

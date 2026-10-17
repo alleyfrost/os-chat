@@ -8,12 +8,15 @@
 // ⇒ 判据不能写成「parser 报错就红」（那是假绿），必须解析成 AST 之后**扫 ES2018 之后的节点类型**。
 // 下面每条用例钉的就是「这一形必须被节点扫描抓到」。
 //
-// 两条口径分开写死，不许混：
+// 三条口径分开写死，不许混：
 // ① 语法判据按**构建下限 es2018** 判红（比 Chrome 78 的真实支持面更严，是保守界）。
 //    红话只能说「比下限新」，不能说「这台设备不支持」——class 字段这类 Chrome 78 其实支持。
-// ② CSS 写法与运行时 API 的 Chrome 下限**只点名不判红**：产物里有没有生效是设备上量出来的
-//    （这台机当场量到 `CSS.supports("inset","0")===false`、`:has()` false、`Element.getAnimations` undefined），
-//    静态扫描只能给出暴露面，不能替设备说话。
+// ② CSS 写法**判红**，但判红名单只有 M3f 真机轮量过的三族（`min()/max()/clamp()`、flex `gap`、`:has()`），
+//    判据单源在 `scripts/m3/css_floor_checks.mjs`。三族之外继续只点名——`inset` 是「supports 回 false 却生效」
+//    的活例（lightningcss 按 target 降级成长写），静态扫描替设备下结论就是假红。
+// ③ 运行时 API 的 Chrome 下限**只点名不判红**：静态扫描给的是暴露面，生效与否归设备实测。
+//    这台机当场量到 `CSS.supports("inset","0")===false`、`:has()` false、`Element.getAnimations` undefined——
+//    三个读数各指向不同结论，单看哪一个都会读错。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -28,7 +31,8 @@ const execFileP = promisify(execFile)
 const JUDGE = fileURLToPath(new URL('../../../../scripts/m3/es_floor_judge.mjs', import.meta.url))
 const VITE_CONFIG = fileURLToPath(new URL('../vite.config.js', import.meta.url))
 
-const reading = (js, css = []) => ({ schema: 1, target: 'es2018', js, css })
+const OK_CSS = [{ name: 'assets/index-ok.css', text: '.a{color:red}' }]
+const reading = (js, css = OK_CSS) => ({ schema: 2, target: 'es2018', js, css })
 const mod = (name, code) => ({ name, code })
 const failsText = (r) => r.fails.join('\n')
 
@@ -156,51 +160,75 @@ test('parser 直接报错的文件要红，并把文件名带进红话', () => {
 })
 
 test('读数没声明 target、或 target 与门钉的下限不一致 = 判不了，红', () => {
-  const noTarget = judgeEsFloor({ schema: 1, js: [mod('assets/a.js', 'const a = 1')] })
+  const noTarget = judgeEsFloor({ schema: 2, js: [mod('assets/a.js', 'const a = 1')], css: OK_CSS })
   assert.equal(noTarget.fails.length, 1, failsText(noTarget))
-  const other = judgeEsFloor({ schema: 1, target: 'es2022', js: [mod('assets/a.js', 'const a = 1')] })
+  const other = judgeEsFloor({ schema: 2, target: 'es2022', js: [mod('assets/a.js', 'const a = 1')], css: OK_CSS })
   assert.equal(other.fails.length, 1, failsText(other))
 })
 
-// —— 判据二：CSS 与运行时 API 的下限暴露面，只点名不判红 ——
+test('v1 读数（没有 CSS 那一份的旧合同）在这儿判不成绿，红话说明要 v2', () => {
+  const res = judgeEsFloor({ schema: 1, target: 'es2018', js: [mod('assets/a.js', 'const a = 1')], css: OK_CSS })
+  assert.equal(res.fails.length, 1, failsText(res))
+  assert.match(failsText(res), /v2/, '红话要说出门当前吃的 schema：' + failsText(res))
+})
 
-test('CSS 里的 inset / :has() / flex gap 只进 PASS 点名，绝不进 fails', () => {
+// —— 判据二：CSS 写法下限——红名单三族判红，三族之外只点名 ——
+
+test('红名单三族各自判红，红话带上下限与设备实测口径', () => {
+  const cases = [
+    ['.b{width:min(520px,100vw - 24px)}', /min\(\)/],
+    ['.d{display:flex;gap:10px}', /flex gap/],
+    ['.e:has(.f){color:red}', /:has\(\)/],
+  ]
+  for (const [text, shape] of cases) {
+    const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], [{ name: 'assets/x.css', text }]))
+    assert.equal(res.fails.length >= 1, true, `${text} 该判红：${failsText(res)}`)
+    assert.match(failsText(res), shape, `${text} 的红话该点出这一族：${failsText(res)}`)
+    assert.match(failsText(res), /Chrome 78|整条|布局/)
+    assert.ok(!res.passes.some((p) => /CSS 写法下限/.test(p)),
+      `${text} 判红时不许同时打印 CSS 那一节的绿话：${res.passes.join('\n')}`)
+  }
+})
+
+test('grid gap 不判红（真机 .filecard 量到生效），flex gap 判红——分家靠容器的 display', () => {
+  const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')],
+    [{ name: 'assets/x.css', text: '.g{display:grid;gap:6px 10px}' }]))
+  assert.deepEqual(res.fails, [], failsText(res))
+  assert.match(res.passes.join('\n'), /PASS 判据/)
+})
+
+test('CSS 读数缺失 = 判不了，绝不读成「没有超下限的写法」', () => {
+  const empty = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], []))
+  assert.equal(empty.fails.length, 1, failsText(empty))
+  assert.match(failsText(empty), /一个 CSS 文件都没扫到/)
+  const notArr = judgeEsFloor({ schema: 2, target: 'es2018', js: [mod('assets/a.js', 'const a = 1')], css: '.a{color:red}' })
+  assert.equal(notArr.fails.length, 1, failsText(notArr))
+  assert.match(failsText(notArr), /css 清单不是数组/)
+  const noText = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], [{ name: 'assets/x.css' }]))
+  assert.equal(noText.fails.length, 1, failsText(noText))
+  assert.match(failsText(noText), /没交来 CSS 文本/)
+})
+
+test('红名单之外仍只点名：inset 进 PASS 绝不进 fails（supports 回 false 却生效的活例）', () => {
   const css = [{ name: 'assets/index-x.css',
-    text: '.a{position:absolute;inset:0} .b:has(.c){color:red} .d{display:flex;gap:10px}' }]
+    text: '.a{position:absolute;inset:0} .b{aspect-ratio:1} .c{color:color-mix(in srgb,red,blue)}' }]
   const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], css))
   assert.deepEqual(res.fails, [], failsText(res))
   const pass = res.passes.join('\n')
-  assert.match(pass, /inset/, 'PASS 行要点名 inset')
-  assert.match(pass, /:has/)
-  assert.match(pass, /gap/)
+  assert.match(pass, /inset/, 'PASS 行要点名 inset：' + pass)
+  assert.match(pass, /×1/, '属性本身计数：' + pass)
+  assert.match(pass, /不判红/)
 })
 
-test('CSS 点名数的是**属性本身**：box-shadow 的 inset 关键字、--inset 变量名、row-gap 都不算这一形', () => {
-  // 2026-10-17 在真实 dist 上实测到的假暴露面：按子串数 `inset` 量到 ×16（本文件真正用 inset 属性只有 5 处），
-  // 其余全是 `box-shadow: inset …` 的关键字和 `--inset: 84px` 的变量名；`gap:` 同理会把 row-gap/column-gap 数进来。
-  // 点名的东西数错了，读门的人就照错数字决策。
+test('点名计数只认属性本身：box-shadow 的 inset 关键字与 --inset 变量名都不算', () => {
+  // 2026-10-17 在真实 dist 上实测到的假暴露面：按子串数 `inset` 量到 ×16（本仓真正用 inset 属性只有 5 处）。
   const css = [{ name: 'assets/index-x.css', text: '.a{box-shadow: inset 0 1px 0 #fff; left: var(--inset)}'
-    + ' .b{--inset: 84px} .c{padding: var(--inset)} .d{inset: 0} .e{row-gap: 4px; column-gap: 6px} .f{gap: 8px}' }]
+    + ' .b{--inset: 84px} .d{inset: 0}' }]
   const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], css))
-  const pass = res.passes.join('\n')
-  assert.match(pass, /inset ×1（/, '只有 .d 那一条 inset 属性该被数到：' + pass)
-  assert.match(pass, /gap ×1（/, '只有 .f 的简写 gap 该被数到：' + pass)
+  assert.match(res.passes.join('\n'), /inset ×1（/, '只有 .d 那一条 inset 属性该被数到：' + res.passes.join('\n'))
 })
 
-test('CSS 数学函数 min()/max()/clamp() 要点名（Chrome 79+，es2018 也降不掉它）', () => {
-  // 真实 dist 实测：把 target 降到 es2018 后 lightningcss 确实替我们把 `inset: 0` 摊成了四边，
-  // 但 `min(520px, 100vw - 24px)` 这类函数它降不掉——旧引擎直接丢弃整条声明。@media (min-width: …) 不算。
-  const css = [{ name: 'assets/index-x.css',
-    text: '@media (min-width:374px){.a{width:1px}} .b{width:min(520px,100vw - 24px)} .c{height:max(20px,3vh)} .d{font-size:clamp(12px,2vw,16px)}' }]
-  const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], css))
-  assert.deepEqual(res.fails, [], failsText(res))
-  const pass = res.passes.join('\n')
-  assert.match(pass, /min\(\) ×1（/, '@media (min-width) 不许算，只有 .b 该被数到：' + pass)
-  assert.match(pass, /max\(\) ×1（/)
-  assert.match(pass, /clamp\(\) ×1（/)
-})
-
-test('同一形散在多个文件里只点一次名，计数是跨文件加总', () => {
+test('同一形散在多个 CSS 文件里只点一次名，计数是跨文件加总', () => {
   const css = [{ name: 'assets/a.css', text: '.a{inset:0}' }, { name: 'assets/b.css', text: '.b{inset:0} .c{inset:0}' }]
   const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], css))
   const pass = res.passes.join('\n')
@@ -232,25 +260,37 @@ test('vite.config.js 的 build.target 必须逐字是 es2018（门与配置不�
 
 // —— CLI 契约：红只走 stderr（与窄屏门同一口径）——
 
-test('CLI：干净 dist 绿在 stdout；含 ?? 的 dist 红只走 stderr 且 exit 1', async () => {
+test('CLI：干净 dist 绿在 stdout；含 ?? 的 JS 与含 flex gap 的 CSS 都红在 stderr 且 exit 1', async () => {
   const root = await mkdtemp(join(tmpdir(), 'm3e-es-'))
-  // 两个各自独立的 assets 目录：同一目录里混干净与脏会整体红，测不出「绿那一发确实是绿」
+  // 三个各自独立的 assets 目录：同一目录里混干净与脏会整体红，测不出「绿那一发确实是绿」
   const goodDir = join(root, 'good', 'assets')
-  const badDir = join(root, 'bad', 'assets')
+  const badJsDir = join(root, 'bad-js', 'assets')
+  const badCssDir = join(root, 'bad-css', 'assets')
   await mkdir(goodDir, { recursive: true })
-  await mkdir(badDir, { recursive: true })
+  await mkdir(badJsDir, { recursive: true })
+  await mkdir(badCssDir, { recursive: true })
   await writeFile(join(goodDir, 'index-clean.js'), 'const a = (x) => [...x]; export { a }')
-  await writeFile(join(goodDir, 'index-clean.css'), '.a{display:flex;gap:8px}')
-  await writeFile(join(badDir, 'index-bad.js'), 'const a = (o) => o ?? 1')
+  await writeFile(join(goodDir, 'index-clean.css'), '.a{display:flex}\n.a > * + *{margin-left:8px}\n.g{display:grid;gap:8px}')
+  await writeFile(join(badJsDir, 'index-bad.js'), 'const a = (o) => o ?? 1')
+  await writeFile(join(badJsDir, 'index-bad.css'), '.a{color:red}')
+  await writeFile(join(badCssDir, 'index-ok.js'), 'const a = 1')
+  await writeFile(join(badCssDir, 'index-bad.css'), '.a{display:flex;gap:8px}')
 
   const good = await execFileP('node', [JUDGE, join(root, 'good')])
   assert.match(good.stdout, /PASS/, '绿要在 stdout 上给人话')
   assert.equal(good.stderr.trim(), '')
 
-  let threw = null
-  try { await execFileP('node', [JUDGE, join(root, 'bad')]) } catch (e) { threw = e }
-  assert.ok(threw, '红必须非 0 退出')
-  assert.equal(threw.code, 1)
-  assert.equal(threw.stdout, '', '红一个字节都不许往 stdout 吐')
-  assert.match(threw.stderr, /\?\?/)
+  for (const dir of [join(root, 'bad-js'), join(root, 'bad-css')]) {
+    let threw = null
+    try { await execFileP('node', [JUDGE, dir]) } catch (e) { threw = e }
+    assert.ok(threw, `${dir} 红必须非 0 退出`)
+    assert.equal(threw.code, 1)
+    assert.equal(threw.stdout, '', '红一个字节都不许往 stdout 吐')
+  }
+  let jsThrow = null
+  try { await execFileP('node', [JUDGE, join(root, 'bad-js')]) } catch (e) { jsThrow = e }
+  assert.match(jsThrow.stderr, /\?\?/)
+  let cssThrow = null
+  try { await execFileP('node', [JUDGE, join(root, 'bad-css')]) } catch (e) { cssThrow = e }
+  assert.match(cssThrow.stderr, /flex gap/)
 })
