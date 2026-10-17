@@ -3097,7 +3097,8 @@ CFG=$(find crates/app/gen/android/app/build/outputs/mapping -name 'configuration
 if [ -n "$CFG" ]; then
   echo "合并配置：$(stat -f '%N %z B' "$CFG")"
   echo "  keepattributes 含 Annotation 的行数 = $(grep -c 'keepattributes.*Annotation' "$CFG" || true)"
-  echo "  consumer-rules 进合并列表的行数 = $(grep -c 'consumer-rules' "$CFG" || true)"
+  echo "  tauri-android 传播进来的 consumer 段头数 = $(grep -cF 'following section is Local project :::tauri-android' "$CFG" || true)（应为 1）"
+  echo "  该段特有的 TauriPlugin public keep 行数 = $(grep -cF 'TauriPlugin public class' "$CFG" || true)（应为 1；app 自己那份写作 `TauriPlugin class * { *; }`，不含 public）"
 else
   echo "configuration.txt 读不到（AGP 9.3.1 是否产出这份文件没有读数；只报读不到，不判红）"
   find crates/app/gen/android/app/build/outputs/mapping -maxdepth 3 -type f 2>/dev/null | head -10
