@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # M3a 门（spec §7）：五步串行，任何一步红即非零退出。
 #   ① 工具链预检（java 17 / ANDROID_HOME+NDK / tauri-cli ~2.12 / rustup target / init 生成物的 compileSdk）
-#   ② vite build（APK 内嵌 dist，先产）
+#   ② vite build + 前端下限门 es2018（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 一份）
 #   ③ cargo tauri android build --apk --debug --target aarch64（custom-protocol 必须开——debug 不开读 devUrl，装机即白屏）
 #   ④ APK 存在 + apksigner verify + 三条产物断言（JNI 符号 / 内嵌 assets / merged manifest 的三条判据：权限集 + <service> 总量 + 分享 filter）
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
@@ -25,8 +25,12 @@ SO=target/aarch64-linux-android/debug/libapp.so
 
 source "$(dirname "$0")/toolchain_check.sh"
 
-step "② vite build（APK 内嵌 dist，先产）"
+step "② vite build + 前端下限门（APK 内嵌 dist，先产）"
 npm run build --prefix crates/app/ui
+# 判据单源在 scripts/m3/es_floor_judge.mjs（离线回归：crates/app/ui/test/es-floor.test.js）。
+# 吃 exit code 不吃 stdout——与 ④ 的 manifest 门同一口径。
+node scripts/m3/es_floor_judge.mjs crates/app/ui/dist \
+  || { echo "② 前端产物没过构建下限门（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ cargo tauri android build --apk --debug --target aarch64"
 (cd crates/app && cargo tauri android build --apk --debug --target aarch64 --features custom-protocol)

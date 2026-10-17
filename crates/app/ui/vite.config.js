@@ -7,5 +7,7 @@ export default defineConfig({
   plugins: [vue()],
   clearScreen: false,
   server: { host: '127.0.0.1', port: 1420, strictPort: true },
-  build: { target: 'es2022', outDir: 'dist', emptyOutDir: true },
+  // es2018 是被 scripts/m3/es_floor_judge.mjs 逐字钉住的下限（改动要连那条门与 es-floor.test.js 一起改）。
+  // 降它的原因：调试机 Chrome/78 解析不了 es2022 产物里的 ?. / ?? / ??=，前端整块不挂载。
+  build: { target: 'es2018', outDir: 'dist', emptyOutDir: true },
 })
