@@ -165,7 +165,7 @@ impl ShareServer {
         // Drop 时是幂等 no-op。permit 表无需释放：任务 abort 后 permit 随 Arc<Semaphore>
         // 存活至下一轮 start。
         Self::lock_registry(&self.in_flight).clear();
-        for h in self.handles.lock().unwrap().drain(..) {
+        for h in self.handles.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             h.abort();
         }
     }
@@ -173,7 +173,7 @@ impl ShareServer {
     /// 记录任务句柄：push 前先剪掉已完成的——评审 finding 3，`handles` 否则只增不减
     /// （`stop()` 需要这张表，故保留 Vec 形状，只在插入点做一次 retain）。
     fn push_handle(&self, h: JoinHandle<()>) {
-        let mut g = self.handles.lock().unwrap();
+        let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|x| !x.is_finished());
         g.push(h);
     }

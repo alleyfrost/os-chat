@@ -201,7 +201,7 @@ impl Outbox {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         self.wake.notify_one();
-        for h in self.handles.lock().unwrap().drain(..) {
+        for h in self.handles.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             h.abort();
         }
     }
@@ -213,7 +213,7 @@ impl Outbox {
     /// 记录任务句柄：push 前先剪掉已完成的（同 server.rs `push_handle`，评审同源纪律——
     /// `handles` 否则只增不减，长驻的 outbox 每轮派发给每个在飞行都 spawn 一个任务）。
     fn push_handle(&self, h: JoinHandle<()>) {
-        let mut g = self.handles.lock().unwrap();
+        let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         g.retain(|x| !x.is_finished());
         g.push(h);
     }
@@ -235,7 +235,7 @@ impl Outbox {
 
     /// 指定设备上线：它的行不受退避时刻约束，立刻冲（G5 ≤5s 靠这条）。
     pub fn wake_host(&self, hostname: &str) {
-        self.pending_hosts.lock().unwrap().insert(hostname.to_string());
+        self.pending_hosts.lock().unwrap_or_else(|e| e.into_inner()).insert(hostname.to_string());
         self.wake.notify_one();
     }
 
@@ -369,7 +369,7 @@ impl Outbox {
             return Ok(0);
         }
         let mut dispatched = 0;
-        let hosts: Vec<String> = self.pending_hosts.lock().unwrap().drain().collect();
+        let hosts: Vec<String> = self.pending_hosts.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
         if !hosts.is_empty() {
             let set: HashSet<String> = hosts.into_iter().collect();
             let rows: Vec<OutRow> = self
@@ -470,7 +470,7 @@ impl Outbox {
     fn publish_progress(&self, key: &(String, String), sent: u64) {
         let now = Instant::now();
         {
-            let mut last = self.last_progress.lock().unwrap();
+            let mut last = self.last_progress.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(prev) = last.get(key) {
                 if now - *prev < PROGRESS_MIN_INTERVAL {
                     return; // ≤10Hz（spec §6）
@@ -528,7 +528,7 @@ impl Outbox {
                 // 条目只在 Retry 清：Delivered/Failed 是终态、行不再进进度路径，留着只是把上次
                 // 时刻冻在表里 ⇒ 累计基数由 prune() 对终态行的回收节奏封顶（DUE_LIMIT 只界定
                 // 单轮派发条数，不界定本表的累计规模），收口留 M3。
-                self.last_progress.lock().unwrap().remove(&(id.to_string(), target.to_string()));
+                self.last_progress.lock().unwrap_or_else(|e| e.into_inner()).remove(&(id.to_string(), target.to_string()));
                 self.publish(id, target, OutState::Queued, Some(token), attempts, None, None);
             }
         }
