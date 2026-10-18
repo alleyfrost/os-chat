@@ -1,6 +1,8 @@
 // CSS 写法下限判据（M3g-T1，单源）。
 //
-// 这份判据回答一句话：**产物里的这一形，在调试机（CDY-AN00 = Chrome/78.0.3904.108）上是不是已被量到坏掉。**
+// 这份判据回答两句话：
+//   A. **产物里的这一形，在调试机（CDY-AN00 = Chrome/78.0.3904.108）上是不是已被量到坏掉。**
+//   B. **产物里有没有违反 glass.css 文件头「不做 backdrop-filter」的项目口径。**
 // M3f 真机轮的答案在 `docs/superpowers/capture/m3f-es2018-2026-10-17/device-round-readouts.txt` 第 5 节，三族坏了：
 //   ① `min()` —— 整条声明不进 CSSOM，`width: min(520px, …)` 直接消失 ⇒ 分享弹层设计 336px、实测 121.995px。
 //   ② flex `gap` —— 声明**在** CSSOM 里、`CSS.supports("gap","10px")` 也回 true，**布局却不认** ⇒ 声明 10px、实测子项间距 0。
@@ -12,6 +14,10 @@
 // `inset` 是活的反例：`CSS.supports("inset","0")` 在这台上回 **false**，那条声明却**生效**——
 // lightningcss 按 `build.target` 把简写降级成了四边长写，dist 里根本没有 `inset:` 简写（实测 0 次，`.ring` 的 computed top 对得上）。
 // 把没证过的写法判红就是替设备下结论；把证过的写法继续只点名就是把已知缺陷留给肉眼门。两头都不能要。
+//
+// **B 类口径红**与设备下限无关：glass.css 文件头钉死「不做 backdrop-filter」，原因是 webview 本体透明、
+// 它身后没有 DOM 可糊，加 backdrop-filter 只会白烧 GPU（硬指标：性能）。这条不问设备、不问浏览器版本——
+// 任何 backdrop-filter 写法都判红。M3i 之后的 PC 优化轮把 `.ctx-menu` 这一处漏网补上（2026-10-18）。
 //
 // gap 一族按容器的 display 分家：grid `gap` 自 Chrome 57 生效（真机 `.filecard` 在用），flex `gap` 要 84+（真机不生效）。
 // display 常常写在另一条规则里（窄屏 @media 只补 `row-gap`），所以先把「同一选择器的 display」建索引再判；
@@ -32,6 +38,11 @@ const HAS_RE = /:has\s*\(/
 const GAP_PROPS = new Set(['gap', 'row-gap', 'column-gap'])
 const FLEXISH = /(?:^|\s)inline-flex$|(?:^|\s)flex$/
 const GRIDISH = /(?:^|\s)inline-grid$|(?:^|\s)grid$/
+
+// —— B 类口径红：违反 glass.css 文件头「不做 backdrop-filter」项目口径 ——
+// 不问设备、不问版本，任何 backdrop-filter 写法都判红（见文件头注释那条）。含 -webkit- 前缀。
+// 注意 prop 这里已经是去掉尾冒号的属性名（parseRules 切好的），所以正则不带头部边界也不带冒号。
+const BACKDROP_RE = /^(-webkit-)?backdrop-filter$/i
 
 // —— 点名名单：公开口径比设备下限新、但本档没在真机上量过生效性的写法 ——
 // 每条带一句**为什么只点名**，读门的人照这句话决定要不要开设备轮，而不是照数字猜。
@@ -238,12 +249,27 @@ export function judgeCssFloor(reading) {
         }
       }
     }
+
+    // 红④（B 类口径红）：backdrop-filter——违反 glass.css 文件头「不做 backdrop-filter」的项目口径。
+    // 不问设备版本（Chrome 76+ 支持），这条不卡兼容、只卡项目设计一致性：
+    // webview 本体透明，身后没有 DOM 可糊，加它只会白烧 GPU。
+    for (const r of rules) {
+      for (const [prop, value] of r.decls) {
+        if (BACKDROP_RE.test(prop)) {
+          reds++
+          fails.push(
+            `${name} 的 ${r.sel || '@-rule'}：${prop}: ${value} —— 违反 glass.css 文件头口径 1「不做 backdrop-filter」` +
+            '（webview 身后没有 DOM 可糊、白烧 GPU）。改成 var(--panel-solid) + box-shadow',
+          )
+        }
+      }
+    }
   }
 
   if (reds > 0) return { fails, passes }
 
   passes.push(
-    `PASS 判据 CSS 写法下限（红名单三族：min()/max()/clamp()、flex gap、:has()）：` +
+    `PASS 判据 CSS 写法下限（红名单四族：min()/max()/clamp()、flex gap、:has()、backdrop-filter 项目口径）：` +
     `${reading.css.length} 个 CSS 文件、${ruleCount} 条规则扫完，零命中`,
   )
   const named = []
