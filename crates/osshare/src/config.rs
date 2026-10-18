@@ -24,6 +24,23 @@ pub struct SavedConfig {
     pub intro_url: String,
     pub bootstrap_peers: Vec<String>,
     pub current_code: Option<String>,
+    /// 盘上凭证已被服务端撤销（被踢出圈子，或整圈解散——两条都是鉴权 401，C1）。
+    /// **标记而不删文件**：401 也可能来自服务端库被误清后从备份还原，删盘就把可恢复事故
+    /// 变成这台设备不可恢复的凭证丢失。置真后 app 不再拿它装配（必 401，白起一轮数据面），
+    /// 顶栏回到未入网态；重新 `create`/`join` 会整份覆盖，这一位自然回到 false。
+    /// `serde(default)` 是硬要求：已入网设备盘上的老文件没有这一键，缺了它 `load` 会把
+    /// 每一份正常配置判成「配置文件损坏」，等于一次全员强制重新入网。
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+/// 把盘上那份凭证标为「已被服务端撤销」，其余字段原样留着。
+/// 只在读得到的配置上操作：文件缺失或损坏时**不**新建一份（那会造出一份没有 token 的假配置，
+/// 让下一次 `load_config` 从 Missing/Broken 变成 Ok）。
+pub async fn mark_revoked(dir: &Path) -> Result<()> {
+    let mut cfg = SavedConfig::load(dir).await?;
+    cfg.revoked = true;
+    cfg.save(dir).await
 }
 
 impl SavedConfig {

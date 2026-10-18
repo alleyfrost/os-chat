@@ -215,6 +215,7 @@ async fn seed_into(d: &Path, base: &str, code: &str) {
         intro_url: base.into(),
         bootstrap_peers: vec!["tcp://127.0.0.1:11010".into()],
         current_code: Some(code.into()),
+        revoked: false,
     }
     .save(d)
     .await

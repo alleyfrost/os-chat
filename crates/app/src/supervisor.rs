@@ -80,6 +80,15 @@ pub fn retry_needed(has_hub: bool, error: &Option<String>) -> bool {
     !has_hub && error.is_some()
 }
 
+/// `circle_status` 的 `joined` 唯一读法（纯函数，表见 tests）。
+/// 「入网」不是「oschat.toml 在盘上」，而是「盘上那份凭证服务端还认」：被踢/整圈解散后凭证是
+/// **故意留着**的（`osshare::config::mark_revoked` 只标记不删，见那里的注释），所以必须由这一位
+/// 把它读成未入网。留在 `matches!(loaded, Ok(_))` 上会让顶栏卡在「已入圈 + 连接中…」、入圈表单被藏掉，
+/// 而唯一出路「退出圈子」必然 401——界面变成不可恢复（复评 N2）。
+pub fn circle_joined(loaded: &LoadOutcome) -> bool {
+    matches!(loaded, LoadOutcome::Ok(c) if !c.revoked)
+}
+
 /// PC-3：LAN 重试判据（纯函数，表见下方测试）。`launch` 只跑一次，`LanService::start` 失败后
 /// `lan_error` 永远不会被清——圈子装配重试环不碰 LAN。一个端口被占、另一个 app 释放掉它，
 /// 那条降级人话就成了假情报，唯一出路是重启程序。重试环每轮再判一次：只在「还没装上」且
@@ -182,6 +191,13 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
         }
         LoadOutcome::Ok(c) => c,
     };
+    // M4d N2：凭证已被服务端撤销（被踢 / 整圈解散）时不再拿它装配——每一条鉴权请求都必 401，
+    // 装起来只是一轮白起的数据面，外加每冷启一次就重演一遍「已被移出圈子」。与 Missing 同一先例：
+    // `Ok(None)` 不写 last_error，写了就招来重试环用死 token 每 15s 再撞一次。
+    if cfg.revoked {
+        tracing::info!("本机凭证已被服务端撤销，跳过装配（重新创建或加入圈子即可恢复）");
+        return Ok(None);
+    }
     // M5 Task 1：库由启动点先开（Task 6 的 launch 安装）；plane 只收注入的 Arc，绝不再开第二次。
     // 取库放在起网之前：中间态（尚无安装点）报错时没有任何已起资源要收尾。
     let store = state
@@ -516,7 +532,23 @@ fn spawn_kicked_watch(
         loop {
             // 初值 false（新 channel），不会在装配瞬间误触发。
             if *revoked.borrow_and_update() {
-                emit_event(&handle, EV_KICKED, &nn);
+                // N3：先把「盘上还认不认这份凭证」读一遍，再决定说不说「你被移出了圈子」。
+                // 主动退圈同样制造 401：`leave_circle` 先打 DELETE（服务端删行 + 本地删文件），
+                // 拆机之前那一轮 roster poll 若正好命中，撞的就是自己造成的 401。
+                // 那一格此刻读出来是 Missing，于是这条误报被**构造**掉——把自愿说成受害是方向性错误。
+                if circle_joined(&load_config(&state.dir()).await) {
+                    // M4d N2：先把盘上那份凭证标成「服务端已撤销」，再拆机、再发事件。次序是功能的一部分：
+                    // `teardown_plane_and_osnet` 收尾发的 `circle:changed` 里 `joined` 现读盘上（circle_joined），
+                    // 标记若放在后面，前端收到的仍是 `joined:true` + `ready:false`——顶栏卡在「已入圈 + 连接中…」、
+                    // 入圈表单被藏掉，而唯一出路「退出圈子」必然 401（本机 token 已无效），界面不可恢复。
+                    // 只标记不删盘（osshare::config 的注释说明了为什么：401 也可能来自服务端库被误清后还原）。
+                    if let Err(e) = osshare::config::mark_revoked(&state.dir()).await {
+                        tracing::warn!("被踢后标记本机凭证失败: {e}");
+                    }
+                    emit_event(&handle, EV_KICKED, &nn);
+                } else {
+                    tracing::info!("鉴权 401 但本机凭证已不在盘上：这是主动退圈自致的 401，不发被踢横幅");
+                }
                 teardown_plane_and_osnet(&state, &handle).await;
                 return;
             }
@@ -613,6 +645,7 @@ mod tests {
             intro_url: "https://intro.example".into(),
             bootstrap_peers: vec![],
             current_code: code.map(str::to_string),
+            revoked: false,
         }
     }
 
@@ -642,6 +675,22 @@ mod tests {
         assert!(!retry_needed(true, &Some("x".into())), "已就绪但有过往错误：不重试");
         assert!(!retry_needed(false, &None), "未入网：等用户操作，不空转打网络");
         assert!(retry_needed(false, &Some("x".into())), "入网了但装配失败：到点重试");
+    }
+
+    /// M4d N2：`joined` 的读法表。盘上有文件 ≠ 入网——被踢后那份凭证是**故意留着**的
+    /// （mark_revoked 只标记不删），它必须读成未入网，否则顶栏卡在「已入圈 + 连接中…」。
+    #[test]
+    fn circle_joined_table() {
+        assert!(!circle_joined(&LoadOutcome::Missing), "没文件＝没入网");
+        assert!(!circle_joined(&LoadOutcome::Broken), "坏文件按未入网给出口");
+        assert!(circle_joined(&LoadOutcome::Ok(cfg(None))), "好配置且未撤销才算入网");
+        assert!(
+            !circle_joined(&LoadOutcome::Ok(SavedConfig {
+                revoked: true,
+                ..cfg(None)
+            })),
+            "已撤销的配置必须读成未入网"
+        );
     }
 
     /// PC-3：LAN 重试判据表。`launch` 只跑一次，`LanService::start` 失败后 lan_error 永远不会被清——

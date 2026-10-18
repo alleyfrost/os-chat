@@ -472,6 +472,7 @@ mod tests {
             intro_url: "https://intro.example".into(),
             bootstrap_peers: vec!["tcp://127.0.0.1:11010".into()],
             current_code: Some("123456".into()),
+            revoked: false,
         };
         let d = circle_dto(Some(&cfg), true, true, false, None, None);
         let j = serde_json::to_string(&d).unwrap();

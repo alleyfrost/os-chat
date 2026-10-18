@@ -229,6 +229,7 @@ pub async fn create_at(base: &str, dir: &Path, display_name: &str) -> Result<Cre
         // 同款运营字段），owner 落盘即得 hub 地址，组网闭环；不存空 vec。
         bootstrap_peers: j.bootstrap_peers,
         current_code: Some(j.code.clone()),
+        revoked: false,
     };
     cfg.save(dir).await?;
     Ok(Created {
@@ -277,6 +278,7 @@ pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> 
         // 兑换码已消耗；joiner 置空 `current_code`——它换掉的是别人那串码，本机盘上没什么留下。
         // M4d I6 后这不再是「owner 才有权刷/吊」的身份门，只是「本机没这串码」的数据缺口。
         current_code: None,
+        revoked: false,
     };
     cfg.save(dir).await?;
     Ok(cfg)

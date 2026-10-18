@@ -147,7 +147,7 @@ pub(crate) async fn circle_status_of(state: &AppState) -> CircleDto {
     };
     circle_dto(
         cfg,
-        matches!(loaded, LoadOutcome::Ok(_)),
+        supervisor::circle_joined(&loaded),
         state.has_hub(),
         state.recovered(),
         state.error(),
@@ -878,6 +878,7 @@ mod tests {
                 intro_url: "https://intro.example".into(),
                 bootstrap_peers: vec![],
                 current_code: code.map(str::to_string),
+                revoked: false,
             })
         }
         let boot = Some("111111".to_string());

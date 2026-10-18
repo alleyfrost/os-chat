@@ -149,5 +149,6 @@ fn saved(ipv4: &str, intro_url: &str) -> SavedConfig {
         intro_url: intro_url.into(),
         bootstrap_peers: vec!["tcp://127.0.0.1:11010".into()],
         current_code: None,
+        revoked: false,
     }
 }
