@@ -434,7 +434,15 @@ button.primary {
   transform: translate(-50%, -50%);
   cursor: pointer;
   z-index: 2;
+  /* 长按 = contextmenu + 焦点态同发。浏览器原生 :focus 画出来的默认 outline 是 92px 整列的方框，
+     与「圆球」的形状契约不配（用户实拍：长按终端选中轮廓不规则）。
+     在 .dev-node 自身上钉 outline: none，焦点环改由 .focused 的 box-shadow 画（见下）。
+     :focus 与 :focus-visible 两条显式覆盖：Chrome 78 的 WebView 在长按上会走 :focus 而非 :focus-visible，
+     只写一条会漏。tap-highlight 已在全局 * 规则里收掉（见上）。 */
+  outline: none;
 }
+.dev-node:focus,
+.dev-node:focus-visible { outline: none; }
 
 /* 这一处**不用** `> * + *`：首子项 .fx-slot 是 position:absolute（不在流里，gap 从来不给它算缝），
    按 DOM 顺序给「第二个元素」加 margin 会加到 .node-ball 上——整列往下偏 5px，gap 版没有这一偏。

@@ -264,6 +264,44 @@ export function judgeCssFloor(reading) {
         }
       }
     }
+
+    // 红⑤（B 类口径红）：.dev-node 在 :focus / :focus-visible 上必须显式 outline: none。
+    // 长按 = contextmenu + 焦点态同发，浏览器原生 :focus 画出来的默认 outline 是 92px 整列方框，
+    // 与圆球形状契约不配（用户实拍：长按终端选中轮廓不规则）。仅 .focused 的 box-shadow 不够——
+    // :focus/:focus-visible 两条都要显式覆盖，Chrome 78 WebView 长按走 :focus 不走 :focus-visible。
+    // 这条不问设备版本——是项目设计口径：焦点环由 .focused 的 box-shadow 画，不走默认 outline。
+    const devNodeFocusSel = /^\.dev-node(?::focus|:focus-visible)?$/
+    const devNodeFocusRules = rules.filter(
+      (r) => !r.inKeyframes && devNodeFocusSel.test(norm(r.sel)),
+    )
+    // 至少要有一条 `.dev-node:focus, .dev-node:focus-visible` 规则（合并选择器）
+    // 或两条分开的规则，都声明 outline: none。
+    const focusCovers = new Set()
+    for (const r of devNodeFocusRules) {
+      for (const [prop, value] of r.decls) {
+        if (prop.toLowerCase() === 'outline' && norm(value).toLowerCase() === 'none') {
+          // 选择器合并写法 `:focus, :focus-visible` 经 splitParts 会拆成两条；
+          // 也可能合并写在一条规则里（sel 未拆）。按命中覆盖。
+          const s = norm(r.sel)
+          if (s === '.dev-node' || s === '.dev-node:focus' || s === '.dev-node:focus-visible') {
+            focusCovers.add(s)
+          }
+        }
+      }
+    }
+    // 接受三种覆盖：①三条都有 ②只有 `.dev-node:focus` + `.dev-node:focus-visible`（.dev-node 本体未显式）
+    // ③只有 `.dev-node` 本体显式 outline:none（隐式覆盖 :focus 与 :focus-visible）
+    const hasAll = focusCovers.size >= 3 ||
+      (focusCovers.has('.dev-node:focus') && focusCovers.has('.dev-node:focus-visible')) ||
+      focusCovers.has('.dev-node')
+    if (!hasAll) {
+      reds++
+      fails.push(
+        `${name}：.dev-node 在 :focus / :focus-visible 上缺显式 outline: none（当前命中：${[...focusCovers].join(', ') || '无'}）。` +
+        '长按 = contextmenu + 焦点态，浏览器默认 outline 画 92px 方框与圆球不配（用户实拍「轮廓不规则」）。' +
+        '在 .dev-node 本体 + :focus + :focus-visible 三条都显式 outline: none，焦点环改由 .focused 的 box-shadow 画',
+      )
+    }
   }
 
   if (reds > 0) return { fails, passes }
