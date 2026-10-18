@@ -370,3 +370,26 @@ pub async fn leave(dir: &Path) -> Result<()> {
     let _ = std::fs::remove_file(&toml);
     Ok(())
 }
+
+/// DELETE /v1/circles/{network_name}/devices/{hostname} —— Bearer 鉴权，把**另一台**设备移出圈子。
+/// 圈内对等可踢（server 侧只验 token 归属圈 = path 圈，不验 owner）。
+/// 与 `leave` 的唯一区别：**绝不删本地 oschat.toml**——踢人方自己还在圈里，
+/// 拆本机 plane/osnet 由调用方（commands::circle_kick）按 roster poll 回来的权威名单决定，
+/// 而不是这里。服务端那行删掉后 bump roster_version，被踢设备下次 poll 自然感知。
+pub async fn kick(dir: &Path, hostname: &str) -> Result<()> {
+    let cfg = SavedConfig::load(dir).await?;
+    let base = cfg.intro_url.trim_end_matches('/');
+    let resp = http_client()?
+        .delete(format!(
+            "{base}/v1/circles/{}/devices/{}",
+            cfg.network_name, hostname
+        ))
+        .bearer_auth(&cfg.device_token)
+        .send()
+        .await
+        .map_err(|_| transport_error())?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("{}", api_error(resp).await));
+    }
+    Ok(())
+}

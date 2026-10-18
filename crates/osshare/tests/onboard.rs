@@ -6,7 +6,7 @@
 
 use osshare::config::SavedConfig;
 use osshare::onboard::{
-    create_at, epoch_to_rfc3339, friendly_error, gen_network_name, gen_secret, join_at,
+    create_at, epoch_to_rfc3339, friendly_error, gen_network_name, gen_secret, join_at, kick,
     refresh_code, revoke_code,
 };
 use std::path::{Path, PathBuf};
@@ -354,6 +354,58 @@ async fn refresh_updates_saved_code_and_sends_bearer() {
         "refresh 必须带 device_token：{:?}",
         s.headers
     );
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// M4d-T2：kick 他机——DELETE /v1/circles/{nn}/devices/{hostname} 带 Bearer，
+/// 成功回 `{"ok":true}`。**绝不删本地 oschat.toml**（那是 `leave` 自退的语义，踢人方仍在圈里）。
+#[tokio::test]
+async fn kick_deletes_peer_and_keeps_local_config() {
+    let d = dir("kick");
+    let (base, seen, srv) = fake_intro(vec![
+        (
+            "DELETE".into(),
+            "/v1/circles/oschat-seed0000/devices/dev-2".into(),
+            200,
+            "{\"ok\":true}".into(),
+        ),
+        // 404（踢不存在的设备）折叠成表上的中文，且不得删本地配置
+        (
+            "DELETE".into(),
+            "/v1/circles/oschat-seed0000/devices/dev-99".into(),
+            404,
+            "{\"error\":\"code_not_found\"}".into(),
+        ),
+    ])
+    .await;
+    seed_into(&d, &base, "123456").await;
+
+    kick(&d, "dev-2").await.unwrap();
+    let s = {
+        let g = seen.lock().unwrap();
+        g[0].clone()
+    };
+    assert_eq!(
+        (s.method.as_str(), s.path.as_str()),
+        ("DELETE", "/v1/circles/oschat-seed0000/devices/dev-2"),
+    );
+    assert!(
+        s.headers
+            .iter()
+            .any(|h| h.to_ascii_lowercase() == "authorization: bearer tok-1"),
+        "kick 必须带 device_token：{:?}",
+        s.headers
+    );
+    assert!(
+        SavedConfig::load(&d).await.is_ok(),
+        "kick 是踢别人，本机凭证必须原样留着（只有 leave 才删 oschat.toml）"
+    );
+
+    // 失败路径：404 的人话来自共享文案表，且同样不得删本地配置
+    let e = kick(&d, "dev-99").await.unwrap_err().to_string();
+    srv.abort();
+    assert_eq!(e, "匹配码不存在，请核对后重试");
+    assert!(SavedConfig::load(&d).await.is_ok(), "kick 失败同样不得删本地配置");
     std::fs::remove_dir_all(&d).ok();
 }
 
