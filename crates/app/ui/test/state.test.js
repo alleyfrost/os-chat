@@ -6,7 +6,7 @@ import {
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
-  popoverVisible, shouldSendOnEnter, setKicked,
+  popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -444,5 +444,28 @@ test('setKicked 存成 { networkName } 对象，null 清位（M4d）', () => {
   assert.deepEqual(s.kicked, { networkName: 'oschat-7f3a' }, 'EV_KICKED 的 payload 是裸 network_name 字符串，reducer 包成 banner 要的形')
   setKicked(s, null)
   assert.equal(s.kicked, null, '点「我知道了」调 setKicked(s, null) 即清——单一 mutator，不另造 clearKicked')
+})
+
+test('removePeer 按 hostname 就地移除，删不存在的也安全（M4d I4 乐观移除）', () => {
+  const s = initialState()
+  s.peers = [PEER('dev-2'), PEER('dev-9')]
+  removePeer(s, 'dev-9')
+  assert.deepEqual(s.peers.map((p) => p.hostname), ['dev-2'], '被踢那台就地从节点环消失')
+  removePeer(s, 'dev-9')
+  assert.deepEqual(s.peers.map((p) => p.hostname), ['dev-2'], '再删一台不在名单的：无变化、不炸（后台泵可能已先摘掉它）')
+})
+
+test('applyKicked 上屏 banner 同时清空圈子集合（M4d I3 被踢不留 phantom）', () => {
+  const s = initialState()
+  s.peers = [PEER('dev-2')]
+  s.inbox = [IN('i1', 'dev-2', 100)]
+  s.outbox = [OUT('o1', 'dev-2')]
+  s.active = 'dev-2'
+  applyKicked(s, 'oschat-7f3a')
+  assert.deepEqual(s.kicked, { networkName: 'oschat-7f3a' }, 'banner 上屏')
+  assert.deepEqual(s.peers, [], 'phantom 节点必须清空——被踢后未入网态不该残留旧名单')
+  assert.deepEqual(s.inbox, [], '收件随退圈一起清')
+  assert.deepEqual(s.outbox, [], '发件随退圈一起清')
+  assert.equal(s.active, null, '会话面板随之关掉')
 })
 

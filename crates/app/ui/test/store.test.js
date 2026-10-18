@@ -732,23 +732,32 @@ test('shareSend 对着不在名单的目标：一句门，一条都不发', asyn
   assert.equal(s.state.notice, '那台设备已经不在了，请重新选一台')
 })
 
-// —— M4d 踢人（spec §2.5 / §3.4）。kickPeer 用回包（已是踢后最新名单）直接 applyPeers，
-// **不**再调 refreshPeers——circle_kick 内部已做 roster.poll_now()，前端二次刷新是多余的一趟。
+// —— M4d 踢人（spec §2.5 / §3.4，终审 I4/I3 更正）。
+// I4：circle_kick 回包是 poll_now(异步 notify) 后的**当下**快照（engine.peers()=内存 roster∪未摘 links），
+// 可能仍含刚被踢那台——所以 kickPeer 成功后走**乐观移除**（removePeer），不拿回包 wholesale 覆盖、也不二次刷新。
+// 权威收敛交给后台 roster poll 随后泵 peers:changed（秒级到 60s）；界面即时感由乐观移除补。
+// I3：被踢（EV_KICKED）走 applyKicked——上屏 banner 同时清空 peers/inbox/outbox/active，不留 phantom 节点。
 
-test('kickPeer 成功：circleKick 的 hostname 出界、回包名单就地替换、不二次刷新', async () => {
+test('kickPeer 成功：乐观移除被踢节点，绝不拿可能陈旧的回包当权威（I4）', async () => {
   const seen = []
   let refreshCalls = 0
   const { ipc } = fakeIpc({
-    circleKick: (host) => { seen.push(host); return Promise.resolve([PEER('dev-2'), PEER('dev-4')]) },
-    rosterRefresh: () => { refreshCalls++; return Promise.resolve([PEER('dev-2', { unread: 4 })]) },
+    peers: () => Promise.resolve([PEER('dev-2'), PEER('dev-9')]),
+    // 回包刻意仍含 dev-9（模拟 engine.peers() 尚未摘干净）——乐观移除必须无视这份陈旧回包
+    circleKick: (host) => { seen.push(host); return Promise.resolve([PEER('dev-2'), PEER('dev-9')]) },
+    rosterRefresh: () => { refreshCalls++; return Promise.resolve([]) },
   })
   const s = createStore(ipc)
-  await s.start() // 默认名单只有 dev-2
+  await s.start() // 起态名单 [dev-2, dev-9]
   const ok = await s.kickPeer('dev-9')
   assert.equal(ok, true, '返回值可判定——菜单项可据此收尾')
   assert.deepEqual(seen, ['dev-9'], '被踢 hostname 原样出界')
-  assert.deepEqual(s.state.peers.map((p) => p.hostname), ['dev-2', 'dev-4'], '回包即最新名单，就地换')
-  assert.equal(refreshCalls, 0, 'kickPeer 不再调 roster_refresh：命令回包已经是真相，二次刷新是多余一趟')
+  assert.deepEqual(
+    s.state.peers.map((p) => p.hostname),
+    ['dev-2'],
+    '就地乐观移除 dev-9；回包里残留的 dev-9 不许留在界面（陈旧快照不是权威）',
+  )
+  assert.equal(refreshCalls, 0, 'kickPeer 不调 roster_refresh：即时靠乐观移除，权威靠后台泵')
   assert.equal(s.state.notice, null)
 })
 
@@ -764,13 +773,21 @@ test('kickPeer 失败：人话进 notice，名单不动', async () => {
   assert.deepEqual(s.state.peers.map((p) => p.hostname), ['dev-2'], '失败不动名单：拿假成功刷新界面就是撒谎')
 })
 
-test('EV_KICKED → state.kicked.networkName：专用通道不被 notice 串台', async () => {
-  const { ipc, handlers } = fakeIpc()
+test('EV_KICKED → kicked 上屏 + 清空圈子集合（I3 不留 phantom，专用通道不被 notice 串台）', async () => {
+  const { ipc, handlers } = fakeIpc({
+    peers: () => Promise.resolve([PEER('dev-2'), PEER('dev-9')]),
+  })
   const s = createStore(ipc)
   await s.start()
+  s.state.active = 'dev-2'
   assert.equal(s.state.kicked, null, '起态没有被踢')
+  assert.ok(s.state.peers.length > 0 && s.state.inbox.length > 0, '先确认确有集合可清')
   handlers[EV_KICKED]('oschat-7f3a')
   assert.deepEqual(s.state.kicked, { networkName: 'oschat-7f3a' })
+  assert.deepEqual(s.state.peers, [], '被踢后未入网态：phantom 节点必须清空')
+  assert.deepEqual(s.state.inbox, [], '收件随退圈一起清')
+  assert.deepEqual(s.state.outbox, [], '发件随退圈一起清')
+  assert.equal(s.state.active, null, '会话面板随之关掉')
   assert.equal(s.state.notice, null, '被踢走 kicked，不写 notice——两条 UI 路径分得开（spec §2.4）')
 })
 

@@ -231,7 +231,10 @@ pub async fn peers(state: State<'_, AppState>) -> Result<Vec<PeerDto>, String> {
 /// M4d-T3：把另一台设备移出圈子（圈内对等可踢，服务端只验 token 归属圈）。
 /// 三步与 `roster_refresh` 同构：`onboard::kick`（DELETE，成功即服务端 bump roster_version）
 /// → `poll_now()` 踢一次名单轮询 + `send_hint()` → 立即回当下快照。
-/// **不乐观移除**：kick 成功不等于本机名单已更新——权威名单由 poll 拉回，这里的 `snap` 读的就是它。
+/// **回包是「当下」快照，不是「踢后」快照**（I4）：`poll_now()` 只 `notify_one()`，真正的轮询跑在
+/// spawn 出去的任务上；engine 又读同一份尚未更新的 roster 与还没摘掉的 link（control.rs `peers()`），
+/// 所以这里极可能仍带着被踢那台。前端据此做乐观移除（store `kickPeer` → `removePeer`），
+/// 权威名单由 `peers:changed` 泵收敛——把回包当整表覆盖会把刚踢掉的那台又写回来。
 /// `onboard::kick` 失败直接 `Err`（不 poll、不动本地）：本机凭证 `oschat.toml` 本就由 kick 保留，无需回滚。
 /// 与 `leave_circle` 的区别：`leave_circle` 是自退（调 `/devices/me` + 拆本机 plane，返 `CircleDto`）；
 /// `circle_kick` 是踢他机（调 `/devices/:hostname`，不拆本机 plane，返 `Vec<PeerDto>`）。

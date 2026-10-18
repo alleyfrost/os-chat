@@ -249,6 +249,24 @@ export function setKicked(s, networkName) {
   s.kicked = networkName == null ? null : { networkName }
 }
 
+// M4d（I4）：踢成功后只摘掉那一个节点。circle_kick 的回包是 engine.peers() 的当下快照，
+// 而它读的 roster 可能还是踢前那一帧——整表覆盖会把已踢的那台又写回来。
+// 权威收敛交给后台 roster 泵（peers:changed），乐观移除只负责「点完即没」。
+export function removePeer(s, hostname) {
+  const i = s.peers.findIndex((p) => p.hostname === hostname)
+  if (i >= 0) s.peers.splice(i, 1)
+}
+
+// M4d（I3）：被踢上屏的同时清空圈子三张表与面板——未入网态不该残留 phantom 节点。
+// 与 leaveCircle 同口径；circle 本身不动，由后端的 circle:changed 收口（前端不越权改入网态）。
+export function applyKicked(s, networkName) {
+  setKicked(s, networkName)
+  s.peers = []
+  s.inbox = []
+  s.outbox = []
+  setActive(s, null)
+}
+
 // 会话流：收件 + 发件按时间升序合成。没 sentAt 的发件项一律排到最后——
 // 队列里的东西没有可信时间戳，把它按「0」插进历史是最错的画法。
 // `sort` 在 V8 里稳定（ES2019 起是规范），所以同 MAX_TS 的发件项维持 outbox 自身顺序。

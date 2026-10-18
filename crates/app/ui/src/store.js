@@ -37,8 +37,9 @@ export function createStore(ipc) {
     [EV_LAN_PENDING, (p) => S.pushPending(state, p)],
     [EV_LAN_INVITE, (p) => S.setInvite(state, p)],
     // M4d：被踢专用通道（payload = 裸 network_name）。落 kicked 而非 notice——后端主动通知与
-    // 用户动作失败是两条 UI 路径（spec §2.4）。顶栏 banner 读 state.kicked，点「我知道了」清位。
-    [EV_KICKED, (nn) => S.setKicked(state, nn)],
+    // 用户动作失败是两条 UI 路径（spec §2.4）。applyKicked 同时清圈子三张表与面板（I3）：
+    // 被踢后本机已是未入网态，残留的 phantom 节点会让顶栏圆点与径向场景继续「假装还在圈里」。
+    [EV_KICKED, (nn) => S.applyKicked(state, nn)],
   ]
 
   // 每条监听独立 try/catch：ipc.on 是跨界调用，任何一条都可能 reject。
@@ -266,12 +267,12 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.rosterRefresh())
       if (r.ok && r.value) S.applyPeers(state, r.value)
     },
-    // M4d：把圈内一台对等设备移出圈子。circle_kick 的**回包就是最新名单**（Vec<PeerDto>），
-    // 所以成功后直接 applyPeers——不再调 refreshPeers 二次拉 roster（那是第二处真相、第二次 IPC，
-    // 而且和回包赛跑）。失败文案由 attempt 写进 notice（裁决 3：一处动作一处文案）。
+    // M4d：把圈内一台对等设备移出圈子。回包只是 engine.peers() 的当下快照，可能仍含被踢那台
+    // （roster 摘除是异步 notify），所以不拿它整表覆盖——只乐观摘掉那一个节点，
+    // 权威名单由后台 roster 泵（peers:changed）收敛。失败文案由 attempt 写进 notice（裁决 3）。
     async kickPeer(hostname) {
       const r = await attempt(() => ipc.circleKick(hostname))
-      if (r.ok && r.value) S.applyPeers(state, r.value)
+      if (r.ok) S.removePeer(state, hostname)
       return r.ok
     },
     // M4d：App.vue 顶栏 kicked banner 的「我知道了」出口——ack 后清位，回到干净的未入网态。
