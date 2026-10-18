@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use osnet::{HeartbeatConfig, PeerEvent};
+use osnet::{HeartbeatConfig, PeerEvent, RosterSync};
 use osshare::config::SavedConfig;
 use osshare::outbox::Outbox;
 use osshare::plane::{friendly_osnet, start_osnet, stop_osnet, SharePlane};
@@ -44,6 +44,11 @@ pub const EV_CIRCLE: &str = "circle:changed";
 pub const EV_LAN: &str = "lan:device";
 pub const EV_LAN_PENDING: &str = "lan:pending";
 pub const EV_LAN_INVITE: &str = "lan:invite";
+/// M4d：被踢专用通道。payload = 被移出的 `network_name: String`，前端顶栏 banner 上屏「你已被移出圈子 {nn}」。
+/// 不复用 `EV_CIRCLE`/`circle.errorCopy`：被踢是运行时事件、不是装配失败——写进 errorCopy 会让重试环
+/// 误判（`retry_needed = !has_hub && error.is_some()`，被踢后 has_hub 已拆成 false，那条 error 会招来
+/// bootstrap 重连，把「我已退圈」的真相又拉回装配流程）。专用通道让前端区分「我被踢了」与「我装配失败了」。
+pub const EV_KICKED: &str = "circle:kicked";
 
 /// `SavedConfig::load` 的三态。缺文件与坏文件的用户语义完全不同（前者是「还没入网」，
 /// 后者是「本机配置坏了」），合并成一态就会让顶栏在两种情况下长一样。
@@ -212,6 +217,11 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     if let Some(lan) = state.lan() {
         lan.set_identity(&cfg.hostname, &cfg.display_name);
     }
+    // M4d：被踢感知的订阅句柄必须在 cfg/osnet move 进 Hub **之前**取内层 Arc（裁决 A：
+    // watch 任务绝不持 Arc<Hub>/Arc<Osnet>，否则退出与退圈的 try_unwrap 合法失败）。
+    let roster = osnet.roster.clone();
+    let self_host = cfg.hostname.clone();
+    let kicked_nn = cfg.network_name.clone();
     let hub = Arc::new(Hub {
         cfg,
         osnet,
@@ -224,6 +234,9 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     // 不 clone 局部 hub：多留一份 Arc<Hub> 引用跨过下面的 await，会让收尾的 try_unwrap 合法地失败。
     state.install_hub(hub, plane);
     spawn_pumps(handle.clone(), engine.clone(), store.clone(), plane_outbox, peer_rx, inbox_rx, out_rx);
+    // M4d：第四条泵——roster watch 感知「自己从名单消失」（被踢）。与三条数据泵并列，
+    // 只拿内层 Arc<RosterSync>（裁决 A），拆机走 teardown_plane_and_osnet（与 leave_circle 同一条路）。
+    spawn_kicked_watch(handle.clone(), state.clone(), roster, self_host, kicked_nn);
     // 首帧全量：不等第一个 PeerEvent——设备已经在线时那件事可能永远不来。
     // 用局部 engine/store（进 Hub 前就取好的内层 Arc，裁决 A 的同一批克隆）：
     // 不依赖锁状态、不引用 hub，Arc<Hub> 计数从 install 起就只有一份。
@@ -484,6 +497,48 @@ pub async fn teardown_plane_and_osnet(state: &AppState, handle: &AppHandle) {
     emit_event(handle, EV_CIRCLE, crate::commands::circle_status_of(state).await);
 }
 
+/// M4d 被踢判据（纯函数，spec §3.3）：只有「上一帧名单里有我、这一帧没有」才算被踢。
+/// 冷启动（prev 从未为真）与「本来就在名单外」都不触发——那不该拆一个从没为「我在圈里」成立过的状态。
+/// 抽成纯函数是为了能单测这条唯一会误拆的路径（初值 false 的语义只能在纯判据上钉死）。
+pub fn kicked_judge(prev_has_self: bool, cur_has_self: bool) -> bool {
+    prev_has_self && !cur_has_self
+}
+
+/// M4d 第四条泵：订阅 `roster.state_watch()`，检测「self hostname 从名单消失」＝被踢（spec §2.4）。
+/// 感知不到的根因：ControlEngine 在 roster 变化时只摘 links、不发 `PeerEvent`，所以三条数据泵看不见被踢。
+/// 只持内层 `Arc<RosterSync>`（裁决 A：watch 任务绝不持 `Arc<Hub>`/`Arc<Osnet>`，否则退圈/退出的 try_unwrap
+/// 合法失败）。命中即发 `EV_KICKED`（专用通道，不污染重试环）再走 `teardown_plane_and_osnet`（与 leave_circle
+/// 同一条拆解路），然后 `return`——圈子拆了再订阅无意义，重新入网会由 bootstrap 再起一条新 watch。
+fn spawn_kicked_watch(
+    handle: AppHandle,
+    state: AppState,
+    roster: Arc<RosterSync>,
+    self_host: String,
+    nn: String,
+) {
+    tokio::spawn(async move {
+        let mut rx = roster.state_watch();
+        // 首拉前名单为空：初值 false 让「冷启动即已在圈外」不误触发（spec §2.4 冷启动场景）。
+        let mut prev_has_self = false;
+        loop {
+            let cur_has_self = {
+                let st = rx.borrow_and_update();
+                st.1.iter().any(|d| d.hostname == self_host)
+            };
+            if kicked_judge(prev_has_self, cur_has_self) {
+                emit_event(&handle, EV_KICKED, &nn);
+                teardown_plane_and_osnet(&state, &handle).await;
+                return;
+            }
+            prev_has_self = cur_has_self;
+            // sender 被 drop（osnet 已停）＝正常收摊；错误只在关停时出现，不 panic。
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
 /// `RunEvent::Exit` 的收尾。**次序不许调换**：plane（outbox→server→prune）先，数据面后
 /// （两者都进 `stop_plane_and_osnet`，退圈/被踢共用同一拆解）。
 /// 调用方负责不在 runtime 上下文里等它（裁决 B 的独立线程 + `recv_timeout`）。
@@ -631,9 +686,23 @@ mod tests {
             EV_LAN,
             EV_LAN_PENDING,
             EV_LAN_INVITE,
+            EV_KICKED,
         ] {
             assert!(emittable(name), "事件名 {name} 会被 Tauri 拒收（IllegalEventName）");
         }
+    }
+
+    /// M4d 被踢判据门（spec §3.3）：只有「上一帧有我、这一帧没我」才算被踢。
+    /// 钉死三个会把圈子误拆的假阳性：①冷启动（从没进过名单，prev 恒 false）；
+    /// ②本来就在名单外（一直 false→false）；③我还在名单里（prev 与 cur 都 true）。
+    /// 若判据写成裸 `!cur_has_self`，前两条会在启动瞬间把从没为「我在圈里」成立过的状态拆掉——
+    /// 这正是要用 `prev_has_self &&` 前置夹住的那条唯一路径。
+    #[test]
+    fn kicked_judge_only_on_self_disappearing() {
+        assert!(kicked_judge(true, false), "上一帧有我、这一帧没我＝被踢，必须触发");
+        assert!(!kicked_judge(false, false), "冷启动即已在名单外：从没进过，不许拆");
+        assert!(!kicked_judge(false, true), "刚被拉进名单：不是被踢");
+        assert!(!kicked_judge(true, true), "一直在名单里：什么都没变");
     }
 
     /// F-2 门（spec §7「unread 一处口径」）：Device 事件的 unread 必须由泵从同一份 store 的
