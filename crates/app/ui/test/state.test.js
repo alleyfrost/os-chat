@@ -6,6 +6,7 @@ import {
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
+  popoverVisible,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -393,4 +394,17 @@ test('escapeTarget：settings 开着时返 "settings"，其次 active 非空返 
   assert.equal(escapeTarget(false, 'dev-2'), 'drawer', 'settings 没开才轮到抽屉')
   assert.equal(escapeTarget(false, null), null, '都没开 → 返 null，调用方不动 preventDefault')
   assert.equal(escapeTarget(false, undefined), null, 'undefined 与 null 都算"没开"')
+})
+
+// PC-7：节点悬停浮层的 300ms 延迟。Scene.vue 原本 onNodeEnter 第 56 行立即 `hoveredKey.value = n.key`
+// 又在第 60 行 setTimeout 300ms 后再赋同一个值——即时显示，延迟成了 no-op，鼠标扫过节点一路弹浮层。
+// 抽出纯函数的硬动机：让延迟判据可测（组件里直接写 `popoverVisible(pendingKey, elapsedMs)` 没法单测，
+// 因为它依赖 timer 与 ref 的组合）。这里钉死「没 pending 不显；elapsedMs < 300 不显；否则显」。
+test('popoverVisible：没 pending 不显；elapsedMs < 300 不显；否则显', () => {
+  assert.equal(popoverVisible(null, 0), false, '没 pending = 没打算悬停，不显')
+  assert.equal(popoverVisible(null, 500), false, 'elapsedMs 多大都白搭：没 pending 不显')
+  assert.equal(popoverVisible('dev-2', 0), false, '刚 enter，elapsedMs=0：延迟未到，不显')
+  assert.equal(popoverVisible('dev-2', 299), false, '299ms 仍 < 300：延迟未到，不显')
+  assert.equal(popoverVisible('dev-2', 300), true, '300ms = 延迟到：显')
+  assert.equal(popoverVisible('dev-2', 5000), true, '超过延迟后持续显示，直到 leave 清 pending')
 })

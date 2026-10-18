@@ -11,7 +11,7 @@
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover, escapeTarget } from './state.js'
+import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover, escapeTarget, POPOVER_DELAY_MS } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -47,25 +47,35 @@ const busy = ref(false)
 const focusedIndex = ref(-1)
 // M4c-T4：悬停浮层。orbit 在转，mouseenter/mouseleave 按 key 跟踪——位置随节点漂走，
 // 但浮层是 .stage 的子元素、用 :fixed 定位绑到光标附近（popX/popY），不随 orbit 旋转。
-// 300ms 延迟显示：避免鼠标扫过节点时一路弹浮层。离开节点或离开浮层都收。
+// PC-7：300ms 延迟显示——避免鼠标扫过节点时一路弹浮层。原先 onNodeEnter 第 56 行**立即**设
+// `hoveredKey = n.key` 又在 setTimeout 里再赋同一个值（no-op），延迟完全失效。拆成两个 ref：
+// `pendingKey` 在 enter 即设、`hoveredKey` 只在 timer 回调里设——timer 到 300ms 才把 pending
+// 升级为 visible。leave 清两个 + 取消 timer。判据本身（`popoverVisible`）抽到 state.js 可单测。
+// 鼠标移动期间的位置更新不受延迟影响：`onNodeMove` 只看 pendingKey != null（只要还打算悬停就跟着走）。
+const pendingKey = ref(null)
 const hoveredKey = ref(null)
 const popX = ref(0)
 const popY = ref(0)
 let popTimer = null
 function onNodeEnter(e, n) {
-  hoveredKey.value = n.key
+  pendingKey.value = n.key
   popX.value = e.clientX
   popY.value = e.clientY
   if (popTimer) clearTimeout(popTimer)
-  popTimer = setTimeout(() => { hoveredKey.value = n.key }, 300)
+  popTimer = setTimeout(() => {
+    // timer 到才把 pending 升级为 visible——300ms 延迟判据在 state.js 的 popoverVisible。
+    // 离开可能在 timer 触发前到达，那一次清了 pendingKey，这里升级前判一次避免复活一个已离开的节点。
+    if (pendingKey.value === n.key) hoveredKey.value = n.key
+  }, POPOVER_DELAY_MS)
 }
 function onNodeMove(e) {
-  if (hoveredKey.value === null) return
+  if (pendingKey.value === null) return
   popX.value = e.clientX
   popY.value = e.clientY
 }
 function onNodeLeave(n) {
   if (popTimer) { clearTimeout(popTimer); popTimer = null }
+  pendingKey.value = null
   hoveredKey.value = null
 }
 const popoverInfo = computed(() => {

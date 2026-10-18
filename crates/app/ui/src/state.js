@@ -374,3 +374,16 @@ export function orbitDriftSeconds(transformString, periodS) {
   if (deg < 0) deg += 360 // 反相层的延迟必须落在 [0, period)，−90° 就是 270°
   return (deg / 360) * periodS
 }
+
+// PC-7：节点悬停浮层 300ms 延迟的判据。Scene.vue 原本 onNodeEnter 即时设 `hoveredKey = n.key`
+// 又在 setTimeout 300ms 后再赋同一个值——延迟完全失效，鼠标扫过节点一路弹浮层。
+// 抽出来是因为「延迟到才显」这条判据在组件里直接写没法单测（依赖 timer + ref 组合）。
+// 入参契约：pendingKey 是「打算悬停的节点 key」，鼠标 enter 即设、leave 即清；elapsedMs 是
+// 自 enter 以来经过的毫秒（由 timer 回调或真实时钟驱动）。判据钉死「没 pending 不显；elapsedMs
+// < POPOVER_DELAY_MS 不显；否则显」——调用方据此决定 popoverInfo 是 null 还是计算浮层内容。
+// 常量同导出：Scene.vue 与任何别处都引这一个数，不在组件里再写 300。
+export const POPOVER_DELAY_MS = 300
+export function popoverVisible(pendingKey, elapsedMs) {
+  if (!pendingKey) return false
+  return elapsedMs >= POPOVER_DELAY_MS
+}
