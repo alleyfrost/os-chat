@@ -110,7 +110,7 @@ impl PeerSource for OverlayPeerSource {
     }
 
     fn stop(&self) {
-        if let Some(h) = self.forwarder.lock().unwrap().take() {
+        if let Some(h) = self.forwarder.lock().unwrap_or_else(|e| e.into_inner()).take() {
             h.abort();
         }
     }

@@ -192,7 +192,7 @@ impl ControlEngine {
     }
 
     fn push(&self, h: JoinHandle<()>) {
-        self.shutdown.lock().unwrap().push(h);
+        self.shutdown.lock().unwrap_or_else(|e| e.into_inner()).push(h);
     }
 
     fn next_seq(&self) -> u64 {
@@ -293,7 +293,7 @@ impl ControlEngine {
 
     fn ensure_supervisor(self: &Arc<Self>, hostname: String) {
         {
-            let mut pt = self.peer_tasks.lock().unwrap();
+            let mut pt = self.peer_tasks.lock().unwrap_or_else(|e| e.into_inner());
             if pt.contains(&hostname) {
                 return;
             }
@@ -303,7 +303,7 @@ impl ControlEngine {
         self.push(tokio::spawn(async move {
             s.supervisor(&hostname).await;
             // 名单移除后退出，允许将来重新入网时再建。
-            s.peer_tasks.lock().unwrap().remove(&hostname);
+            s.peer_tasks.lock().unwrap_or_else(|e| e.into_inner()).remove(&hostname);
         }));
     }
 
@@ -536,7 +536,7 @@ impl ControlEngine {
         let lim = self.hb.stale_limit();
         loop {
             let fresh = {
-                let l = self.links.lock().unwrap();
+                let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
                 l.get(hostname)
                     .and_then(|s| s.last_alive)
                     .is_some_and(|t| t.elapsed() < lim)
@@ -558,7 +558,7 @@ impl ControlEngine {
 
     /// 任何入向帧刷新 last_alive；假→真翻转即发 Online 事件（锁外 send）。
     fn touch(&self, hostname: &str) {
-        let mut l = self.links.lock().unwrap();
+        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
         let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
         st.last_alive = Some(Instant::now());
         let ev = if !st.online {
@@ -583,7 +583,7 @@ impl ControlEngine {
         let mut fired = Vec::new();
         let mut stale_hosts = Vec::new();
         {
-            let mut l = self.links.lock().unwrap();
+            let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             for (h, st) in l.iter_mut() {
                 let now_online = st.last_alive.is_some_and(|t| t.elapsed() < lim);
                 if !now_online {
@@ -605,7 +605,7 @@ impl ControlEngine {
             .filter(|h| self.source_lookup(h).is_none())
             .collect();
         if !gone.is_empty() {
-            let mut l = self.links.lock().unwrap();
+            let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             for h in &gone {
                 if l.remove(h).is_some() {
                     tracing::debug!("链路移除 {h}：失联且已不在名单");
@@ -614,13 +614,13 @@ impl ControlEngine {
         }
         // 无应答的 pending（死链上发出的 Ping）按 stale_limit 清理，防泄漏 + 解除 api ping。
         {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let stale: Vec<u64> = pending
                 .iter()
                 .filter(|(_, (_, t0))| t0.elapsed() > lim)
                 .map(|(s, _)| *s)
                 .collect();
-            let mut api = self.api_pings.lock().unwrap();
+            let mut api = self.api_pings.lock().unwrap_or_else(|e| e.into_inner());
             for s in stale {
                 pending.remove(&s);
                 api.remove(&s);
@@ -635,7 +635,7 @@ impl ControlEngine {
     /// （staleness 兜底判定离线，不阻塞 tick 任务）。
     fn tick_pings(&self) {
         let targets: Vec<(String, mpsc::Sender<Msg>)> = {
-            let l = self.links.lock().unwrap();
+            let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             l.iter()
                 .filter(|(h, st)| self.is_pinger(h) && st.attempt.is_some())
                 .map(|(h, st)| (h.clone(), st.attempt.as_ref().unwrap().tx.clone()))
@@ -658,7 +658,7 @@ impl ControlEngine {
     }
 
     fn complete_pong(&self, link_hostname: &str, seq: u64) {
-        let entry = self.pending.lock().unwrap().remove(&seq);
+        let entry = self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&seq);
         let Some((peer, t0)) = entry else {
             return; // 迟到/未知 seq
         };
@@ -668,12 +668,12 @@ impl ControlEngine {
         }
         let rtt = t0.elapsed().as_millis() as u64;
         {
-            let mut l = self.links.lock().unwrap();
+            let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(st) = l.get_mut(&peer) {
                 st.rtt_ms = Some(rtt);
             }
         }
-        let api = self.api_pings.lock().unwrap().remove(&seq);
+        let api = self.api_pings.lock().unwrap_or_else(|e| e.into_inner()).remove(&seq);
         if let Some(tx) = api {
             let _ = tx.send(rtt); // API ping 等它；Rtt 事件仍广播（peers 快照与事件都算数）
         }
@@ -681,7 +681,7 @@ impl ControlEngine {
     }
 
     fn attach(self: &Arc<Self>, hostname: &str, attempt: Arc<Attempt>, writer: JoinHandle<()>) {
-        let mut l = self.links.lock().unwrap();
+        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
         let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
         if let Some(old) = st.writer.replace(writer) {
             old.abort(); // 上一尝试的 writer 若还挂着，杀掉
@@ -698,7 +698,7 @@ impl ControlEngine {
 
     /// 摘除当前尝试（清 attempt → 该链路的 tick/ping 入口关闭）。
     fn detach(&self, hostname: &str, attempt: &Arc<Attempt>) {
-        let mut l = self.links.lock().unwrap();
+        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(st) = l.get_mut(hostname) {
             if st
                 .attempt
@@ -713,13 +713,13 @@ impl ControlEngine {
     }
 
     fn set_last_error(&self, hostname: &str, e: &str) {
-        let mut l = self.links.lock().unwrap();
+        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
         let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
         st.last_error = Some(e.to_string());
     }
 
     fn set_display(&self, hostname: &str, d: String) {
-        let mut l = self.links.lock().unwrap();
+        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
         let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
         st.display = Some(d);
     }
@@ -727,7 +727,7 @@ impl ControlEngine {
     /// 对端明确 Bye：立即判离线（比等 staleness 快一拍），事件仍走翻转去重。
     fn force_offline(&self, hostname: &str) {
         let ev = {
-            let mut l = self.links.lock().unwrap();
+            let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
             st.last_alive = None;
             if st.online {
@@ -744,7 +744,7 @@ impl ControlEngine {
 
     fn send_on(&self, hostname: &str, msg: Msg) -> Result<(), OsnetError> {
         let tx = {
-            let l = self.links.lock().unwrap();
+            let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             l.get(hostname)
                 .and_then(|st| st.attempt.as_ref())
                 .map(|a| a.tx.clone())
@@ -764,13 +764,13 @@ impl ControlEngine {
             .filter(|h| *h != self.local.hostname)
             .collect();
         {
-            let l = self.links.lock().unwrap();
+            let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             hosts.extend(l.keys().cloned());
         }
         let mut out = Vec::with_capacity(hosts.len());
         for h in hosts {
             let snap = {
-                let l = self.links.lock().unwrap();
+                let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
                 l.get(&h)
                     .map(|st| (st.display.clone(), st.online, st.rtt_ms, st.last_error.clone()))
             };
@@ -799,7 +799,7 @@ impl ControlEngine {
     pub async fn ping(&self, hostname: &str, timeout: Duration) -> Result<u64, OsnetError> {
         let seq = self.next_seq();
         let (resp_tx, resp_rx) = oneshot::channel::<u64>();
-        self.api_pings.lock().unwrap().insert(seq, resp_tx);
+        self.api_pings.lock().unwrap_or_else(|e| e.into_inner()).insert(seq, resp_tx);
         self.pending
             .lock()
             .unwrap()
@@ -822,14 +822,14 @@ impl ControlEngine {
     }
 
     fn cleanup_ping(&self, seq: u64) {
-        self.pending.lock().unwrap().remove(&seq);
-        self.api_pings.lock().unwrap().remove(&seq);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&seq);
+        self.api_pings.lock().unwrap_or_else(|e| e.into_inner()).remove(&seq);
     }
 
     /// 名单已变提示：广播 RosterHint 给所有在线链路。
     pub fn send_hint(&self) {
         let hosts: Vec<String> = {
-            let l = self.links.lock().unwrap();
+            let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             l.iter()
                 .filter(|(_, st)| st.online)
                 .map(|(h, _)| h.clone())
@@ -845,7 +845,7 @@ impl ControlEngine {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         {
-            let l = self.links.lock().unwrap();
+            let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             for (_h, st) in l.iter() {
                 if st.online {
                     if let Some(a) = st.attempt.as_ref() {
@@ -857,7 +857,7 @@ impl ControlEngine {
             }
         }
         {
-            let mut hs = self.shutdown.lock().unwrap();
+            let mut hs = self.shutdown.lock().unwrap_or_else(|e| e.into_inner());
             for h in hs.drain(..) {
                 h.abort(); // supervisor/accept/跟踪任务立停；writer 不在 shutdown 表内——
                            // supervisor future 释放 kill_tx 后 writer 冲送 Bye 再退出（A9：写半活到写完成）
@@ -865,7 +865,7 @@ impl ControlEngine {
         }
         {
             // 摘除所有写通道引用：tick/ping 立即得到 Unreachable。
-            let mut l = self.links.lock().unwrap();
+            let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             for st in l.values_mut() {
                 st.attempt = None;
             }
