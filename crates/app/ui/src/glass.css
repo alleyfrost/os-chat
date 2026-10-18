@@ -496,7 +496,8 @@ button.primary {
 
 /* M4c-T4：节点悬停浮层。position: fixed 跟光标走、不随 orbit 旋转。
    pointer-events: none：光标透过浮层还在节点上，避免 mouseleave 误判清掉浮层。
-   偏移 12px 让浮层不盖住节点本身。z-index 高于工具条与浮层条理。 */
+   偏移 12px 让浮层不盖住节点本身。z-index 高于工具条与浮层条理。
+   行内间距用 `> * + *` margin，不用 flex gap——css_floor_checks 红名单：Chrome 78 不认 flex gap。 */
 .node-popover {
   position: fixed;
   transform: translate(12px, 12px);
@@ -512,7 +513,8 @@ button.primary {
   color: var(--text);
   white-space: nowrap;
 }
-.node-popover .row { display: flex; gap: 8px; align-items: baseline; }
+.node-popover .row { display: flex; align-items: baseline; }
+.node-popover .row > * + * { margin-left: 8px; }
 .node-popover .muted { color: var(--muted); font-size: 10px; min-width: 36px; }
 
 /* 在线慢呼吸：只在亮的时候呼吸，离线节点被 .offline 整支灰掉，不跑动画。 */
