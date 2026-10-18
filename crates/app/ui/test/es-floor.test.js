@@ -250,6 +250,31 @@ test('运行时 API 暴露面（getAnimations / structuredClone / Object.hasOwn�
   assert.match(pass, /hasOwn/)
 })
 
+// —— 判据三：.dev-node 焦点环口径（M4d 手机长按选中轮廓，见 css_floor_checks.mjs 红⑤）——
+
+test('.dev-node 在场却缺 outline: none 必须判红（焦点环走 .focused 的 box-shadow，不用默认 outline）', () => {
+  // 这条钉住红⑤的正向能力：含 .dev-node 却没声明 outline:none 的文件必须被抓。
+  const css = [{ name: 'assets/index-x.css', text: '.dev-node{border-radius:50%} .dev-node:focus{color:red}' }]
+  const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], css))
+  assert.equal(res.fails.length >= 1, true, `缺 outline 的 .dev-node 该判红：${failsText(res)}`)
+  assert.match(failsText(res), /dev-node/)
+})
+
+test('.dev-node 三条都显式 outline: none 判绿（真 dist 的合法形状）', () => {
+  const css = [{ name: 'assets/index-x.css',
+    text: '.dev-node{outline:none} .dev-node:focus{outline:none} .dev-node:focus-visible{outline:none}' }]
+  const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], css))
+  assert.deepEqual(res.fails, [], failsText(res))
+})
+
+test('红⑤ 只约束含 .dev-node 的文件：不含 .dev-node 的 CSS 不许被这条口径判红（假红回归）', () => {
+  // css_floor_checks.mjs 红⑤ 的越界缺陷回归：它原本对每个 CSS 文件无条件跑，于是任何不含
+  // .dev-node 的样式（别的 bundle 分片、测试 fixture、甚至 .a:focus{outline:2px}）都被误判红。
+  const css = [{ name: 'assets/other.css', text: '.a{color:red} .b:focus{outline:2px solid}' }]
+  const res = judgeEsFloor(reading([mod('assets/a.js', 'const a = 1')], css))
+  assert.deepEqual(res.fails, [], failsText(res))
+})
+
 // —— 单源：构建配置与门必须说同一句话 ——
 
 test('vite.config.js 的 build.target 必须逐字是 es2018（门与配置不能各说一套）', async () => {

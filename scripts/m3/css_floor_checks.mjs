@@ -270,6 +270,12 @@ export function judgeCssFloor(reading) {
     // 与圆球形状契约不配（用户实拍：长按终端选中轮廓不规则）。仅 .focused 的 box-shadow 不够——
     // :focus/:focus-visible 两条都要显式覆盖，Chrome 78 WebView 长按走 :focus 不走 :focus-visible。
     // 这条不问设备版本——是项目设计口径：焦点环由 .focused 的 box-shadow 画，不走默认 outline。
+    // 但只在**本文件真的含 .dev-node** 时才问：CSS 按 bundle 分片，不含径向场景样式的分片
+    // （以及测试 fixture）不该被这条口径误判红。「.dev-node 一定在产物里」由窄屏门在真 DOM 上计数保证，
+    // 不在这里替整包下结论。
+    const hasDevNode = rules.some(
+      (r) => !r.inKeyframes && /(^|[^\w-])\.dev-node(?![\w-])/.test(norm(r.sel)),
+    )
     const devNodeFocusSel = /^\.dev-node(?::focus|:focus-visible)?$/
     const devNodeFocusRules = rules.filter(
       (r) => !r.inKeyframes && devNodeFocusSel.test(norm(r.sel)),
@@ -294,7 +300,7 @@ export function judgeCssFloor(reading) {
     const hasAll = focusCovers.size >= 3 ||
       (focusCovers.has('.dev-node:focus') && focusCovers.has('.dev-node:focus-visible')) ||
       focusCovers.has('.dev-node')
-    if (!hasAll) {
+    if (hasDevNode && !hasAll) {
       reds++
       fails.push(
         `${name}：.dev-node 在 :focus / :focus-visible 上缺显式 outline: none（当前命中：${[...focusCovers].join(', ') || '无'}）。` +
