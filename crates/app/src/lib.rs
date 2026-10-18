@@ -169,6 +169,7 @@ pub fn run() {
             app::commands::code_refresh,
             app::commands::roster_refresh,
             app::commands::peers,
+            app::commands::circle_kick,
             app::commands::send_text,
             app::commands::send_file,
             app::commands::inbox_list,

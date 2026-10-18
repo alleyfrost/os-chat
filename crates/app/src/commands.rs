@@ -228,6 +228,28 @@ pub async fn peers(state: State<'_, AppState>) -> Result<Vec<PeerDto>, String> {
     Ok(snap(&hub).await)
 }
 
+/// M4d-T3：把另一台设备移出圈子（圈内对等可踢，服务端只验 token 归属圈）。
+/// 三步与 `roster_refresh` 同构：`onboard::kick`（DELETE，成功即服务端 bump roster_version）
+/// → `poll_now()` 踢一次名单轮询 + `send_hint()` → 立即回当下快照。
+/// **不乐观移除**：kick 成功不等于本机名单已更新——权威名单由 poll 拉回，这里的 `snap` 读的就是它。
+/// `onboard::kick` 失败直接 `Err`（不 poll、不动本地）：本机凭证 `oschat.toml` 本就由 kick 保留，无需回滚。
+/// 与 `leave_circle` 的区别：`leave_circle` 是自退（调 `/devices/me` + 拆本机 plane，返 `CircleDto`）；
+/// `circle_kick` 是踢他机（调 `/devices/:hostname`，不拆本机 plane，返 `Vec<PeerDto>`）。
+#[tauri::command]
+pub async fn circle_kick(
+    state: State<'_, AppState>,
+    hostname: String,
+) -> Result<Vec<PeerDto>, String> {
+    let hub = state.hub()?;
+    let dir = state.dir();
+    osshare::onboard::kick(&dir, &hostname)
+        .await
+        .map_err(|e| onboard_msg("circle_kick", e))?;
+    hub.osnet.roster.poll_now();
+    hub.osnet.engine.send_hint();
+    Ok(snap(&hub).await)
+}
+
 /// 发文本：`Job::text` → `enqueue` 展开 per-target 行 → 回那些行（裁决 F：返回值即这一次操作的真相）。
 /// 名单里没人 / 目标不在名单 → `enqueue` 返回 `UnknownPeer`，`user_copy` 那句「该设备不在当前圈子里，
 /// 或已被移出」原样成为 IPC 错误。这里**不**替它换文案：那张表是 osctl 与 app 共用的单源。
