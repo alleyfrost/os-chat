@@ -6,7 +6,7 @@ import {
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
-  popoverVisible,
+  popoverVisible, shouldSendOnEnter,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -407,4 +407,26 @@ test('popoverVisible：没 pending 不显；elapsedMs < 300 不显；否则显',
   assert.equal(popoverVisible('dev-2', 299), false, '299ms 仍 < 300：延迟未到，不显')
   assert.equal(popoverVisible('dev-2', 300), true, '300ms = 延迟到：显')
   assert.equal(popoverVisible('dev-2', 5000), true, '超过延迟后持续显示，直到 leave 清 pending')
+})
+
+// PC-9：Composer.vue 的 `@keydown.meta.enter.prevent="send"` / `@keydown.ctrl.enter.prevent="send"`
+// 不查 IME 状态——中文用户用输入法时按 Enter 确认候选词，该 keydown 的 isComposing=true（或老 Chrome
+// 的 keyCode=229），Vue 的 .enter 修饰符会把它当发送键，候选词还没落地、整段就飞出去了。
+// 抽出 shouldSendOnEnter 纯函数：组件里 `if (shouldSendOnEnter(e)) send()` 取代 Vue 修饰符直发。
+// 判据钉死：IME 组态期不发；229（老 Chrome 的 compositionstart 终态键码）不发；否则按 meta/ctrl+enter 发。
+test('shouldSendOnEnter：IME 组态期不发；老 Chrome 的 229 不发；meta/ctrl+Enter 才发', () => {
+  // IME 组态期（composition 仍在进行）——isComposing=true 的 keydown 一律不发
+  assert.equal(shouldSendOnEnter({ isComposing: true, keyCode: 13, metaKey: true }), false, 'IME 组态期 Cmd+Enter 不发：候选词还没落地')
+  assert.equal(shouldSendOnEnter({ isComposing: true, keyCode: 13, ctrlKey: true }), false, 'IME 组态期 Ctrl+Enter 不发')
+  // 老 Chrome（78 系列，在 M3e 的下限里）不发 compositionstart 之后的 isComposing=true，
+  // 而是用 keyCode=229 表示「键落入 IME」——也要拦
+  assert.equal(shouldSendOnEnter({ keyCode: 229, metaKey: true }), false, 'keyCode=229 = IME 吃键，不发')
+  assert.equal(shouldSendOnEnter({ keyCode: 229, ctrlKey: true }), false, '229 + Ctrl 也不发')
+  // 非 IME 组态、正常的 Cmd/Ctrl+Enter——发
+  assert.equal(shouldSendOnEnter({ isComposing: false, keyCode: 13, metaKey: true }), true, '非 IME 组态的 Cmd+Enter 发')
+  assert.equal(shouldSendOnEnter({ isComposing: false, keyCode: 13, ctrlKey: true }), true, '非 IME 组态的 Ctrl+Enter 发')
+  // 无修饰键的 Enter（纯换行）不发——让 textarea 自己处理
+  assert.equal(shouldSendOnEnter({ isComposing: false, keyCode: 13 }), false, '纯 Enter 不发：textarea 默认换行')
+  // Shift+Enter 也不发（让用户能手动换行）
+  assert.equal(shouldSendOnEnter({ isComposing: false, keyCode: 13, metaKey: true, shiftKey: true }), false, 'Shift+Cmd+Enter 不发：Shift 是手动换行的信号')
 })

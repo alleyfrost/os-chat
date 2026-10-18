@@ -387,3 +387,23 @@ export function popoverVisible(pendingKey, elapsedMs) {
   if (!pendingKey) return false
   return elapsedMs >= POPOVER_DELAY_MS
 }
+
+// PC-9：输入法（IME）组态期的 Enter 不许发送。Composer.vue 原本用 Vue 的 `.enter` 修饰符
+// 直发——它不查 isComposing，中文用户按 Enter 确认候选词会把没落地的整段文本飞出去。
+// 抽出纯函数的硬动机：让组态期判据可测（组件里直接写 `if (!e.isComposing && ...) send()`
+// 没法单测，因为条件依赖一个动态事件对象）。入参契约：传 keydown 事件的四个位——
+// isComposing（IME 组态中）、keyCode（229 是老 Chrome 的 IME 终态键码）、metaKey/ctrlKey/shiftKey。
+// 判据钉死：组态期或 229 一律不发；非组态期需 (meta 或 ctrl) + Enter，且 shift 不压——
+// Shift+Enter 是手动换行的信号，与「Enter=换行」的 textarea 默认对齐。
+export function shouldSendOnEnter({ isComposing, keyCode, metaKey, ctrlKey, shiftKey }) {
+  // IME 组态期（composition 仍在进行）：候选词还没落地，任何 Enter 都是 IME 内部确认
+  if (isComposing) return false
+  // 老 Chrome（78 系列在 M3e 的下限里）不发 isComposing=true，用 keyCode=229 表示「键落入 IME」
+  if (keyCode === 229) return false
+  // 不是 Enter 键的不是我们的事
+  if (keyCode !== 13) return false
+  // Shift 压着 = 手动换行的信号，让 textarea 默认处理（Cmd/Ctrl + Shift + Enter 也不发）
+  if (shiftKey) return false
+  // 必须 Cmd 或 Ctrl——纯 Enter 是换行
+  return !!(metaKey || ctrlKey)
+}

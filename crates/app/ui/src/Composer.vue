@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
-import { composerHint } from './state.js'
+import { composerHint, shouldSendOnEnter } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -25,6 +25,16 @@ const targetLabel = computed(() => {
 })
 
 const canSend = computed(() => linkReady.value && body.value.trim().length > 0)
+
+// PC-9：Vue 的 `.enter` 修饰符不查 IME 状态——中文用户按 Enter 确认候选词会把没落地的
+// 整段文本飞出去。改成原生 keydown，用 shouldSendOnEnter（state.js 的纯函数，判 isComposing
+// 与老 Chrome 的 keyCode=229）决定是否真的发送。.prevent 也改在这条显式路径里——只在真发
+// 时拦默认 Enter（换行），组态期的 Enter 不动 textarea 的任何默认行为。
+function onEnterKey(e) {
+  if (!shouldSendOnEnter(e)) return
+  e.preventDefault()
+  send()
+}
 
 async function send() {
   if (!canSend.value) return
@@ -83,8 +93,7 @@ onBeforeUnmount(() => {
       v-model="body"
       :disabled="!linkReady"
       :placeholder="`发给 ${targetLabel}`"
-      @keydown.meta.enter.prevent="send"
-      @keydown.ctrl.enter.prevent="send"
+      @keydown.enter="onEnterKey"
     ></textarea>
     <div class="row">
       <button :disabled="!linkReady" @click="attach">附件…</button>
