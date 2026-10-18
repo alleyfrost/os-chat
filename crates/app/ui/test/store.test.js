@@ -774,3 +774,13 @@ test('EV_KICKED → state.kicked.networkName：专用通道不被 notice 串台'
   assert.equal(s.state.notice, null, '被踢走 kicked，不写 notice——两条 UI 路径分得开（spec §2.4）')
 })
 
+test('dismissKicked 清位：点「我知道了」把 kicked 抹回 null', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_KICKED]('oschat-7f3a')
+  assert.deepEqual(s.state.kicked, { networkName: 'oschat-7f3a' })
+  s.dismissKicked()
+  assert.equal(s.state.kicked, null, 'ack 后回到干净的未入网态（App.vue 的 banner 靠这一位收掉）')
+})
+

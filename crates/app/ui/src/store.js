@@ -274,6 +274,8 @@ export function createStore(ipc) {
       if (r.ok && r.value) S.applyPeers(state, r.value)
       return r.ok
     },
+    // M4d：App.vue 顶栏 kicked banner 的「我知道了」出口——ack 后清位，回到干净的未入网态。
+    dismissKicked: () => S.setKicked(state, null),
     // M5：开面板 = 双写「目标 + 来源面」。两面统一都 pull——LAN 会话的收件行虽由
     // accept 事件与共泵维护，Lagged 的兜底口径不分面（一次静默重取换两面同一条规则）。
     selectPeer: (host, source) => {

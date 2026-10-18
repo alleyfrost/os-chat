@@ -104,6 +104,13 @@ watch(
       <button @click="store.dismissBanner()">知道了</button>
     </div>
 
+    <!-- M4d：被踢出圈子（spec §2.5）。EV_KICKED 专用通道写 state.kicked，与 notice 两条 UI 路径分开；
+         顶栏 banner 需要用户 ack（点「我知道了」清位），不是会自动消退的瞬态提示。 -->
+    <div v-if="state.kicked" class="banner">
+      <span>你已被移出圈子 {{ state.kicked.networkName }}</span>
+      <button @click="store.dismissKicked()">我知道了</button>
+    </div>
+
     <Scene />
 
     <!-- M3c：分享意图的「要发给谁」。z 11/12 压在抽屉(10)之上、既有浮层(20)之下。 -->

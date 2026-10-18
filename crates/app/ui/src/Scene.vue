@@ -203,7 +203,7 @@ function pick(n) {
   store.selectPeer(n.hostname, n.source)
 }
 
-// M4b-T2：设备节点右键菜单。圈子设备 = 选中/复制虚IP/重命名（本机）/退出圈子（本机）；
+// M4b-T2：设备节点右键菜单。圈子设备 = 选中/复制虚IP/重命名（本机）/退出圈子（本机）/移出圈子（他机）；
 // 局域网设备 = 选中/互联/取消互联/邀请入圈（与左键后弹出的动作条同款，右键给一条捷径）。
 function onNodeMenu(e, n) {
   const items = []
@@ -213,6 +213,10 @@ function onNodeMenu(e, n) {
     if (n.hostname === state.circle.hostname) {
       items.push({ label: '重命名本机', action: startRename })
       items.push({ label: '退出圈子', danger: true, action: leave })
+    } else {
+      // M4d（spec §2.5）：圈内对等可踢——非本机节点给「移出圈子」。成功不弹提示（回包刷新名单后
+      // 该节点自己从环上消失就是反馈）；失败由 attempt 写 notice，这里不拼第二处文案。
+      items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n.hostname) })
     }
   } else {
     items.push({ label: n.friend ? '取消互联' : '互联', disabled: busy, action: () => n.friend ? store.lanUnfriend(n.hostname) : store.lanInterconnect(n.hostname) })
