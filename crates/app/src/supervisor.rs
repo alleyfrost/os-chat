@@ -494,7 +494,11 @@ pub enum ShutdownOutcome {
 /// §7.3(i) BACK→SIGABRT：`run_return` 返回前必须 join 完收尾 spawn 线程。
 /// `__cxa_finalize` 跑静态析构时 spawn 线程的 tokio runtime 还活着 ⇒ 并发销毁 ⇒
 /// `pthread_mutex_lock on a destroyed mutex` ⇒ SIGABRT。
-/// spawn 的 JoinHandle 不许丢：超时只走 `warn!`，仍 `join().unwrap()` 阻塞至线程退出。
+/// spawn 的 JoinHandle 不许丢：超时只走 `warn!`，仍 `handle.join()` 阻塞至线程退出。
+///
+/// join 的 Result **不许 unwrap**：spawn 线程 panic 时 join 返回 Err(payload)，
+/// 在进程退出路径上再 panic 会 abort——原本要修的 SIGABRT 就这么回来。
+/// `let _ =` 吞 Result 但记 `tracing::error!`：操作员看得见 spawn 线程崩了，主线程不跟着崩。
 ///
 /// 主线程在 `Exit` 回调里阻塞的代价是「进程退出多等几秒」，远低于「进程崩溃」的代价。
 /// 这是对裁决 B「主线程只等 3s」的修订：3s 是给用户体感一个「不会卡死」的承诺，
@@ -512,7 +516,11 @@ where
         Ok(()) => ShutdownOutcome::WithinTimeout,
         Err(_) => {
             tracing::warn!("收尾超过 {:?}，等待 spawn 线程完成后再退出", timeout);
-            let _ = handle.join();
+            // 不 unwrap：spawn 线程 panic 时 join 返回 Err，在退出路径上再 panic 会 abort，
+            // 把刚修好的 SIGABRT 又请回来。记 error 让操作员看得见，主线程继续走收尾。
+            if let Err(p) = handle.join() {
+                tracing::error!("收尾 spawn 线程 panic: {:?}", p);
+            }
             ShutdownOutcome::SlowCompleted
         }
     }
@@ -733,6 +741,36 @@ mod tests {
             outcome,
             ShutdownOutcome::WithinTimeout,
             "预算内完成 = WithinTimeout"
+        );
+    }
+
+    /// PC-8：spawn 线程 panic 不许把 panic 带到调用方——在 Exit 回调里再 panic 会 abort，
+    /// 把 §7.3(i) 刚修的 SIGABRT 又请回来。join 返回 Err(payload) 时吞掉、记 error!，
+    /// 仍返回 SlowCompleted。钉的是「调用方不 panic」这条契约。
+    ///
+    /// 实现面：`let _ = handle.join()` 已经吞 Err 不传播 panic；PC-8 把吞换成 `if let Err(p) =
+    /// handle.join() { tracing::error!(...) }`，行为不变（仍不 panic），但操作员看得见 spawn
+    /// 线程崩过。这条测的是契约本身——不是新行为，是钉死它别回退到 `unwrap()` 那一版。
+    #[test]
+    fn blocking_shutdown_does_not_propagate_panic_from_spawn_thread() {
+        let timeout = Duration::from_millis(50);
+        let shutdown_fn = move || {
+            panic!("收尾 spawn 线程故意崩，看调用方会不会跟着崩");
+        };
+
+        // 用 catch_unwind 包外层：spawn_blocking_shutdown 本身不许 panic。
+        // 若哪天有人「按老文档 join().unwrap()」改回去，这条会红——unwrap 会把 panic 传播出来。
+        let outcome = std::panic::catch_unwind(|| {
+            spawn_blocking_shutdown(shutdown_fn, timeout)
+        });
+        assert!(
+            outcome.is_ok(),
+            "spawn 线程 panic 不许传播到调用方：catch_unwind 拿到 Err 说明 spawn_blocking_shutdown 自己 panic 了"
+        );
+        assert_eq!(
+            outcome.unwrap(),
+            ShutdownOutcome::SlowCompleted,
+            "panic 仍算 SlowCompleted（超时后 join 拿到 Err）"
         );
     }
 }
