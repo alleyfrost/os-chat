@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use reqwest::StatusCode;
 use tokio::sync::{watch, Notify};
 
 /// 轮询周期（设计 §5：设备侧 60s 轮询，master §4.3）。
@@ -55,6 +56,12 @@ pub struct RosterSync {
     pub(crate) state_tx: watch::Sender<RosterState>,
     /// 同一 channel 的接收侧：同步 borrow 读最新值，也供 OverlayPeerSource 订阅变更。
     state: watch::Receiver<RosterState>,
+    /// 鉴权失效信号（C1）：poll/seen 撞 **401** = 服务端不再认这枚 device_token（本机被移出圈子，
+    /// 或圈主退圈整圈删）。`revoked_watch()` 让 supervisor 权威感知——不靠踢人方在线、不靠名单里
+    /// self 消失那一帧（那一帧物理上取不到：被踢者 token 已随行删除失效，根本拉不到名单）。
+    revoked_tx: watch::Sender<bool>,
+    /// 种子接收端：保证 `revoked_tx.send` 永不因「无接收者」失败（同 `state`/`state_tx` 双持口径）。
+    revoked: watch::Receiver<bool>,
     poll: Notify,
     /// 最近一次「放行实拉」的时刻 = 节流窗口原点（`None` = 还没拉过，首轮不受限）。
     last_wake: Mutex<Option<Instant>>,
@@ -74,10 +81,13 @@ impl RosterSync {
             .build()
             .expect("reqwest client");
         let (state_tx, state) = watch::channel((0, Vec::new()));
+        let (revoked_tx, revoked) = watch::channel(false);
         Arc::new(Self {
             cfg,
             state_tx,
             state,
+            revoked_tx,
+            revoked,
             poll: Notify::new(),
             last_wake: Mutex::new(None),
             min_interval,
@@ -113,6 +123,13 @@ impl RosterSync {
         self.state.clone()
     }
 
+    /// 鉴权失效 watch 接收端（supervisor 被踢感知入口，C1）。收到 `true` = 服务端不再认本机 token。
+    /// 调用方**只持本 Receiver、绝不持 `Arc<RosterSync>`**——teardown 消费掉 Osnet、最后一个
+    /// `Arc<RosterSync>` 落 → 本 channel 的 sender 落 → `changed()` 返 Err → 订阅任务干净退出（I2）。
+    pub fn revoked_watch(&self) -> watch::Receiver<bool> {
+        self.revoked.clone()
+    }
+
     /// 后台轮询循环：poll_once + report_seen，成功睡 60s、失败睡 5s，poll_now 可提前唤醒。
     pub fn spawn(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
@@ -143,6 +160,11 @@ impl RosterSync {
                     }
                     Err(e) => {
                         failed_rounds += 1;
+                        // C1：401 = 服务端不再认本机 token（被踢，或整圈解散）→ 置权威 revoked 信号。
+                        // 只认 401：5xx/网络错误是临时故障，不得把在线设备误判为已出局。
+                        if e.status() == Some(StatusCode::UNAUTHORIZED) {
+                            let _ = self.revoked_tx.send(true);
+                        }
                         tracing::debug!("roster poll failed({failed_rounds}): {e}");
                     }
                 }
@@ -152,7 +174,14 @@ impl RosterSync {
                     match self.report_seen().await {
                         Ok(v) if v > self.version() => self.poll_now(),
                         Ok(_) => {}
-                        Err(e) => tracing::debug!("roster seen failed: {e}"),
+                        Err(e) => {
+                            // seen 也走同一 Bearer：401 同样是被移除的权威信号（roster GET
+                            // 可能命中缓存/网关先于 seen，任一路撞 401 都该置位）。
+                            if e.status() == Some(StatusCode::UNAUTHORIZED) {
+                                let _ = self.revoked_tx.send(true);
+                            }
+                            tracing::debug!("roster seen failed: {e}");
+                        }
                     }
                 }
                 let sleep = if failed_rounds > 0 {

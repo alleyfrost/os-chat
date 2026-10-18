@@ -215,6 +215,117 @@ async fn counting_roster_server() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
     (addr, hits)
 }
 
+/// canned 服务：始终返回给定 status（带 `connection: close`），用于验证「非 401 错误不得被读成鉴权失效」。
+async fn error_roster_server(status: u16) -> std::net::SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 512];
+                while let Ok(n) = sock.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let reason = if status == 500 {
+                    "Internal Server Error"
+                } else {
+                    "Bad Gateway"
+                };
+                let resp =
+                    format!("HTTP/1.1 {status} {reason}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    addr
+}
+
+/// C1（终审）：被踢 = 鉴权 401。intro-svc 把 victim 行硬删后，victim token 任何后续 API 都 401
+/// ——这条测的就是「kick → guest 的 roster poll 撞 401 → revoked watch 置真」这条权威感知路径。
+/// 离线可钉死的跨进程前提：真机 §3.5 才是最终验收门，但这条测在 CI 里守住机制本身。
+#[tokio::test]
+async fn kicked_device_401_sets_revoked_watch() {
+    let (base, _db) = serve_intro().await;
+    let http = reqwest::Client::new();
+    let (code, network_name, owner_token) = create_circle(&http, &base, "oschat-kick1").await;
+    let guest_token = redeem_device(&http, &base, &code, "Guest").await;
+
+    let rs = RosterSync::with_min_interval(
+        RosterConfig {
+            intro_url: base.clone(),
+            network_name: network_name.clone(),
+            device_token: guest_token.clone(),
+        },
+        Duration::from_millis(50),
+    );
+    let task = rs.clone().spawn();
+    wait_devices(&rs, 2, 2).await;
+
+    // 未踢时 revoked 恒 false
+    assert!(
+        !*rs.revoked_watch().borrow_and_update(),
+        "未踢时不得已 revoked"
+    );
+
+    // owner 踢掉 dev-2（guest 的 devices 行被硬删 → guest 原 token 后续任何 API 都 401）
+    let resp = http
+        .delete(format!("{base}/v1/circles/{network_name}/devices/dev-2"))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "kick dev-2: {}", resp.status());
+
+    // guest 继续 poll（poll_now 从 60s 睡唤醒）→ 撞 401 → revoked 5s 内置真
+    let mut revoked = rs.revoked_watch();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if *revoked.borrow_and_update() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "kick 后 revoked 未置真（C1 感知路径未落地）"
+        );
+        rs.poll_now();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(task);
+}
+
+/// C1 反向：非 401 错误（500）不得被读成「被移除」。这是 revoked 与「网络抖动」的分界线——
+/// 若这里也置真，任何服务端 5xx 都会把在线设备误踢下线。
+#[tokio::test]
+async fn non_401_error_does_not_set_revoked() {
+    let addr = error_roster_server(500).await;
+    let rs = RosterSync::with_min_interval(
+        RosterConfig {
+            intro_url: format!("http://{addr}"),
+            network_name: "oschat-err".into(),
+            device_token: "tok".into(),
+        },
+        Duration::from_millis(50),
+    );
+    let task = rs.clone().spawn();
+    let mut revoked = rs.revoked_watch();
+    // 跑两轮失败轮（首轮 + poll_now 唤醒一次）；RETRY=5s 不进本轮窗口，300ms 足够两跳
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    rs.poll_now();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !*revoked.borrow_and_update(),
+        "500 不得被读成鉴权失效（只有 401 才是被移除信号）"
+    );
+    drop(task);
+}
+
 /// 卫生包 item 1：`poll_now()` 窗口内不得放大请求，但唤醒不得丢。
 #[tokio::test]
 async fn poll_now_is_throttled_but_wake_is_not_lost() {
