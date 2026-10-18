@@ -15,10 +15,16 @@
 > 那份 watch 永不更新。改为 osnet 命中 401 置 `revoked` watch → supervisor 订阅 → `EV_KICKED` + teardown（spec §2.4，C1）。
 > ②`circle_kick` 的回包**不是**权威名单：`poll_now()` 只是 `notify_one()`，`snap()` 读到的可能仍是踢前那一帧，
 > 前端因此做乐观移除而非 `applyPeers` 覆盖（spec §2.3/§2.5，I4）。
+> ③错误键**要**新增变体：下方 Global Constraints 的「不新增 ApiError 变体」已被终审 I5 推翻——
+> `422 invalid_request` / `404 code_not_found` 会让客户端文案表把「你点了自己」答成「服务暂时不可用」、
+> 把「设备不在圈里」答成「匹配码不存在」。改为 `SelfKick`(422) / `DeviceNotFound`(404)，**状态码口径不变**。
+> ④匹配码权限面放宽（I6）：`owner_for_code` → `member_for_code`，去掉 `hostname=="dev-1"` 硬门。
+> 由此两处既有拒绝文案（「不是圈主」「只有圈主能邀请」）成了假话，一并改说「这台设备上没有保存匹配码」。
 
 ## Global Constraints
 
-- **错误体一律** `{"error": "<code>"}` + 现有 `ApiError` 状态码映射；**不新增 ApiError 变体**——自踢复用 `InvalidRequest`(422)、跨圈复用 `Unauthorized`(401)、踢不存在复用 `CodeNotFound`(404)。这是 spec §2.2 的钉测：状态码与现有 roster/leave 同口径。
+- **错误体一律** `{"error": "<code>"}` + `ApiError` 状态码映射；状态码与现有 roster/leave 同口径（跨圈 `Unauthorized`=401、自踢 422、踢不存在 404）。
+  ~~不新增 ApiError 变体~~ → **终审 I5 改判**：新增 `SelfKick`(422) / `DeviceNotFound`(404) 两个键，状态码不变，只为让客户端文案表说出对口的话。见上方终审更正 ③。
 - **文案单源**：所有面向用户的字符串走 `osshare::error::user_copy` 或前端 `state.js` 常量；**绝不**把上游 HTTP body / status / headers 拼进 IPC 返回值（spec §9）。
 - **secret/device_token 不进日志**：tracing 行只记事件名与 hostname/network_name，**不**记 device_token、不记完整 roster 响应（spec §9）。
 - **TDD**：每个 Task 先写失败测试，再写最小实现，再跑绿。绝不写实现先于测试。

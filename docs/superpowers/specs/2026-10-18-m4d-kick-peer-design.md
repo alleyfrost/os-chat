@@ -40,11 +40,11 @@
 **理由**：用户选择（终审 I6 裁决）。与现有「退出圈子」按钮的 owner-only 权限模型不同——kick 是对等关系，不依赖 owner 身份。圈主在这套模型里只是「第一个入网的一台」，不是特权账户；踢掉圈主后圈子仍由剩余成员对等维持，匹配码管理权随之下放（见下）。
 
 **约束**：
-- **自踢拒绝**：调 `DELETE /v1/circles/:nn/devices/:hostname` 且 `:hostname == 自己` → `422 invalid_request`（复用 `ApiError::InvalidRequest` 的 422，与 `rename` 空名同码）。自退走 `/devices/me`，语义不同。
+- **自踢拒绝**：调 `DELETE /v1/circles/:nn/devices/:hostname` 且 `:hostname == 自己` → `422 self_kick`（终审 I5 改判：原稿要复用 `invalid_request`，但客户端文案表只能按 key 选人话，共用一个 key 就会把「你点了自己」报成「服务暂时不可用」。状态码仍是 422，只是换 `ApiError::SelfKick` 变体）。自退走 `/devices/me`，语义不同。
 - **跨圈拒绝**：Bearer token 所属圈 ≠ path 里的 `:network_name` → `401 unauthorized`（与 roster 端点同码，不泄露圈子存在性）。
-- **踢不存在设备**：`:hostname` 不在圈内 → `404 code_not_found`（复用现有 `CodeNotFound` 变体语义）。
+- **踢不存在设备**：`:hostname` 不在圈内 → `404 device_not_found`（终审 I5 改判：同一个 404 折成「匹配码不存在」，对一条根本不传码的路径是答非所问。新增 `ApiError::DeviceNotFound`，状态码仍是 404）。
 
-**权限面放宽（终审 I6）**：既然圈主可被踢，`refresh`/`revoke`（匹配码重刷/作废）若仍锁 owner-only，踢掉 dev-1 后圈子会**孤儿化**——没人能管匹配码。故把 [owner_for_code](../../../crates/intro-svc/src/api.rs#L324) 的 `hostname == "dev-1"` 硬门放宽为「token 属该圈即可」：圈内任意设备可 refresh/revoke，跨圈仍 401（`dev_net != cname` 守卫保留）。这是本次唯一一处动到既有端点鉴权语义的改动，须同步改既有断言「非 owner refresh → 401」的测试为 200（§3.3b）。
+**权限面放宽（终审 I6）**：既然圈主可被踢，`refresh`/`revoke`（匹配码重刷/作废）若仍锁 owner-only，踢掉 dev-1 后圈子会**孤儿化**——没人能管匹配码。故把 [member_for_code](../../../crates/intro-svc/src/api.rs#L328)（原名 `owner_for_code`，放宽后名字要说真话）的 `hostname == "dev-1"` 硬门放宽为「token 属该圈即可」：圈内任意设备可 refresh/revoke，跨圈仍 401（`dev_net != cname` 守卫保留）。这是本次唯一一处动到既有端点鉴权语义的改动，须同步改既有断言「非 owner refresh → 401」的测试为 200（§3.3b）。
 
 ### 2.2 服务端契约
 
@@ -54,14 +54,23 @@
 
 **响应**：
 - 成功：`200 OK { "ok": true }`
-- 自踢：`422 invalid_request`
+- 自踢：`422 self_kick`
 - 跨圈：`401 unauthorized`
-- 踢不存在设备：`404 code_not_found`
+- 踢不存在设备：`404 device_not_found`
 - DB 错误：`500 internal`
 
 **副作用**：删 devices 行 + `UPDATE circles SET roster_version = roster_version + 1`（与 `leave_device` 非 owner 分支同构）。
 
 **为什么不在 URL 里省略 `:network_name`**：token 已含圈归属，但 URL 里的圈名是 REST 语义——与 `/circles/:network_name/roster` 一致，便于审计与路由分组。
+
+**客户端文案（终审 I5）**：[`onboard::friendly_error(status, key)`](../../../crates/osshare/src/onboard.rs) 是按「状态码 + error key」选人话的表（P4 纪律：上游失败翻译成中文，绝不透传 body/status）。kick 原本落在 redeem 那套键上，两句都答非所问，故表里加两行：
+
+| 服务端 | 客户端人话 |
+|--------|-----------|
+| `404 device_not_found` | `user_copy(ShareToken::UnknownPeer)` = 「该设备不在当前圈子里，或已被移出」。**单源**：与局域网面的未知对端共用同一句，测试钉住两处不许漂移 |
+| `422 self_kick` | 「不能把自己移出圈子，要离开请用「退出圈子」」——自踢是用户动作错，不许折叠成「服务暂时不可用」 |
+
+**登记为尾巴（不在本档做）**：既有的 `(422, invalid_request) → 「服务暂时不可用，请稍后重试」` 仍是 `rename`/`create` 空名的兜底。改那个 key 要连带动一条与本档无关、且已被测试钉死的文案，留给下一档。
 
 ### 2.3 app IPC 命令
 
@@ -146,9 +155,9 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 
 - kick 他机：owner 踢 dev-2 → 200，roster 不再含 dev-2，roster_version +1。
 - kick 他机：非 owner 踢 dev-3 → 200（对等可踢）。
-- 自踢：踢自己 → 422 invalid_request。
+- 自踢：踢自己 → 422 self_kick。
 - 跨圈：token 属圈 A，path 是圈 B → 401 unauthorized。
-- 踢不存在：踢 `dev-99` → 404 code_not_found。
+- 踢不存在：踢 `dev-99` → 404 device_not_found。
 - **被踢设备下次 roster poll → 401**（C1 的服务端真相，原稿误写成「名单不含自己」——被踢者 token 已随行删除失效，根本拉不到名单）。dev-2 拿真 token redeem → owner kick dev-2 → dev-2 用其原 token `GET /roster` → 断言 **401**（`device_by_token` 返 None）。这条是 C1 唯一能在离线钉死的前提。
 
 ### 3.2 app commands 测试
@@ -172,7 +181,8 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 
 - 非 owner（dev-2）`POST /v1/circles/:code/refresh` → 现在必须 **200**（放宽：圈内任意设备可管匹配码）。
 - 跨圈 token `refresh` → 仍 401（`dev_net != cname` 守卫保留）。
-- 踢掉 owner dev-1 后，剩余成员仍能 refresh/revoke（不再孤儿化）。既有断言「非 owner → 401」的旧测试据此改为断言 200。
+- 踢掉 owner dev-1 后，剩余成员仍能 refresh/revoke（不再孤儿化）。既有断言「非 owner → 401」的旧测试据此改为断言 200，并改名 `any_member_refresh_and_revoke_with_token`。
+- 被踢那台的 token 在**每个**鉴权端点都失效：guest 先 `GET /roster` → 200，kick dev-1 后再 `GET /roster` 与 `POST /refresh` 都 → 401（`kicked_victim_token_authenticates_as_401_everywhere`，钉的是 C1 的前提：401 是唯一的被踢信号源）。
 
 ### 3.4 前端 store 测试
 
@@ -248,13 +258,13 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 
 | 文件 | 改动 |
 |------|------|
-| `crates/intro-svc/src/api.rs` | 加 `kick` handler + `DELETE /v1/circles/:nn/devices/:hostname` 路由；**I6**：`owner_for_code` 放宽为「token 属该圈即可」（去掉 `hostname=="dev-1"` 硬门，跨圈 401 守卫保留） |
+| `crates/intro-svc/src/api.rs` | 加 `kick` handler + `DELETE /v1/circles/:nn/devices/:hostname` 路由；**I6**：`owner_for_code` → `member_for_code`，放宽为「token 属该圈即可」（去掉 `hostname=="dev-1"` 硬门，跨圈 401 守卫保留）；**I5**：kick 用 `SelfKick`/`DeviceNotFound` 两个新键 |
 | `crates/intro-svc/src/db.rs` | 加 `kick_device(nn, hostname)`（复用 `leave_device` 非 owner 分支逻辑，但语义独立） |
-| `crates/intro-svc/src/lib.rs` | 注册新路由 |
+| `crates/intro-svc/src/lib.rs` | 注册新路由；**I5**：`ApiError` 加 `DeviceNotFound`（404）与 `SelfKick`（422）两个变体 + `code()`/状态码两处分支 |
 | `crates/intro-svc/tests/circles.rs` | 加 kick 端点测试 + **被踢后原 token GET /roster → 401**（C1 前提）+ **非 owner refresh → 200**（I6，旧「非 owner → 401」断言据此改） |
 | `crates/osnet/src/roster.rs` | **C1**：`RosterSync` 加 `revoked: watch::Sender<bool>` + `revoked_watch()`；poll/seen Err 分支命中 401 → `revoked.send(true)` |
 | `crates/osnet/tests/roster_http.rs` | **C1**：owner kick guest → guest `revoked_watch()` 5s 内 `true`；反向不踢恒 `false` |
-| `crates/osshare/src/onboard.rs` | 加 `kick(dir, hostname)` 封装 DELETE |
+| `crates/osshare/src/onboard.rs` | 加 `kick(dir, hostname)` 封装 DELETE；**I5**：`friendly_error` 表加 `(404, device_not_found)`/`(422, self_kick)` 两行；**I6**：更正「`current_code` 是 owner 语义」的注释——组员没码是数据缺口不是权限缺口 |
 | `crates/app/src/commands.rs` | 加 `circle_kick` IPC 命令（返 `Vec<PeerDto>`，内联 `roster_refresh` 三步）；**I4**：更正 doc——回包是当下快照可能仍含被踢者，即时收敛靠前端乐观移除 |
 | `crates/app/src/lib.rs` | 注册 `circle_kick` invoke_handler |
 | `crates/app/src/supervisor.rs` | 加 `EV_KICKED` 常量 + **revoked watch 任务**（订阅 `roster.revoked_watch()`，**只持 Receiver 不持 Arc<RosterSync>**——I2；装配成功后 spawn）+ 抽出 `teardown_plane_and_osnet` 共用函数；`kicked_judge` 及其单测下线 |
@@ -263,6 +273,8 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 | `crates/app/ui/src/state.js` | 加 `kicked` 字段 + `setKicked` mutator + **`removePeer(s, hostname)`**（乐观移除）+ **`applyKicked(s, nn)`**（清 peers/inbox/outbox/active，回未入网态） |
 | `crates/app/ui/src/Scene.vue` | `onNodeMenu` 圈子设备非本机追加「移出圈子」项 |
 | `crates/app/ui/src/App.vue` | 顶部 banner 加 `state.kicked` 分支 + 「我知道了」按钮 |
+| `crates/app/src/commands.rs` · `crates/app/src/lan/mod.rs` | **I6 文案诚实性**：两道匹配码门的拒绝句去掉「不是圈主 / 只有圈主能邀请」这种身份理由（服务端已不这么判），改说「这台设备上没有保存匹配码」；常量随机制改名 `NO_LOCAL_CODE` / `NO_LOCAL_CODE_INVITE` |
+| `crates/app/ui/src/Scene.vue` · `ipc.js` | **I4/I6 注释更正**：`circleKick` 回包是「当下」不是「踢后」快照；刷新匹配码的 `v-if` 门是「本机有没有码」，不是「圈主门」 |
 
 ## 8. 验收门
 
@@ -271,4 +283,6 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 - `cargo test -p app` 绿（含 circle_kick 成功/失败/无 Hub 三条；`kicked_judge` 单测随机制删除）。
 - `node --test crates/app/ui/test/*.test.js` 绿（含 kickPeer 乐观移除 + applyKicked 清集合 + EV_KICKED 订阅）。
 - **真机回归（C1 唯一验收门）**：手机踢电脑成功（电脑节点消失），电脑下次 poll/seen 撞 401 → `revoked` 置真 → 自动退圈 + 人话 banner。C1 是跨进程协议失效，**离线全绿不代表修对**。
-- 跨圈与自踢拒绝按预期返 4xx；踢 owner dev-1 后剩余成员仍可 refresh/revoke。
+- `cargo test -p osshare` 绿（含 kick 的两条专属人话：`device_not_found` 单源、`self_kick` 不折叠成兜底句）。
+- 跨圈与自踢拒绝按预期返 4xx（`401 unauthorized` / `422 self_kick`）；踢 owner dev-1 后剩余成员仍可 refresh/revoke。
+- **I6 的已知残余（登记，不在本档解）**：`current_code` 只在 create/redeem 那一次落盘，组员盘上本来就没有码。放宽服务端权限面之后，「任何一台有码的设备都能刷」在 UI 上仍然只有创建那台做得到——要让组员也能刷，得把码随 roster 下发，那是 wire 契约 + VPS 重部署，独立一档。
