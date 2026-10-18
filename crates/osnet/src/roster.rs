@@ -121,7 +121,9 @@ impl RosterSync {
                 // 节流：距上次放行不足 min_interval → 先睡到窗口结束再回顶部复查。
                 // 这一觉只等不发，所以「放大上界 = 每窗口一次」和「唤醒不丢」同时成立；
                 // 连点 poll_now 时多余的 permit 也只会反复缩短这一觉，不会多拉一次。
-                let last = *self.last_wake.lock().unwrap();
+                // PC-4：中毒锁不 panic（同 app/state.rs 的 lock() 口径：取回 inner 继续读状态）。
+                // 轮询循环是常驻任务，一次 panic 在别处留下中毒锁后会让 60s 名单更新永久卡死。
+                let last = *self.last_wake.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(gap) = last.map(|t| self.min_interval.saturating_sub(t.elapsed())) {
                     if !gap.is_zero() {
                         tokio::select! {
@@ -131,7 +133,7 @@ impl RosterSync {
                         continue;
                     }
                 }
-                *self.last_wake.lock().unwrap() = Some(Instant::now());
+                *self.last_wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 match self.poll_once().await {
                     Ok(changed) => {
                         failed_rounds = 0;
