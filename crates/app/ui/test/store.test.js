@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { createStore } from '../src/store.js'
 import {
   EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE,
-  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE,
+  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED,
 } from '../src/ipc.js'
 import { CIRCLE, PEER, IN, OUT, EV, LANPEER, PENDING, INVITE } from './fixtures.js'
 
-const ALL_EVENTS = [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE]
+const ALL_EVENTS = [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED]
 
 function fakeIpc(over = {}) {
   const handlers = {}
@@ -37,6 +37,8 @@ function fakeIpc(over = {}) {
     lanAcceptPending: () => Promise.resolve(null),
     lanRejectPending: () => Promise.resolve(null),
     lanInvite: () => Promise.resolve(null),
+    // M4d：踢人默认回「踢后剩余名单」——dev-2 还在、被踢的那台不在。各 kick 测试按需要覆写。
+    circleKick: () => Promise.resolve([PEER('dev-2')]),
     on: (name, handler) => {
       handlers[name] = handler
       return Promise.resolve(() => {})
@@ -45,7 +47,7 @@ function fakeIpc(over = {}) {
   return { ipc: Object.assign(ipc, over), handlers }
 }
 
-test('start()：一次拉齐四张表并绑定八个事件名', async () => {
+test('start()：一次拉齐四张表并绑定九个事件名', async () => {
   const { ipc, handlers } = fakeIpc()
   const s = createStore(ipc)
   await s.start()
@@ -172,23 +174,23 @@ test('createCircle 成功后补拉三张表，事件监听只注册一次', asyn
   })
   const s = createStore(ipc)
   await s.start()
-  assert.equal(onCalls, 8)
+  assert.equal(onCalls, 9)
   await s.createCircle('阿桃')
-  assert.equal(onCalls, 8, '重新 start 只补拉，不重复绑监听')
+  assert.equal(onCalls, 9, '重新 start 只补拉，不重复绑监听')
   assert.equal(s.state.circle.joined, true)
   assert.equal(s.state.inbox.length, 1)
   assert.equal(s.state.outbox.length, 1)
   await s.joinCircle('ABCDEF', '阿桃')
-  assert.equal(onCalls, 8)
+  assert.equal(onCalls, 9)
   handlers[EV_INBOX](IN('i5', 'dev-9', 500))
   assert.equal(s.state.inbox.length, 2)
 })
 
-// 八条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
+// 九条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
 // 若第一条的 reject 把整个绑定块打断：后面的监听永远绑不上、booted 永远不为真
 // （App.vue 就永久停在「加载中…」）、而下一次 start() 也不会再补绑——跳过判断只认「进过这个块」，
 // 不认「那一条到底绑成了没有」。
-// 这一条钉住三件事：start() 不 reject；八条里绑成了后面七条；booted 只取决于 circle_status。
+// 这一条钉住三件事：start() 不 reject；九条里绑成了后面八条；booted 只取决于 circle_status。
 // 第二次 start() 只补那失败的一条，已绑成的不许绑第二次（注意 5：start 可重复，且监听不重播）。
 // 绑定失败不写 notice——裁决 K 同一条口径：后台路径不出错误框，重试留给下一次 start。
 test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在下一次 start 补绑', async () => {
@@ -207,11 +209,11 @@ test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在
   const s = createStore(ipc)
   await s.start()
   assert.equal(s.state.booted, true, 'booted 只认 circle_status 成功，不认监听绑定')
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE], '第一条失败不许把后面七条一起带走')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED], '第一条失败不许把后面八条一起带走')
   assert.equal(s.state.notice, null, '绑定失败是后台路径，不糊错误框（裁决 K）')
 
   await s.start()
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的七条不许出现第二次')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的八条不许出现第二次')
 })
 
 test('send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新', async () => {
@@ -729,3 +731,46 @@ test('shareSend 对着不在名单的目标：一句门，一条都不发', asyn
   assert.deepEqual(sent, [])
   assert.equal(s.state.notice, '那台设备已经不在了，请重新选一台')
 })
+
+// —— M4d 踢人（spec §2.5 / §3.4）。kickPeer 用回包（已是踢后最新名单）直接 applyPeers，
+// **不**再调 refreshPeers——circle_kick 内部已做 roster.poll_now()，前端二次刷新是多余的一趟。
+
+test('kickPeer 成功：circleKick 的 hostname 出界、回包名单就地替换、不二次刷新', async () => {
+  const seen = []
+  let refreshCalls = 0
+  const { ipc } = fakeIpc({
+    circleKick: (host) => { seen.push(host); return Promise.resolve([PEER('dev-2'), PEER('dev-4')]) },
+    rosterRefresh: () => { refreshCalls++; return Promise.resolve([PEER('dev-2', { unread: 4 })]) },
+  })
+  const s = createStore(ipc)
+  await s.start() // 默认名单只有 dev-2
+  const ok = await s.kickPeer('dev-9')
+  assert.equal(ok, true, '返回值可判定——菜单项可据此收尾')
+  assert.deepEqual(seen, ['dev-9'], '被踢 hostname 原样出界')
+  assert.deepEqual(s.state.peers.map((p) => p.hostname), ['dev-2', 'dev-4'], '回包即最新名单，就地换')
+  assert.equal(refreshCalls, 0, 'kickPeer 不再调 roster_refresh：命令回包已经是真相，二次刷新是多余一趟')
+  assert.equal(s.state.notice, null)
+})
+
+test('kickPeer 失败：人话进 notice，名单不动', async () => {
+  const { ipc } = fakeIpc({
+    circleKick: () => Promise.reject('这台设备没有把它移出的权限'),
+  })
+  const s = createStore(ipc)
+  await s.start() // 拉到默认名单 [dev-2]
+  const ok = await s.kickPeer('dev-9')
+  assert.equal(ok, false)
+  assert.equal(s.state.notice, '这台设备没有把它移出的权限')
+  assert.deepEqual(s.state.peers.map((p) => p.hostname), ['dev-2'], '失败不动名单：拿假成功刷新界面就是撒谎')
+})
+
+test('EV_KICKED → state.kicked.networkName：专用通道不被 notice 串台', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.kicked, null, '起态没有被踢')
+  handlers[EV_KICKED]('oschat-7f3a')
+  assert.deepEqual(s.state.kicked, { networkName: 'oschat-7f3a' })
+  assert.equal(s.state.notice, null, '被踢走 kicked，不写 notice——两条 UI 路径分得开（spec §2.4）')
+})
+

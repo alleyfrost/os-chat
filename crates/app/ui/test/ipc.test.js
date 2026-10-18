@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, PAGE } from '../src/ipc.js'
+import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, PAGE } from '../src/ipc.js'
 
 // Task 5 那张表的前端镜像：命令名 + JS 键逐字钉死。
 // 这条测试是整个前端的契约门——键名拼错在运行期只会变成「参数缺失」，
@@ -138,4 +138,22 @@ test('codeRefresh 的命令名与入参键逐字对齐', async () => {
   })
   await ipc.codeRefresh()
   assert.deepEqual(calls, [['code_refresh', {}]])
+})
+
+// M4d：踢人命令名与入参键逐字对齐 commands.rs 的 circle_kick（参数 hostname；回包 = 最新名单 Vec<PeerDto>）。
+// 键拼错的后果同第一条评论：Rust 侧 hostname 非 Option，缺键直接是 IPC 报错，但拼成 host 这类近义
+// 才会静默——这条把它钉成 { hostname }，与 lan_* 那族的 { host } 区分开（踢的是圈子 roster，不是局域网好友）。
+test('circleKick 的命令名与入参键逐字对齐', async () => {
+  const calls = []
+  const ipc = makeIpc({
+    invoke: (cmd, args) => { calls.push([cmd, args]); return Promise.resolve([]) },
+    listen: () => Promise.resolve(() => {}),
+  })
+  await ipc.circleKick('dev-2')
+  assert.deepEqual(calls, [['circle_kick', { hostname: 'dev-2' }]])
+})
+
+// M4d：被踢专用事件名逐字对齐 supervisor 的 EV_KICKED（'circle:kicked'）。
+test('EV_KICKED 事件名逐字对齐 supervisor', () => {
+  assert.equal(EV_KICKED, 'circle:kicked')
 })

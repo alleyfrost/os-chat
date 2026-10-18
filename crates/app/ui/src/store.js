@@ -5,7 +5,7 @@
 import { reactive, watch } from 'vue'
 import {
   EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE,
-  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE,
+  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED,
 } from './ipc.js'
 import * as S from './state.js'
 
@@ -15,7 +15,7 @@ export function createStore(ipc) {
   // 绑成功的事件名才进集合，于是下一次 start() 只补没绑成的那几条（注意 5：start 可重复）。
   const boundEvents = new Set()
 
-  // 八个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
+  // 九个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
   const listeners = [
     [EV_PEERS, (p) => S.applyPeers(state, p)],
     [EV_INBOX, (p) => {
@@ -36,6 +36,9 @@ export function createStore(ipc) {
     [EV_LAN, (p) => S.upsertLanDevice(state, p)],
     [EV_LAN_PENDING, (p) => S.pushPending(state, p)],
     [EV_LAN_INVITE, (p) => S.setInvite(state, p)],
+    // M4d：被踢专用通道（payload = 裸 network_name）。落 kicked 而非 notice——后端主动通知与
+    // 用户动作失败是两条 UI 路径（spec §2.4）。顶栏 banner 读 state.kicked，点「我知道了」清位。
+    [EV_KICKED, (nn) => S.setKicked(state, nn)],
   ]
 
   // 每条监听独立 try/catch：ipc.on 是跨界调用，任何一条都可能 reject。
@@ -262,6 +265,14 @@ export function createStore(ipc) {
     async refreshPeers() {
       const r = await attempt(() => ipc.rosterRefresh())
       if (r.ok && r.value) S.applyPeers(state, r.value)
+    },
+    // M4d：把圈内一台对等设备移出圈子。circle_kick 的**回包就是最新名单**（Vec<PeerDto>），
+    // 所以成功后直接 applyPeers——不再调 refreshPeers 二次拉 roster（那是第二处真相、第二次 IPC，
+    // 而且和回包赛跑）。失败文案由 attempt 写进 notice（裁决 3：一处动作一处文案）。
+    async kickPeer(hostname) {
+      const r = await attempt(() => ipc.circleKick(hostname))
+      if (r.ok && r.value) S.applyPeers(state, r.value)
+      return r.ok
     },
     // M5：开面板 = 双写「目标 + 来源面」。两面统一都 pull——LAN 会话的收件行虽由
     // accept 事件与共泵维护，Lagged 的兜底口径不分面（一次静默重取换两面同一条规则）。

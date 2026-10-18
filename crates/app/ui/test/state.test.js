@@ -6,7 +6,7 @@ import {
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
-  popoverVisible, shouldSendOnEnter,
+  popoverVisible, shouldSendOnEnter, setKicked,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -430,3 +430,19 @@ test('shouldSendOnEnter：IME 组态期不发；老 Chrome 的 229 不发；meta
   // Shift+Enter 也不发（让用户能手动换行）
   assert.equal(shouldSendOnEnter({ isComposing: false, keyCode: 13, metaKey: true, shiftKey: true }), false, 'Shift+Cmd+Enter 不发：Shift 是手动换行的信号')
 })
+
+// —— M4d 被踢感知（spec §2.5）：state.kicked 是顶栏 banner 的唯一真相位。
+// 它不进 notice（notice 是用户动作失败的通道，被踢是后端主动通知，两条 UI 路径要能分开）。
+
+test('initialState 带 kicked: null（M4d：被踢 banner 位，起态没有）', () => {
+  assert.equal(initialState().kicked, null, '没被踢就是 null，banner 不占场')
+})
+
+test('setKicked 存成 { networkName } 对象，null 清位（M4d）', () => {
+  const s = initialState()
+  setKicked(s, 'oschat-7f3a')
+  assert.deepEqual(s.kicked, { networkName: 'oschat-7f3a' }, 'EV_KICKED 的 payload 是裸 network_name 字符串，reducer 包成 banner 要的形')
+  setKicked(s, null)
+  assert.equal(s.kicked, null, '点「我知道了」调 setKicked(s, null) 即清——单一 mutator，不另造 clearKicked')
+})
+

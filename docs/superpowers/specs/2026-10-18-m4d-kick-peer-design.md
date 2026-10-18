@@ -40,7 +40,7 @@
 **理由**：用户选择。与现有「退出圈子」按钮的 owner-only 权限模型不同——kick 是对等关系，不依赖 owner 身份。
 
 **约束**：
-- **自踢拒绝**：调 `DELETE /v1/circles/:nn/devices/:hostname` 且 `:hostname == 自己` → `400 invalid_request`。自退走 `/devices/me`，语义不同。
+- **自踢拒绝**：调 `DELETE /v1/circles/:nn/devices/:hostname` 且 `:hostname == 自己` → `422 invalid_request`（复用 `ApiError::InvalidRequest` 的 422，与 `rename` 空名同码）。自退走 `/devices/me`，语义不同。
 - **跨圈拒绝**：Bearer token 所属圈 ≠ path 里的 `:network_name` → `401 unauthorized`（与 roster 端点同码，不泄露圈子存在性）。
 - **踢不存在设备**：`:hostname` 不在圈内 → `404 code_not_found`（复用现有 `CodeNotFound` 变体语义）。
 
@@ -52,7 +52,7 @@
 
 **响应**：
 - 成功：`200 OK { "ok": true }`
-- 自踢：`400 invalid_request`
+- 自踢：`422 invalid_request`
 - 跨圈：`401 unauthorized`
 - 踢不存在设备：`404 code_not_found`
 - DB 错误：`500 internal`
@@ -148,7 +148,7 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 
 - kick 他机：owner 踢 dev-2 → 200，roster 不再含 dev-2，roster_version +1。
 - kick 他机：非 owner 踢 dev-3 → 200（对等可踢）。
-- 自踢：踢自己 → 400 invalid_request。
+- 自踢：踢自己 → 422 invalid_request。
 - 跨圈：token 属圈 A，path 是圈 B → 401 unauthorized。
 - 踢不存在：踢 `dev-99` → 404 code_not_found。
 - 被踢设备下次 roster poll：拉到的名单不再含自己，version 已 bump。
@@ -176,7 +176,7 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 - 手机踢电脑：手机长按电脑节点 → 移出圈子 → 电脑节点消失。
 - 电脑感知被踢：电脑收到 roster poll → 名单不再含自己 → 自动退圈 + 人话提示。
 - 跨圈拒绝：用另一圈的 token 踢 → 401。
-- 自踢拒绝：踢自己 → 400。
+- 自踢拒绝：踢自己 → 422。
 
 ## 4. 安全
 

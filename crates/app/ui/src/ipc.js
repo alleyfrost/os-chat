@@ -12,6 +12,8 @@ export const EV_CIRCLE = 'circle:changed'
 export const EV_LAN = 'lan:device'
 export const EV_LAN_PENDING = 'lan:pending'
 export const EV_LAN_INVITE = 'lan:invite'
+// M4d：被踢专用通道（与 supervisor 的 EV_KICKED 逐字同）。payload = 被移出的 network_name 字符串。
+export const EV_KICKED = 'circle:kicked'
 
 // spec §7 的分页口径。与 Rust 侧 `commands::PAGE` 同值——两边各自单源会漂移，
 // 所以这条常量只被 ipc.js 导出一次，测试逐字钉住（ipc.test.js 第二条）。
@@ -24,6 +26,8 @@ export function makeIpc({ invoke, listen }) {
     joinCircle: (code, displayName) => invoke('join_circle', { code, displayName }),
     renameDevice: (displayName) => invoke('rename_device', { displayName }),
     leaveCircle: () => invoke('leave_circle', {}),
+    // M4d：把圈内另一台设备移出圈子（对等可踢）。回包 = 踢后最新名单 Vec<PeerDto>，与 peers 同形。
+    circleKick: (hostname) => invoke('circle_kick', { hostname }),
     // M3b 登记项 3：圈主刷新匹配码（回包 = 最新 circle_status，与 rename_device 同形）
     codeRefresh: () => invoke('code_refresh', {}),
     rosterRefresh: () => invoke('roster_refresh', {}),

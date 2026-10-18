@@ -17,6 +17,9 @@ export function initialState() {
     booted: false,
     notice: null,
     banner: false,
+    // M4d：被踢 banner 位（spec §2.5）。`{ networkName } | null`——顶栏显示「你已被移出圈子 {networkName}」。
+    // 独立于 notice：被踢是后端主动通知、不是用户动作失败，两条 UI 路径要分得开（EV_KICKED → 这里）。
+    kicked: null,
     // M5：径向场景本身就是「全部」视图。active 是**面板的目标**，起态 null = 抽屉关着；
     // ALL 常量只剩 timeline(ALL) 的显式调用方（测试与旧分支），没有任何界面起于它。
     active: null,
@@ -238,6 +241,12 @@ export function setActivePeer(s, host, source) {
 
 export function setNotice(s, msg) {
   s.notice = msg ?? null
+}
+
+// M4d：被踢 banner 的唯一 mutator（spec §2.5）。EV_KICKED 的 payload 是裸 network_name 字符串，
+// 这里包成 banner 要的 { networkName }；传 null（点「我知道了」）即清位。单一入口，不另造 clearKicked。
+export function setKicked(s, networkName) {
+  s.kicked = networkName == null ? null : { networkName }
 }
 
 // 会话流：收件 + 发件按时间升序合成。没 sentAt 的发件项一律排到最后——
