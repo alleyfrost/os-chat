@@ -502,9 +502,10 @@ pub async fn rename_device(
     Ok(dto)
 }
 
-/// 退出圈子：DELETE intro-svc /v1/devices/me → 删 oschat.toml → 停 plane + osnet。
-/// 不调 supervisor::shutdown（它置 shutting_down 永久关门）。用 take_for_shutdown 拿到
-/// plane + hub，自己停——之后 app 回到未入网态，用户可重新创建/加入圈子。
+/// 退出圈子：DELETE intro-svc /v1/devices/me（`onboard::leave` 成功即删 oschat.toml）→ 拆 plane + osnet。
+/// 拆机走 `supervisor::teardown_plane_and_osnet`（与被踢路径共用同一拆解次序），它内部
+/// 清 last_error + 撤常驻通知 + 发 `circle:changed`；本命令再取一次同形 DTO 回给前端就地更新顶栏。
+/// **不**调 `supervisor::shutdown`（那置 shutting_down 永久关门，退圈后还要能重新入网）。
 #[tauri::command]
 pub async fn leave_circle(
     state: State<'_, AppState>,
@@ -517,33 +518,8 @@ pub async fn leave_circle(
         // API 失败仍然继续拆除本地——用户要退圈的意图明确，不能因为网络不通就拦住
         tracing::warn!("退圈 API 失败，继续拆除本地: {msg}");
     }
-    // 拆 plane + osnet（与 shutdown 同构，但不置 shutting_down）
-    let taken = state.take_for_shutdown();
-    if let Some((plane, hub)) = taken {
-        if let Some(p) = plane {
-            p.stop();
-        }
-        match Arc::try_unwrap(hub) {
-            Ok(h) => {
-                if let Err(e) = osshare::plane::stop_osnet(h.osnet).await {
-                    tracing::warn!("退圈数据面收尾未成功: {}", osshare::plane::friendly_osnet(&e, "本机"));
-                }
-            }
-            Err(held) => {
-                let osnet = held.osnet.clone();
-                drop(held);
-                if let Err(e) = osshare::plane::stop_osnet(osnet).await {
-                    tracing::warn!("退圈降级收尾未成功: {}", osshare::plane::friendly_osnet(&e, "本机"));
-                }
-            }
-        }
-    }
-    state.set_error(None);
-    // M3b（spec §3 调用点 2）：退圈后常驻通知必须翻掉、服务从 dumpsys 里消失（U57 量这条）。
-    crate::platform::set_keep_alive(&handle, false);
-    let dto = circle_status_of(&state).await;
-    let _ = handle.emit(crate::supervisor::EV_CIRCLE, &dto);
-    Ok(dto)
+    supervisor::teardown_plane_and_osnet(&state, &handle).await;
+    Ok(circle_status_of(&state).await)
 }
 
 /// 圈主刷新匹配码：`osshare::onboard::refresh_code`（POST 当前码/refresh → 新码落盘）

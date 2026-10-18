@@ -444,32 +444,23 @@ async fn relaunch_lan(state: AppState, handle: AppHandle) {
     }
 }
 
-/// `RunEvent::Exit` 的收尾。**次序不许调换**：plane（outbox→server→prune）先，数据面后。
-/// 调用方负责不在 runtime 上下文里等它（裁决 B 的独立线程 + `recv_timeout`）。
-pub async fn shutdown(state: AppState) {
-    // 收尾一旦开跑，重试环/命令再进的 bootstrap 必须永久关门，否则会在 3s 窗口里把数据面重新装配起来。
-    // 必须是第一条语句：早退（无事可做）同样算收尾开跑。
-    state.begin_shutdown();
-    // M5 退出告别：广播 Bye（try_send 同步，不占 3s 兜底的额度）。
-    // 放在 take_for_shutdown 早退**之前**：launch 次序里 LAN 先于圈子装配，
-    // 「LAN 起来了但没入圈」的中间态从没装过 Hub——照样该说再见。
-    if let Some(lan) = state.lan() {
-        lan.bye();
-    }
-    let taken = state.take_for_shutdown();
-    let Some((plane, hub)) = taken else { return };
+/// 拆掉 plane + osnet 的共用核心：`take_for_shutdown` 取走 hub+plane 两个槽 → plane 先停
+/// （outbox→server→prune 固定次序不许调换）→ `Arc::try_unwrap(hub)` 交出唯一一份 osnet 交 `stop_osnet`。
+/// 不置 shutting_down、不清 last_error、不发事件——那些是各自调用方的事（进程退出 vs 退圈/被踢各不同）。
+/// try_unwrap 失败不是极窄竞态：`send_file` 的 `Job::file` 哈希阶段（百 MB 量级 ≈ 亚秒到秒级）全程持有 Arc<Hub>
+/// （传输阶段不持有——泵只持内层 Arc）。后果被夹住：plane 已先停、调用方各有兜底（退出走 SHUTDOWN_TIMEOUT=3s 截断、
+/// 进程随即退出由 OS 回收；退圈/被踢降级为「仍共享→停引擎」）。绝不 panic。
+async fn stop_plane_and_osnet(state: &AppState) {
+    let Some((plane, hub)) = state.take_for_shutdown() else { return };
     if let Some(p) = plane {
         p.stop();
     }
     match Arc::try_unwrap(hub) {
         Ok(h) => {
             if let Err(e) = stop_osnet(h.osnet).await {
-                tracing::warn!("退出收尾未成功: {}", friendly_osnet(&e, "本机"));
+                tracing::warn!("数据面收尾未成功: {}", friendly_osnet(&e, "本机"));
             }
         }
-        // 不是极窄竞态：`send_file` 的 `Job::file` 哈希阶段（百 MB 量级 ≈ 亚秒到秒级）全程持有 Arc<Hub>
-        // （传输阶段不持有——泵只持内层 Arc）。后果被三层夹住：数据面已先停、SHUTDOWN_TIMEOUT=3s 截断收尾、
-        // 进程随即退出由 OS 回收。绝不 panic——进程正要退出。
         Err(held) => {
             // 兜底：交出 Hub 里那份 osnet 的一次引用，由 stop_osnet 自己判「独占→完整 stop / 仍共享→停引擎」。
             tracing::warn!("Hub 仍被命令持有，数据面收尾降级");
@@ -480,6 +471,33 @@ pub async fn shutdown(state: AppState) {
             }
         }
     }
+}
+
+/// 退圈 / 被踢共用的完整收尾（spec §2.4、§7）：拆 plane + osnet → 清 last_error →
+/// 撤常驻通知（与 leave_circle 原那条同：M3b spec §3 调用点）→ 发 `circle:changed`（顶栏回到未入网态）。
+/// `leave_circle`（自退）与 `spawn_kicked_watch`（被踢）都调它——两处各自拆一遍就是两份必然漂移的收尾次序。
+/// 与 `shutdown` 的唯一区别：这里**不**置 shutting_down——退圈/被踢后用户可重新入网，装配门必须留着。
+pub async fn teardown_plane_and_osnet(state: &AppState, handle: &AppHandle) {
+    stop_plane_and_osnet(state).await;
+    state.set_error(None);
+    crate::platform::set_keep_alive(handle, false);
+    emit_event(handle, EV_CIRCLE, crate::commands::circle_status_of(state).await);
+}
+
+/// `RunEvent::Exit` 的收尾。**次序不许调换**：plane（outbox→server→prune）先，数据面后
+/// （两者都进 `stop_plane_and_osnet`，退圈/被踢共用同一拆解）。
+/// 调用方负责不在 runtime 上下文里等它（裁决 B 的独立线程 + `recv_timeout`）。
+pub async fn shutdown(state: AppState) {
+    // 收尾一旦开跑，重试环/命令再进的 bootstrap 必须永久关门，否则会在 3s 窗口里把数据面重新装配起来。
+    // 必须是第一条语句：早退（无事可做）同样算收尾开跑。
+    state.begin_shutdown();
+    // M5 退出告别：广播 Bye（try_send 同步，不占 3s 兜底的额度）。
+    // 放在拆解早退**之前**：launch 次序里 LAN 先于圈子装配，
+    // 「LAN 起来了但没入圈」的中间态从没装过 Hub——照样该说再见。
+    if let Some(lan) = state.lan() {
+        lan.bye();
+    }
+    stop_plane_and_osnet(&state).await;
 }
 
 /// 收尾 spawn 线程的两种结局：预算内完成 vs 超时后 join 等。
