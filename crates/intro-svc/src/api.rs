@@ -523,3 +523,29 @@ pub async fn leave(
     st.db.leave_device(&dev.network_name, &dev.hostname, is_owner).await?;
     Ok(Json(json!({ "ok": true })).into_response())
 }
+
+/// DELETE /v1/circles/{network_name}/devices/{hostname} —— Bearer 设备 token：
+/// 圈内任意设备踢任意他机（spec §2.1 对等可踢，不验 owner 身份）。
+/// 自踢 → 422 invalid_request（自退走 `/devices/me`，语义不同）；
+/// 跨圈 → 401 unauthorized（不泄露圈子存在性）；
+/// 踢不存在 → 404 code_not_found（与 roster handler 同口径）。
+pub async fn kick(
+    State(st): State<AppState>,
+    auth: Auth,
+    Path((nn, hostname)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let Some(dev) = st.db.device_by_token(&auth.token).await? else {
+        return Err(ApiError::Unauthorized);
+    };
+    if dev.network_name != nn {
+        return Err(ApiError::Unauthorized); // 跨圈：与 roster 同码，不泄露圈子存在性
+    }
+    if dev.hostname == hostname {
+        return Err(ApiError::InvalidRequest); // 自踢：422，与 rename 空名同码
+    }
+    let rows = st.db.kick_device(&nn, &hostname).await?;
+    if rows == 0 {
+        return Err(ApiError::CodeNotFound); // 名实不符按不存在
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}

@@ -166,4 +166,33 @@ impl Db {
         tx.commit().await?;
         Ok(())
     }
+
+    /// 删他机设备行并 bump roster_version（kick 端点专用）。
+    /// 与 `leave_device` 非 owner 分支同构：单行 DELETE + version bump。
+    /// rows affected=0 时调用方判 `CodeNotFound`——名实不符按不存在（与 roster 同口径）。
+    /// **不接收 is_owner**：自踢在 handler 层拦（spec §2.1），DB 层只管删他机。
+    pub(crate) async fn kick_device(
+        &self,
+        network_name: &str,
+        hostname: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let res = sqlx::query("DELETE FROM devices WHERE network_name = ? AND hostname = ?")
+            .bind(network_name)
+            .bind(hostname)
+            .execute(&mut *tx)
+            .await?;
+        let rows = res.rows_affected();
+        if rows == 0 {
+            // 不存在不 bump version——避免「踢空气」把对端 roster 拉一遍
+            tx.rollback().await?;
+            return Ok(0);
+        }
+        sqlx::query("UPDATE circles SET roster_version = roster_version + 1 WHERE network_name = ?")
+            .bind(network_name)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
 }

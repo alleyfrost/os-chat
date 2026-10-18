@@ -54,9 +54,14 @@ fn prune_stale_keys(
 /// brief 的 `check(ip, per_min, per_hour) -> bool` 只做「是否放行」；
 /// 时间戳的登记拆到 `record`——三态测试要求 code_used 的重试确认不消耗配额
 /// （见 api.rs `redeem` 注释），check+record 合一无法表达该语义。
+///
+/// `Windows` 抽别名仅为过 clippy `type_complexity`（该嵌套类型正是它建议「拆进 type 定义」的形态），
+/// 语义与逐字内联元组完全一致。
+type Windows = (VecDeque<SystemTime>, VecDeque<SystemTime>);
+
 #[derive(Debug, Clone, Default)]
 pub struct Limiter {
-    inner: Arc<Mutex<HashMap<String, (VecDeque<SystemTime>, VecDeque<SystemTime>)>>>,
+    inner: Arc<Mutex<HashMap<String, Windows>>>,
 }
 
 impl Limiter {

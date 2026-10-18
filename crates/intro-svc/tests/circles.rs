@@ -556,3 +556,104 @@ async fn display_name_control_chars_stripped() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(j["devices"][0]["display_name"], "ab");
 }
+
+// ---- M4d Task 1：kick 端点——圈内对等可踢 + 三态拒绝 ----
+
+#[tokio::test]
+async fn kick_endpoint() {
+    let (a, db) = app().await;
+    // 圈 A：owner(dev-1) + dev-2
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-k1","secret":"s","display_name":"MBA","platform":"macos"}),
+        None,
+    ).await;
+    let code_a = j["code"].as_str().unwrap().to_string();
+    let tok_a1 = j["device"]["device_token"].as_str().unwrap().to_string(); // dev-1
+    let (_, j) = post(
+        &a,
+        &format!("/v1/circles/{code_a}/redeem"),
+        serde_json::json!({"display_name":"Studio","platform":"macos"}),
+        None,
+    ).await;
+    let _tok_a2 = j["device"]["device_token"].as_str().unwrap().to_string(); // dev-2
+
+    // 圈 B：用于跨圈测试
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-k2","secret":"s2","display_name":"Other","platform":"macos"}),
+        None,
+    ).await;
+    let tok_b1 = j["device"]["device_token"].as_str().unwrap().to_string(); // dev-1 of B
+
+    // (1) owner 踢 dev-2 → 200，roster 不再含 dev-2，version +1
+    let v_before = sqlx::query_scalar::<_, i64>(
+        "SELECT roster_version FROM circles WHERE network_name = 'oschat-k1'"
+    ).fetch_one(&db.pool).await.unwrap();
+    let (st, j) = del(&a, "/v1/circles/oschat-k1/devices/dev-2", Some(&tok_a1)).await;
+    assert_eq!(st, StatusCode::OK, "owner kick dev-2: {j}");
+    assert_eq!(j["ok"], true);
+    let v_after = sqlx::query_scalar::<_, i64>(
+        "SELECT roster_version FROM circles WHERE network_name = 'oschat-k1'"
+    ).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(v_after, v_before + 1, "roster_version 必须 +1");
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT hostname FROM devices WHERE network_name = 'oschat-k1'"
+    ).fetch_all(&db.pool).await.unwrap();
+    assert!(!remaining.contains(&"dev-2".to_string()), "dev-2 必须已删除");
+
+    // (2) 非 owner 踢他机：另建一圈，dev-2（非 owner）踢 dev-3 → 200（对等可踢）
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-k3","secret":"s3","display_name":"MBA","platform":"macos"}),
+        None,
+    ).await;
+    let code_c = j["code"].as_str().unwrap().to_string();
+    let tok_c1 = j["device"]["device_token"].as_str().unwrap().to_string(); // dev-1
+    let (_, j) = post(
+        &a,
+        &format!("/v1/circles/{code_c}/redeem"),
+        serde_json::json!({"display_name":"X","platform":"macos"}),
+        None,
+    ).await;
+    let tok_c2 = j["device"]["device_token"].as_str().unwrap().to_string(); // dev-2
+    // dev-3 旁路 INSERT——兑换码一次性（redeem_inner 置 code_state='used'），
+    // 同一 code_c 不能二次 redeem。目标设备只需真实存在于库（与 circle_full_at_254 同款纪律）。
+    sqlx::query(
+        "INSERT INTO devices (network_name, hostname, display_name, platform, virtual_ipv4, device_token, joined_at) VALUES (?,?,?,'macos',?,?,1)",
+    )
+    .bind("oschat-k3")
+    .bind("dev-3")
+    .bind("Y")
+    .bind("10.77.0.4")
+    .bind("seed-dev-3-token")
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    // dev-2（非 owner）踢 dev-3 → 200（对等可踢）
+    let (st, _) = del(&a, "/v1/circles/oschat-k3/devices/dev-3", Some(&tok_c2)).await;
+    assert_eq!(st, StatusCode::OK, "非 owner kick dev-3 必须成功（对等可踢）");
+
+    // (3) 自踢：dev-1 踢自己 → 422
+    let (st, j) = del(&a, "/v1/circles/oschat-k3/devices/dev-1", Some(&tok_c1)).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "自踢必须 422: {j}");
+    assert_eq!(j["error"], "invalid_request");
+
+    // (4) 跨圈：用圈 B 的 token 踢圈 A 的（已不存在的）dev-2 → 401（不泄露圈子存在性）
+    let (st, j) = del(&a, "/v1/circles/oschat-k1/devices/dev-2", Some(&tok_b1)).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "跨圈必须 401: {j}");
+    assert_eq!(j["error"], "unauthorized");
+
+    // (5) 踢不存在：踢 dev-99 → 404
+    let (st, j) = del(&a, "/v1/circles/oschat-k3/devices/dev-99", Some(&tok_c1)).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "踢不存在必须 404: {j}");
+    assert_eq!(j["error"], "code_not_found");
+
+    // (6) 无 token → 401
+    let (st, j) = del(&a, "/v1/circles/oschat-k3/devices/dev-2", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(j["error"], "unauthorized");
+}

@@ -125,6 +125,7 @@ pub fn router_with_config(db: Db, cfg: Config) -> Router {
         .route("/circles/{code}", delete(api::revoke))
         .route("/devices/me/seen", post(api::seen))
         .route("/devices/me", patch(api::rename))
-        .route("/devices/me", delete(api::leave));
+        .route("/devices/me", delete(api::leave))
+        .route("/circles/{network_name}/devices/{hostname}", delete(api::kick));
     Router::new().nest("/v1", routes).with_state(state)
 }
