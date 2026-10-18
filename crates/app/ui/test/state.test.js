@@ -5,7 +5,7 @@ import {
   setOutbox, upsertOutbox, applyOutEvent, progressOf, peerUnread, unreadTotal,
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
-  orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover,
+  orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -379,4 +379,18 @@ test('nodePopover：圈子设备给虚IP+RTT+未读，局域网设备给LAN IP�
   // 局域网设备没 ip 字段 → 也没意义
   assert.equal(nodePopover({ hostname: 'x', source: 'lan', online: true, unread: 0 }, '10.126.10.1'),
     null, 'LAN IP 缺失不画浮层')
+})
+
+// PC-2：Esc 键的多层收口。Scene.vue 的 onKeydown 有两种"开着的浮层"——settings 浮层（组件内 ref）
+// 和抽屉（store.active）。Esc 的语义是"从最上面那层往外收一层"，所以 settings 开着时优先关它；
+// settings 没开才轮到抽屉。两者都没开就返回 null，调用方据此不动 preventDefault（不抢别处的 Esc）。
+// 抽出纯函数的硬动机：Scene.vue 原本 Escape 分支只在 state.active !== null 时动作，settings 浮层开着
+// 且抽屉没开时 Esc 完全不响应——而且更糟的是 onKeydown 顶上 `nodes.value.length === 0` 那条早退
+// 把整段 Escape 拦在节点数为 0（未入网 / 圈友全离线）时彻底走不到，settings 浮层键盘上关不掉。
+test('escapeTarget：settings 开着时返 "settings"，其次 active 非空返 "drawer"，都没开返 null', () => {
+  assert.equal(escapeTarget(true, null), 'settings', 'settings 开着时 Esc 优先关它，不管抽屉开没开')
+  assert.equal(escapeTarget(true, 'dev-2'), 'settings', 'settings 压在抽屉上面：Esc 先关上层')
+  assert.equal(escapeTarget(false, 'dev-2'), 'drawer', 'settings 没开才轮到抽屉')
+  assert.equal(escapeTarget(false, null), null, '都没开 → 返 null，调用方不动 preventDefault')
+  assert.equal(escapeTarget(false, undefined), null, 'undefined 与 null 都算"没开"')
 })

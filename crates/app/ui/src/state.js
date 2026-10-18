@@ -332,6 +332,18 @@ export function cycleIndex(current, total, step) {
   return ((current + step) % total + total) % total
 }
 
+// PC-2：Esc 键的多层收口。settings 浮层压在抽屉之上（DOM 层级与视觉层级都如此），
+// Esc 是"从最上层往外收一层"——settings 开着就先关它，没开才轮到抽屉；都没开返 null，
+// 调用方据此不动 preventDefault（别抢别处的 Esc，比如 ContextMenu 自己接的那条）。
+// 抽出来是因为 onKeydown 顶上 `nodes.length === 0` 那条早退把整段 Escape 走不到：
+// 未入网 / 圈友全离线时节点数是 0，settings 浮层键盘上关不掉——这是它本身的缺陷，
+// 不是抽出来后由调用方绕开就够的，调用方还要把 Escape 分支挪到那条早退**之前**。
+export function escapeTarget(settingsOpen, active) {
+  if (settingsOpen) return 'settings'
+  if (active != null) return 'drawer'
+  return null
+}
+
 // M4c-T4：节点悬停浮层。圈子设备显虚 IP（圈子共享同一个虚 IP，不是 peer 自己的字段），
 // 局域网设备显 LAN IP（节点自带 ip 字段）。RTT 用 rttSubtitle 同一套口径（在线才显）。
 // 返回 null = 没值得显的细节（虚 IP 空 / LAN IP 缺），调用方据此决定要不要画浮层。

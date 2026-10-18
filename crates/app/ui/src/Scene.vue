@@ -11,7 +11,7 @@
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover } from './state.js'
+import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover, escapeTarget } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -79,6 +79,21 @@ function onKeydown(e) {
   const t = e.target
   if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return
   if (state.contextMenu) return // ContextMenu 自己接 Esc
+  // PC-2：Esc 的多层收口要走在 `n === 0` 早退**之前**——未入网 / 圈友全离线时节点数为 0，
+  // settings 浮层开着却关不掉（settings 里那行输入框会先吃掉 Esc，但点开浮层后点别处使 input
+  // 失焦、或没入圈时压根没有 input 焦点，Esc 就落到 onKeydown 这一层）。settings 压在抽屉上面：
+  // 开着就先关它，没开才轮到抽屉；都没开就不动 preventDefault。
+  if (e.key === 'Escape') {
+    const target = escapeTarget(settings.value, state.active)
+    if (target === 'settings') {
+      e.preventDefault()
+      settings.value = false
+    } else if (target === 'drawer') {
+      e.preventDefault()
+      store.closePanel()
+    }
+    return
+  }
   const n = nodes.value.length
   if (n === 0) return
   let step = 0
@@ -98,12 +113,6 @@ function onKeydown(e) {
       if (focusedIndex.value >= 0 && focusedIndex.value < n) {
         e.preventDefault()
         pick(nodes.value[focusedIndex.value])
-      }
-      return
-    case 'Escape':
-      if (state.active !== null) {
-        e.preventDefault()
-        store.closePanel()
       }
       return
     default:
