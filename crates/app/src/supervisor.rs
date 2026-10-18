@@ -74,6 +74,14 @@ pub fn retry_needed(has_hub: bool, error: &Option<String>) -> bool {
     !has_hub && error.is_some()
 }
 
+/// PC-3：LAN 重试判据（纯函数，表见下方测试）。`launch` 只跑一次，`LanService::start` 失败后
+/// `lan_error` 永远不会被清——圈子装配重试环不碰 LAN。一个端口被占、另一个 app 释放掉它，
+/// 那条降级人话就成了假情报，唯一出路是重启程序。重试环每轮再判一次：只在「还没装上」且
+/// 「有过往 LAN 错误」时触发；已装上就绝不碰（不能把活着的 LanService 替换掉）。
+pub fn lan_retry_needed(has_lan: bool, lan_error: &Option<String>) -> bool {
+    !has_lan && lan_error.is_some()
+}
+
 /// M5 启动序（main setup 只 spawn 这一条 + 重试环）：
 /// 开库（恢复事实在这里发）→ 起 LanService（失败=降级，不拦圈子装配）→ bootstrap。
 /// 启动扫描不在这里：它归前端（F-1，store.js bootLanScan），后端发 scan 既没有 UI 信号又会双广播。
@@ -378,6 +386,10 @@ fn spawn_lan_pump(handle: AppHandle, mut rx: broadcast::Receiver<LanEvent>, stor
 }
 
 /// 重试环：进程活多久跑多久。`retry_needed` 是它的唯一判据（Step 1 有表）。
+/// PC-3：同一条环也判 LAN 重试。`launch` 只跑一次，`LanService::start` 失败后 `lan_error`
+/// 永远不清——圈子装配重试不碰 LAN。端口被占又释放掉后，那条降级人话就成了假情报，
+/// 唯一出路曾是重启程序。现在每轮也判 `lan_retry_needed`：命中就再试一次 `LanService::start`，
+/// 成功就装槽 + 起泵 + 同步身份 + 清 lan_error + 发 circle:changed（让前端看到降级人话消失）。
 pub fn spawn_retry_loop(state: AppState, handle: AppHandle) {
     tokio::spawn(async move {
         loop {
@@ -387,8 +399,49 @@ pub fn spawn_retry_loop(state: AppState, handle: AppHandle) {
             if retry_needed(has_hub, &err) {
                 bootstrap(state.clone(), handle.clone()).await;
             }
+            // PC-3：LAN 重试与圈子重试在同一条环上各自判、各自做。两条互不阻塞：
+            // LAN 起不来不拦圈子装配（spec §9）；圈子失败也不拦 LAN 重试（端口可能已释放）。
+            if lan_retry_needed(state.has_lan(), &state.lan_error()) {
+                relaunch_lan(state.clone(), handle.clone()).await;
+            }
         }
     });
+}
+
+/// PC-3：LAN 的重试体（`launch` 那半的复刻，但不重开 Store——Store 在 `launch` 已开）。
+/// 成功路径与 `launch` 完全同次序：install_lan → 起 pump → set_identity → 清 lan_error →
+/// 发 `circle:changed`（lan_error 随 CircleDto 出界，前端看到降级人话消失）。
+/// 失败路径只更新 `lan_error`（同一句文案），不发 `circle:changed`——避免每 15s 在屏幕上闪一下。
+/// 不发 `EV_LAN` / `EV_LAN_PENDING` / `EV_LAN_INVITE`：成功后第一帧 Device 事件会自然到，
+/// 前端要主动扫的话有自己的 `lan_scan` 出口（spec §7「不设独立扫描事件」）。
+async fn relaunch_lan(state: AppState, handle: AppHandle) {
+    let dir = state.dir();
+    let Some(store) = state.store() else {
+        // Store 都没开起来，这次进程的本分就是提示圈子库打开失败，LAN 重试无意义。
+        return;
+    };
+    match LanService::start(&dir, store.clone()).await {
+        Ok(lan) => {
+            state.install_lan(lan.clone());
+            spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
+            if let LoadOutcome::Ok(c) = load_config(&dir).await {
+                lan.set_identity(&c.hostname, &c.display_name);
+            }
+            // 清 lan_error 必须在 install_lan 之后：has_lan 现在才翻成 true，下一次环的判据
+            // 走「已装上就不动」分支；不清就每 15s 白起一份 LanService（旧的还被 Arc 持着，会撞端口）。
+            state.set_lan_error(None);
+            emit_event(
+                &handle,
+                EV_CIRCLE,
+                crate::commands::circle_status_of(&state).await,
+            );
+        }
+        Err(e) => {
+            // 上游原文只进日志；出界的 lan_error 仍是那一句表驱动文案（F-4 的同一条口径）。
+            tracing::warn!("局域网重试未就绪: {e}");
+            state.set_lan_error(Some(LAN_NOT_READY.to_string()));
+        }
+    }
 }
 
 /// `RunEvent::Exit` 的收尾。**次序不许调换**：plane（outbox→server→prune）先，数据面后。
@@ -519,6 +572,18 @@ mod tests {
         assert!(!retry_needed(true, &Some("x".into())), "已就绪但有过往错误：不重试");
         assert!(!retry_needed(false, &None), "未入网：等用户操作，不空转打网络");
         assert!(retry_needed(false, &Some("x".into())), "入网了但装配失败：到点重试");
+    }
+
+    /// PC-3：LAN 重试判据表。`launch` 只跑一次，`LanService::start` 失败后 lan_error 永远不会被清——
+    /// 圈子装配重试环不碰 LAN。一个端口被占、另一个 app 释放掉它，那条降级人话就成了假情报，
+    /// 唯一出路是重启程序。重试环每轮再试一次 LAN：只在「还没装上」且「有过往 LAN 错误」时触发，
+    /// 已装上就绝不碰（不能把活着的 LanService 替换掉）。
+    #[test]
+    fn lan_retry_needed_table() {
+        assert!(!lan_retry_needed(true, &None), "已装上 LAN：不动它");
+        assert!(!lan_retry_needed(true, &Some("x".into())), "已装上但有过往错误：仍不动——错误是陈年的，重装会拆活体");
+        assert!(!lan_retry_needed(false, &None), "没装上但也没过往错误：launch 还没跑过或这次启动没失败过，不空转");
+        assert!(lan_retry_needed(false, &Some("x".into())), "没装上且上次失败了：到点重试，端口可能已释放");
     }
 
     /// F-5：`handle.emit` 对事件名有字符白名单（字母数字与 `-` `/` `:` `_`，tauri 2.12

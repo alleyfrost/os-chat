@@ -140,6 +140,12 @@ impl AppState {
         lock(&self.inner.store).is_some()
     }
 
+    /// PC-3：LAN 装上的查询位（重试环判 `lan_retry_needed` 用，不能直接取 `lan()` 拿 Arc——
+    /// 那会多持一份 Arc 让 LanService 的 stop 路径难做）。
+    pub fn has_lan(&self) -> bool {
+        lock(&self.inner.lan).is_some()
+    }
+
     /// M5 Task 6：LAN 面装槽（起不来就根本不调——None 即降级态）。
     pub fn install_lan(&self, lan: Arc<crate::lan::LanService>) {
         *lock(&self.inner.lan) = Some(lan);
