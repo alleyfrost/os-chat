@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 pub const CONFIG_FILE: &str = "oschat.toml";
 
 /// 落盘的圈子/设备状态。字段名与 intro-svc redeem 响应对齐（`secret` 而非
-/// network_secret，T5 wire 事实）；`current_code` 仅 owner（dev-1）语义有效。
+/// network_secret，T5 wire 事实）；`current_code` 只对** redeem/create 时拿到它的那台设备**有效
+/// （M4d I6：服务端刷新/吊销门已放宽到「圈内成员 + 有效码」，不再认 dev-1 身份；
+/// joiner 落盘置空是因为它兑换掉的是别人的码，不是因为它没权限）。
 #[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
 pub struct SavedConfig {
     pub network_name: String,

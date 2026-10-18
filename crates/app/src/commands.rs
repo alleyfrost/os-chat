@@ -19,7 +19,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::dto::{
     circle_dto, entry, lan_peer_dto, out_row_dto, CircleDto, InboxDto, LanPeerDto, OutDto, PeerDto,
 };
-use crate::lan::{LanService, LAN_NOT_READY, NOT_OWNER_INVITE};
+use crate::lan::{LanService, LAN_NOT_READY, NO_LOCAL_CODE_INVITE};
 use crate::state::{AppState, Hub};
 use crate::supervisor::{self, peers_snapshot, LoadOutcome};
 
@@ -39,10 +39,11 @@ const SAVE_WRITE_FAILED: &str = "没能保存到这个位置，目标位置写�
 // M5 局域网面两句：邀请门（未入圈 ≠ 无匹配码，出路不同）与直发文件源校验。
 const NEED_CIRCLE_FIRST: &str = "你还没加入圈子——先创建或加入一个圈子，才能邀请别人进来";
 const NO_FILE_TO_SEND: &str = "要发送的文件不存在或已被移动，请重新选择";
-// M3b 刷新匹配码的门：成员机拿不到码是产品面缺口登记来的（m3-acceptance.md §6 第 3 项），
-// 出路只能指向圈主的设备——本机没有这个能力，不是网络坏了。
+// M3b 刷新匹配码的门：成员机拿不到码是产品面缺口登记来的（m3-acceptance.md §6 第 3 项）。
+// 缺口是「盘上没有这串码」，不是「身份不够」——M4d I6 后服务端只验 token 归属圈 + 码有效性，
+// 任何一台存着码的设备都能刷；出路因此只能指向另一台设备，而不是本机的某个按钮。
 const NEED_CIRCLE_CODE: &str = "你还没加入圈子——先创建一个圈子，才有匹配码可以给别人";
-const NOT_OWNER_CODE: &str = "这台设备不是圈主，刷不了匹配码——请圈主在他那台设备上点「刷新匹配码」，再把新码告诉你";
+const NO_LOCAL_CODE: &str = "这台设备上没有保存匹配码，刷不了——请在创建这个圈子的那台设备上点「刷新匹配码」，再把新码告诉你";
 // M3c（spec §5.1）：Android 有了「存到手机」这条出口，于是 `save_to`（自定义路径 + 保存面板）
 // 变成桌面专属。这条常量是绕过 UI 直调 IPC 时的兜底门——门留着，只换了句子；
 // 删门等于开一条没人验收的写入路（裁决记在计划 Task 3 Step 5 之后）。
@@ -525,7 +526,8 @@ pub async fn leave_circle(
     Ok(circle_status_of(&state).await)
 }
 
-/// 圈主刷新匹配码：`osshare::onboard::refresh_code`（POST 当前码/refresh → 新码落盘）
+/// 刷新匹配码（M4d I6：圈内任何一台存着码的设备都能刷）：`osshare::onboard::refresh_code`
+/// （POST 当前码/refresh → 新码落盘）
 /// → 回 `circle_status` 同形结果并泵 `circle:changed`，面板上那串码当场换新的。
 /// 门在前的理由与 `lan_invite` 同一条：成员机点了才知道「这台设备没这个能力」，
 /// 比转圈后弹一句 401 人话要便宜。
@@ -580,21 +582,21 @@ fn invite_guard(has_hub: bool, current_code: Option<&String>) -> Option<&'static
     if !has_hub {
         return Some(NEED_CIRCLE_FIRST);
     }
-    current_code.is_none().then_some(NOT_OWNER_INVITE)
+    current_code.is_none().then_some(NO_LOCAL_CODE_INVITE)
 }
 
-/// 刷新匹配码的门，与 `invite_guard` 同形但两句不同的话：邀请那半句的出路是「等圈主把码告诉你」，
+/// 刷新匹配码的门，与 `invite_guard` 同形但两句不同的话：邀请那半句的出路是「等那台有码的设备把码告诉你」，
 /// 刷新这半句得说清「本机没有这个按钮」。合并成一句就给其中一半人指错了路。
 fn code_refresh_guard(has_hub: bool, current_code: Option<&String>) -> Option<&'static str> {
     if !has_hub {
         return Some(NEED_CIRCLE_CODE);
     }
-    current_code.is_none().then_some(NOT_OWNER_CODE)
+    current_code.is_none().then_some(NO_LOCAL_CODE)
 }
 
 /// 匹配码的当下值（邀请帧与刷新门共用）：盘上那份优先，盘读不出来（缺/坏）才退回 Hub 的开机快照。
 /// 盘优先是因为 `code_refresh` 只写盘——`Hub.cfg` 在 `Arc` 里不可变，
-/// 圈主刚刷新过时快照里那个已经是服务端作废的码，发出去对方必撞 404。
+/// 本机刚刷新过时快照里那个已经是服务端作废的码，发出去对方必撞 404。
 fn code_now(loaded: &LoadOutcome, boot: Option<&String>) -> Option<String> {
     match loaded {
         LoadOutcome::Ok(c) => c.current_code.clone(),
@@ -673,7 +675,7 @@ pub async fn lan_reject_pending(state: State<'_, AppState>, id: String) -> Resul
 /// `state.hub()?` 第二次读是竞态兜底（门与拨号之间用户可能恰好退圈）——那句 NET_NOT_READY 成立。
 #[tauri::command]
 pub async fn lan_invite(state: State<'_, AppState>, host: String) -> Result<(), String> {
-    // 码走 `code_now` 而不是快照：圈主在 app 里刷新过之后，快照那个已被服务端作废。
+    // 码走 `code_now` 而不是快照：在 app 里刷新过之后，快照那个已被服务端作废。
     let dir = state.dir();
     let loaded = supervisor::load_config(&dir).await;
     let boot = state.hub().ok().and_then(|h| h.cfg.current_code.clone());
@@ -682,7 +684,7 @@ pub async fn lan_invite(state: State<'_, AppState>, host: String) -> Result<(), 
         return Err(msg.to_string());
     }
     let hub = state.hub()?;
-    let code = code.ok_or_else(|| NOT_OWNER_INVITE.to_string())?;
+    let code = code.ok_or_else(|| NO_LOCAL_CODE_INVITE.to_string())?;
     lan_of(&state)?.invite(&host, hub.cfg.network_name.clone(), code).await
 }
 
@@ -805,41 +807,57 @@ mod tests {
     }
 
     /// M5 T7 邀请门（表驱动，照 onboarding_guard 的钉法）：
-    /// 未入圈=「先加入」另一句（NEED_CIRCLE_FIRST），入圈但无匹配码=NOT_OWNER_INVITE，都有=放行。
+    /// 未入圈=「先加入」另一句（NEED_CIRCLE_FIRST），入圈但无匹配码=NO_LOCAL_CODE_INVITE，都有=放行。
     #[test]
     fn invite_guard_table() {
         assert_eq!(invite_guard(false, Some(&"123456".to_string())), Some(NEED_CIRCLE_FIRST));
         assert_eq!(invite_guard(false, None), Some(NEED_CIRCLE_FIRST), "未入圈先看未入圈——两种缺口的出路不同");
-        assert_eq!(invite_guard(true, None), Some(NOT_OWNER_INVITE));
+        assert_eq!(invite_guard(true, None), Some(NO_LOCAL_CODE_INVITE));
         assert_eq!(invite_guard(true, Some(&"123456".to_string())), None);
-        // 三句 copy 都不许带内部术语；NOT_OWNER_INVITE 必须给出出路（口头告知匹配码）
-        for copy in [NEED_CIRCLE_FIRST, NOT_OWNER_INVITE] {
+        // 三句 copy 都不许带内部术语；NO_LOCAL_CODE_INVITE 必须给出出路（口头告知匹配码）
+        for copy in [NEED_CIRCLE_FIRST, NO_LOCAL_CODE_INVITE] {
             for bad in ["intro", "token", "secret", "oschat.toml", "reqwest"] {
                 assert!(!copy.to_lowercase().contains(bad), "{copy}");
             }
         }
-        assert!(NOT_OWNER_INVITE.contains("匹配码"), "拒绝要带上出路：{NOT_OWNER_INVITE}");
+        assert!(NO_LOCAL_CODE_INVITE.contains("匹配码"), "拒绝要带上出路：{NO_LOCAL_CODE_INVITE}");
+        // M4d（I6）：服务端已不再按「是不是圈主」放行，缺口只是本机盘上没存匹配码。
+        // 理由说成身份就是假话——被踢掉圈主之后，任何拿着码的设备都能邀。
+        assert!(
+            !NO_LOCAL_CODE_INVITE.contains("只有圈主"),
+            "邀请门的理由是「本机没码」不是「身份不够」：{NO_LOCAL_CODE_INVITE}"
+        );
     }
 
     /// M3b 刷新匹配码的门（照 invite_guard 的钉法）：两种缺口的出路不同——
-    /// 未入圈要先去创建/加入，入圈但无码的是成员机，出路在圈主那台设备上。
+    /// 未入圈要先去创建/加入，入圈但无码的是成员机，出路在另一台存着码的设备上。
     #[test]
-    fn code_refresh_guard_splits_no_circle_from_not_owner() {
+    fn code_refresh_guard_splits_no_circle_from_no_local_code() {
         assert_eq!(code_refresh_guard(false, Some(&"123456".to_string())), Some(NEED_CIRCLE_CODE));
         assert_eq!(
             code_refresh_guard(false, None),
             Some(NEED_CIRCLE_CODE),
             "未入圈优先——它连本机是不是成员都还没定，谈不上圈主"
         );
-        assert_eq!(code_refresh_guard(true, None), Some(NOT_OWNER_CODE));
+        assert_eq!(code_refresh_guard(true, None), Some(NO_LOCAL_CODE));
         assert_eq!(code_refresh_guard(true, Some(&"123456".to_string())), None);
-        for copy in [NEED_CIRCLE_CODE, NOT_OWNER_CODE] {
+        for copy in [NEED_CIRCLE_CODE, NO_LOCAL_CODE] {
             for bad in ["intro", "token", "secret", "oschat.toml", "reqwest", "current_code"] {
                 assert!(!copy.to_lowercase().contains(bad), "{copy}");
             }
         }
-        // 拒绝必须给成员机一条出路，且那句出路指向圈主的设备而不是本机的某个按钮。
-        assert!(NOT_OWNER_CODE.contains("圈主"), "拒绝要带上出路：{NOT_OWNER_CODE}");
+        // 拒绝必须给成员机一条出路，且那句出路指向另一台设备而不是本机的某个按钮。
+        assert!(
+            NO_LOCAL_CODE.contains("那台设备"),
+            "拒绝要带上出路，且出路在别的设备上：{NO_LOCAL_CODE}"
+        );
+        // M4d（I6）：刷新门只看手里有没有码——服务端已经不再按 owner 身份放行
+        // （`member_for_code`），所以理由不能写成「你不是圈主所以刷不了」。
+        // 出路仍然指向创建圈子的那台设备：实践上只有它把码落在了盘上。
+        assert!(
+            !NO_LOCAL_CODE.contains("不是圈主"),
+            "刷新门的理由是「本机没码」不是「身份不够」：{NO_LOCAL_CODE}"
+        );
         assert!(NEED_CIRCLE_CODE.contains("创建"), "未入圈的出路是创建或加入：{NEED_CIRCLE_CODE}");
     }
 

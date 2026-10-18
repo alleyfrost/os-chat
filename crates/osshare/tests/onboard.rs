@@ -9,6 +9,8 @@ use osshare::onboard::{
     create_at, epoch_to_rfc3339, friendly_error, gen_network_name, gen_secret, join_at, kick,
     refresh_code, revoke_code,
 };
+use osshare::user_copy;
+use osshare_proto::ShareToken;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -35,6 +37,26 @@ fn error_table_generic_fallback_never_leaks() {
     assert_eq!(friendly_error(500, Some("internal")), "服务暂时不可用，请稍后重试");
     assert_eq!(friendly_error(422, Some("invalid_request")), "服务暂时不可用，请稍后重试");
     assert!(!friendly_error(410, None).contains("internal"));
+}
+
+/// M4d（I5）：kick 的两条失败要说**这个动作自己的**人话。404 原本落到 `code_not_found` 那句
+/// 「匹配码不存在」——踢人这条路上根本没有匹配码，屏幕上是句答非所问；422 自踢原本落到
+/// catch-all「服务暂时不可用」——把用户的操作错误报成服务故障。
+/// 单源断言：「设备不在圈里」与发送路径共用 `user_copy(UnknownPeer)` 那一句，两处不许漂移。
+#[test]
+fn error_table_maps_kick_variants() {
+    assert_eq!(
+        friendly_error(404, Some("device_not_found")),
+        user_copy(ShareToken::UnknownPeer),
+        "踢不存在的设备与发给不在圈里的设备必须是同一句人话（一处文案表，两处不漂移）"
+    );
+    assert_eq!(
+        friendly_error(422, Some("self_kick")),
+        "不能把自己移出圈子，要离开请用「退出圈子」",
+        "自踢是用户动作错，不许折叠成「服务暂时不可用」"
+    );
+    // 404 的匹配码原文案仍归 redeem 路径所有——kick 走专属 key，不动它。
+    assert_eq!(friendly_error(404, Some("code_not_found")), "匹配码不存在，请核对后重试");
 }
 
 #[test]
@@ -374,7 +396,7 @@ async fn kick_deletes_peer_and_keeps_local_config() {
             "DELETE".into(),
             "/v1/circles/oschat-seed0000/devices/dev-99".into(),
             404,
-            "{\"error\":\"code_not_found\"}".into(),
+            "{\"error\":\"device_not_found\"}".into(),
         ),
     ])
     .await;
@@ -404,7 +426,11 @@ async fn kick_deletes_peer_and_keeps_local_config() {
     // 失败路径：404 的人话来自共享文案表，且同样不得删本地配置
     let e = kick(&d, "dev-99").await.unwrap_err().to_string();
     srv.abort();
-    assert_eq!(e, "匹配码不存在，请核对后重试");
+    assert_eq!(
+        e,
+        user_copy(ShareToken::UnknownPeer),
+        "kick 的 404 要说「设备不在圈里」，不是 redeem 的「匹配码不存在」（I5）"
+    );
     assert!(SavedConfig::load(&d).await.is_ok(), "kick 失败同样不得删本地配置");
     std::fs::remove_dir_all(&d).ok();
 }

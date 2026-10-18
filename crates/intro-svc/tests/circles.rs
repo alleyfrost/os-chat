@@ -204,7 +204,7 @@ async fn code_states_not_found_vs_used_vs_expired_are_distinguishable() {
 }
 
 #[tokio::test]
-async fn owner_refresh_and_revoke_with_token() {
+async fn any_member_refresh_and_revoke_with_token() {
     let (a, _db) = app().await;
     let (_, j) = post(
         &a,
@@ -222,7 +222,7 @@ async fn owner_refresh_and_revoke_with_token() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert_eq!(j["error"], "unauthorized");
 
-    // 非 owner 设备（redeem 得到 dev-2）token → 401
+    // 圈内非 owner 设备（redeem 得到 dev-2）
     let (st, rj) = post(
         &a,
         &format!("/v1/circles/{code}/redeem"),
@@ -233,6 +233,11 @@ async fn owner_refresh_and_revoke_with_token() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(rj["device"]["hostname"], "dev-2");
     let guest_token = rj["device"]["device_token"].as_str().unwrap().to_string();
+
+    // I6：refresh 从「仅 dev-1」放宽为「圈内任意设备」——它拿的就是自己入圈时兑换的那个码，
+    // 此刻仍是当前码，所以应当 200。放宽的动机：owner 可以被踢（I6 的另一半），
+    // 若权限面钉死 hostname=="dev-1"，踢掉 owner 后这个圈子的匹配码就永久孤儿化了。
+    // 跨圈仍然 401——门禁从「是不是 owner」换成「是不是这个圈子的设备」，泄露面没有变宽。
     let (st, j) = post(
         &a,
         &format!("/v1/circles/{code}/refresh"),
@@ -240,20 +245,21 @@ async fn owner_refresh_and_revoke_with_token() {
         Some(&guest_token),
     )
     .await;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert_eq!(j["error"], "unauthorized");
+    assert_eq!(st, StatusCode::OK, "非 owner refresh 必须 200（I6）: {j}");
+    let code2 = j["code"].as_str().unwrap().to_string();
+    assert_ne!(code2, code);
 
-    // owner refresh：允许已 used 的码再签发；旧码失效、新码可用
+    // owner 拿新码再刷：两条通道并存，谁先刷谁定新码
     let (st, j) = post(
         &a,
-        &format!("/v1/circles/{code}/refresh"),
+        &format!("/v1/circles/{code2}/refresh"),
         serde_json::json!({}),
         Some(&owner_token),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "owner refresh 仍然 200: {j}");
     let new_code = j["code"].as_str().unwrap().to_string();
-    assert_ne!(new_code, code);
+    assert_ne!(new_code, code2);
     assert!(new_code.len() == 6 && new_code.chars().all(|c| c.is_ascii_digit()));
     assert!(j["expires_at"].as_i64().unwrap() > 0);
     // 旧码此刻已不在库中（refresh 直接换新码）→ 404 code_not_found（或 410，二选一皆合法）
@@ -269,6 +275,10 @@ async fn owner_refresh_and_revoke_with_token() {
         "old code after refresh: {st}"
     );
     assert!(j["error"] == "code_not_found" || j["error"] == "code_used");
+
+    // I6：revoke 同样放宽——用非 owner 的 token 吊销当前码
+    let (st, j) = del(&a, &format!("/v1/circles/{new_code}"), Some(&guest_token)).await;
+    assert_eq!(st, StatusCode::OK, "非 owner revoke 必须 200（I6）: {j}");
 
     // revoke（DELETE）：吊销后 redeem → 404 code_not_found
     let (_, j) = post(
@@ -637,23 +647,80 @@ async fn kick_endpoint() {
     let (st, _) = del(&a, "/v1/circles/oschat-k3/devices/dev-3", Some(&tok_c2)).await;
     assert_eq!(st, StatusCode::OK, "非 owner kick dev-3 必须成功（对等可踢）");
 
-    // (3) 自踢：dev-1 踢自己 → 422
+    // (3) 自踢：dev-1 踢自己 → 422 self_kick（I5：不能与「名字为空」共用一个 key，
+    // 否则客户端只能把它折叠成「服务暂时不可用」，把用户的操作错误报成服务故障）
     let (st, j) = del(&a, "/v1/circles/oschat-k3/devices/dev-1", Some(&tok_c1)).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "自踢必须 422: {j}");
-    assert_eq!(j["error"], "invalid_request");
+    assert_eq!(j["error"], "self_kick");
 
     // (4) 跨圈：用圈 B 的 token 踢圈 A 的（已不存在的）dev-2 → 401（不泄露圈子存在性）
     let (st, j) = del(&a, "/v1/circles/oschat-k1/devices/dev-2", Some(&tok_b1)).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "跨圈必须 401: {j}");
     assert_eq!(j["error"], "unauthorized");
 
-    // (5) 踢不存在：踢 dev-99 → 404
+    // (5) 踢不存在：踢 dev-99 → 404 device_not_found（I5：这是「设备」不存在，不是「匹配码」不存在）
     let (st, j) = del(&a, "/v1/circles/oschat-k3/devices/dev-99", Some(&tok_c1)).await;
     assert_eq!(st, StatusCode::NOT_FOUND, "踢不存在必须 404: {j}");
-    assert_eq!(j["error"], "code_not_found");
+    assert_eq!(j["error"], "device_not_found");
 
     // (6) 无 token → 401
     let (st, j) = del(&a, "/v1/circles/oschat-k3/devices/dev-2", None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert_eq!(j["error"], "unauthorized");
+}
+
+// ---- M4d 终审修复（C1/I6）：踢掉 owner 合法，且被踢者凭证即刻变 401 ----
+
+/// C1 的信号源在 HTTP 边界上的契约：kick 硬删 `devices` 行 → 受害者的 device_token 从此
+/// 查不到行 → 它带的每一条鉴权请求都是 401。osnet 正是把这一码认作「我已被移出圈子」
+/// （`roster.rs` 的 401→revoked watch），supervisor 才发得出 EV_KICKED。
+/// 这条测试钉住的是那套感知机制唯一的外部前提——它若变成 404/403/200，前端的 banner 就永不出现。
+#[tokio::test]
+async fn kicked_victim_token_authenticates_as_401_everywhere() {
+    let (a, db) = app().await;
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-k5","secret":"s5","display_name":"MBA","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    let owner = j["device"]["device_token"].as_str().unwrap().to_string(); // dev-1
+    let (_, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"Studio","platform":"macos"}),
+        None,
+    )
+    .await;
+    let guest = j["device"]["device_token"].as_str().unwrap().to_string(); // dev-2
+
+    // 踢之前：被踢者的 roster 是 200（否则下面那条 401 什么也没证明）
+    let (st, _) = get(&a, "/v1/circles/oschat-k5/roster", Some(&guest)).await;
+    assert_eq!(st, StatusCode::OK, "踢之前 dev-2 的凭证必须能用");
+
+    // I6：dev-2（非 owner）踢 owner dev-1 → 200。owner 只是圈内一台设备，允许被移出。
+    let (st, j) = del(&a, "/v1/circles/oschat-k5/devices/dev-1", Some(&guest)).await;
+    assert_eq!(st, StatusCode::OK, "踢 owner 必须 200（I6）: {j}");
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT hostname FROM devices WHERE network_name = 'oschat-k5'"
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(!remaining.contains(&"dev-1".to_string()), "owner 行必须已删除");
+
+    // 被踢者的鉴权面从此全是 401：roster（osnet 的轮询主路）与 refresh（码生命周期）同码。
+    // ordinal 不重发（kick 不动分配器），所以库里不会再出现一个顶着 dev-1 的新设备把这一码填平。
+    let (st, j) = get(&a, "/v1/circles/oschat-k5/roster", Some(&owner)).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "被踢后 roster 必须 401（C1 信号源）: {j}");
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/refresh"),
+        serde_json::json!({}),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "被踢者的 refresh 也必须 401: {j}");
 }

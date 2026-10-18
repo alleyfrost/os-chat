@@ -261,7 +261,7 @@ async function commitRename() {
     busy.value = false
   }
 }
-// M3b 登记项 3：圈主刷新匹配码。成败与人话都由 store 的 attempt 单源，这里只管按钮的忙态。
+// M3b 登记项 3：刷新匹配码（只对存着码的那台设备出现，见下面的 v-if）。成败与人话都由 store 的 attempt 单源，这里只管按钮的忙态。
 async function refreshCode() {
   busy.value = true
   await store.refreshCode()
@@ -425,7 +425,8 @@ watch(nodes, (list) => {
         </div>
         <div class="kv"><span class="muted">主机名</span><span>{{ state.circle.hostname }}</span></div>
         <div class="kv"><span class="muted">虚 IP</span><span>{{ state.circle.virtualIpv4 }}</span></div>
-        <!-- 刷新匹配码只对圈主出现：current_code 对组员是 None，这道 v-if 就是圈主门（服务端门在 code_refresh）。 -->
+        <!-- v-if 的门是「本机盘上有没有 current_code」，不是身份：M4d I6 后服务端只验 token 归属圈 + 码有效性，
+     任何一台有码的设备都能刷；组员看不见这行是因为 redeem 不给它们落盘（R1）。 -->
         <div v-if="state.circle.currentCode" class="kv">
           <span class="muted">匹配码</span>
           <span class="code-row">

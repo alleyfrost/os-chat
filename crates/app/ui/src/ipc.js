@@ -26,7 +26,10 @@ export function makeIpc({ invoke, listen }) {
     joinCircle: (code, displayName) => invoke('join_circle', { code, displayName }),
     renameDevice: (displayName) => invoke('rename_device', { displayName }),
     leaveCircle: () => invoke('leave_circle', {}),
-    // M4d：把圈内另一台设备移出圈子（对等可踢）。回包 = 踢后最新名单 Vec<PeerDto>，与 peers 同形。
+    // M4d：把圈内另一台设备移出圈子（对等可踢，I6 后圈主的设备也能踢）。
+// 回包是 `Vec<PeerDto>`（与 peers 同形），但它是**当下**快照而不是**踢后**快照：
+// 服务端摘行是即时的，本机的 roster 泵却还在下一轮——所以它可能仍带着刚踢掉那台，
+// 调用方只拿它当「踢成功了」的信号，名单由 store 乐观摘除 + 后台 peers:changed 收敛。
     circleKick: (hostname) => invoke('circle_kick', { hostname }),
     // M3b 登记项 3：圈主刷新匹配码（回包 = 最新 circle_status，与 rename_device 同形）
     codeRefresh: () => invoke('code_refresh', {}),

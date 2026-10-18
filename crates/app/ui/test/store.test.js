@@ -626,9 +626,9 @@ test('refreshCode 成功：回包的 currentCode 就地进圈子态，返回值�
   assert.equal(s.state.notice, null)
 })
 
-// 后端两道门（未入圈 / 非圈主）reject 的是表驱动中文，前端原样进 notice（裁决 3）。
+// 后端两道门（未入圈 / 本机没码）reject 的是表驱动中文，前端原样进 notice（裁决 3）。
 test('refreshCode 失败：人话进 notice，匹配码不动', async () => {
-  const copy = '这台设备不是圈主，刷不了匹配码——请圈主在他那台设备上点「刷新匹配码」，再把新码告诉你'
+  const copy = '这台设备上没有保存匹配码，刷不了——请在创建这个圈子的那台设备上点「刷新匹配码」，再把新码告诉你'
   const { ipc } = fakeIpc({ codeRefresh: () => Promise.reject(copy) })
   const s = createStore(ipc)
   await s.start()

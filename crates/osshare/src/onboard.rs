@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::config::SavedConfig;
+use crate::user_copy;
+use osshare_proto::ShareToken;
 
 /// intro-svc 的公网入口（spec §4：nginx 反代前缀）。真机零配置靠的就是这条默认值。
 pub const DEFAULT_INTRO_URL: &str = "https://oschat.alleyfrost.cn/intro";
@@ -89,6 +91,11 @@ pub struct Created {
 /// 绝不回显上游内部信息。
 pub fn friendly_error(status: u16, key: Option<&str>) -> String {
     let msg = match (status, key) {
+        // M4d（I5）：kick 的两条失败说**这个动作自己的**话。404 原先一路落到「匹配码不存在」，
+        // 而踢人这条路上没有匹配码；这一句与发送路径共用 `user_copy(UnknownPeer)`——
+        // 「那台设备不在圈里」在发不了和踢不掉两处必须是同一句话，文案表只留一处事实。
+        (404, Some("device_not_found")) => user_copy(ShareToken::UnknownPeer),
+        (422, Some("self_kick")) => "不能把自己移出圈子，要离开请用「退出圈子」",
         (404, _) => "匹配码不存在，请核对后重试",
         (410, Some("code_used")) => "匹配码已被使用",
         // T5 修订后 410 只有 expired/used 两态；未知 key 按 expired 引导刷新。
@@ -267,7 +274,8 @@ pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> 
             j.intro_url
         },
         bootstrap_peers: j.bootstrap_peers,
-        // 兑换码已消耗；current_code 是 owner 语义（refresh/revoke 仅 dev-1），joiner 置空。
+        // 兑换码已消耗；joiner 置空 `current_code`——它换掉的是别人那串码，本机盘上没什么留下。
+        // M4d I6 后这不再是「owner 才有权刷/吊」的身份门，只是「本机没这串码」的数据缺口。
         current_code: None,
     };
     cfg.save(dir).await?;

@@ -97,7 +97,9 @@ pub fn ack_wait() -> Duration {
 
 pub const LAN_NOT_READY: &str = "局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试";
 pub const NO_LAN_TARGET: &str = "还不认识这台设备——先点扫描，找到它再操作";
-pub const NOT_OWNER_INVITE: &str = "只有圈主能发入圈邀请；请把匹配码口头告诉对方，让对方加入";
+/// M4d（I6）：缺口是「本机盘上没有匹配码」——能发邀请的是手里有码的设备，不是某个身份。
+/// （旧文案写成「只有圈主能邀请」，I6 放宽服务端权限面后那就是假话。）
+pub const NO_LOCAL_CODE_INVITE: &str = "这台设备上没有保存匹配码，发不了入圈邀请；请把匹配码口头告诉对方，让对方加入";
 const PENDING_GONE: &str = "这条待确认消息已经不在了（超时或被清理）";
 
 static LAN_ID: AtomicU64 = AtomicU64::new(0);

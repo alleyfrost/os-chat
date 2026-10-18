@@ -318,12 +318,20 @@ async fn redeem_inner(st: &AppState, code: &str, body: &RedeemReq) -> Result<Res
     .into_response())
 }
 
-/// 校验 Bearer 是该 :code 所属圈子的 owner（dev-1），返回 network_name。
-/// refresh 允许 active/used/expired 状态的码做再签发（owner 语义，UPDATE 不带状态门禁
+/// 校验 Bearer 是该 :code 所属圈子的**成员设备**，返回 network_name。
+/// refresh 允许 active/used/expired 状态的码做再签发（UPDATE 不带状态门禁
 /// → 天然支持从 expired 再武装）；只看码字符串是否命中该圈子当前码。
-async fn owner_for_code(st: &AppState, headers: &HeaderMap, code: &str) -> Result<String, ApiError> {
+/// M4d（I6）权限面放宽：原先钉死 `hostname == "dev-1"`，而 owner 现在是可以被踢的——
+/// ordinal 永不重发（kick 不动分配器），踢掉 dev-1 后再没有任何设备能刷新/吊销，
+/// 匹配码就永久孤儿化。门禁因此从「是不是 owner」换成「是不是这个圈子的设备」；
+/// 跨圈仍旧 401（下面 code 与 dev_net 的比对），泄露面没有变宽。
+async fn member_for_code(
+    st: &AppState,
+    headers: &HeaderMap,
+    code: &str,
+) -> Result<String, ApiError> {
     let token = bearer_token(headers).ok_or(ApiError::Unauthorized)?;
-    let dev = sqlx::query("SELECT network_name, hostname FROM devices WHERE device_token = ?")
+    let dev = sqlx::query("SELECT network_name FROM devices WHERE device_token = ?")
         .bind(&token)
         .fetch_optional(&st.db.pool)
         .await?;
@@ -331,9 +339,8 @@ async fn owner_for_code(st: &AppState, headers: &HeaderMap, code: &str) -> Resul
         return Err(ApiError::Unauthorized);
     };
     let dev_net: String = dev.try_get("network_name")?;
-    let hostname: String = dev.try_get("hostname")?;
-    if hostname != "dev-1" || dev_net.is_empty() {
-        return Err(ApiError::Unauthorized); // 仅 owner 可 refresh/revoke
+    if dev_net.is_empty() {
+        return Err(ApiError::Unauthorized); // 行在却名实不符：与 roster 同口径按无权处理
     }
     let circle = sqlx::query("SELECT network_name FROM circles WHERE code = ?")
         .bind(code)
@@ -349,14 +356,14 @@ async fn owner_for_code(st: &AppState, headers: &HeaderMap, code: &str) -> Resul
     Ok(cname)
 }
 
-/// POST /v1/circles/{code}/refresh —— owner 重签发：新码 + 新 24h，state 回 active，
+/// POST /v1/circles/{code}/refresh —— 圈内任意设备重签发（I6）：新码 + 新 24h，state 回 active，
 /// roster_version 不变（名单未动）。
 pub async fn refresh(
     State(st): State<AppState>,
     Path(code): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let name = owner_for_code(&st, &headers, &code).await?;
+    let name = member_for_code(&st, &headers, &code).await?;
     let now = now_epoch();
     let expires = now + CODE_TTL_SECS;
     let mut last_err: Option<sqlx::Error> = None;
@@ -387,13 +394,13 @@ pub async fn refresh(
     Err(last_err.map_or(ApiError::Internal, ApiError::Db))
 }
 
-/// DELETE /v1/circles/{code} —— owner 吊销：state='revoked'，code 置 NULL。
+/// DELETE /v1/circles/{code} —— 圈内任意设备吊销（I6）：state='revoked'，code 置 NULL。
 pub async fn revoke(
     State(st): State<AppState>,
     Path(code): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let name = owner_for_code(&st, &headers, &code).await?;
+    let name = member_for_code(&st, &headers, &code).await?;
     sqlx::query("UPDATE circles SET code_state = 'revoked', code = NULL WHERE network_name = ?")
         .bind(&name)
         .execute(&st.db.pool)
@@ -525,10 +532,10 @@ pub async fn leave(
 }
 
 /// DELETE /v1/circles/{network_name}/devices/{hostname} —— Bearer 设备 token：
-/// 圈内任意设备踢任意他机（spec §2.1 对等可踢，不验 owner 身份）。
-/// 自踢 → 422 invalid_request（自退走 `/devices/me`，语义不同）；
+/// 圈内任意设备踢任意他机（spec §2.1 对等可踢，不验 owner 身份；owner 也在可踢范围内，见 I6）。
+/// 自踢 → 422 self_kick（自退走 `/devices/me`，语义不同）；
 /// 跨圈 → 401 unauthorized（不泄露圈子存在性）；
-/// 踢不存在 → 404 code_not_found（与 roster handler 同口径）。
+/// 踢不存在 → 404 device_not_found（I5：这是设备不存在，不能借匹配码的 key 传出去）。
 pub async fn kick(
     State(st): State<AppState>,
     auth: Auth,
@@ -541,11 +548,11 @@ pub async fn kick(
         return Err(ApiError::Unauthorized); // 跨圈：与 roster 同码，不泄露圈子存在性
     }
     if dev.hostname == hostname {
-        return Err(ApiError::InvalidRequest); // 自踢：422，与 rename 空名同码
+        return Err(ApiError::SelfKick); // 自踢：422 self_kick（I5 分键，客户端才能说对口的人话）
     }
     let rows = st.db.kick_device(&nn, &hostname).await?;
     if rows == 0 {
-        return Err(ApiError::CodeNotFound); // 名实不符按不存在
+        return Err(ApiError::DeviceNotFound); // 名实不符按「设备不存在」，不再是「匹配码不存在」（I5）
     }
     Ok(Json(json!({ "ok": true })).into_response())
 }

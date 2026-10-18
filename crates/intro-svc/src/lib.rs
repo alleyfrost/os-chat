@@ -52,6 +52,10 @@ pub(crate) struct AppState {
 pub enum ApiError {
     #[error("code_not_found")]
     CodeNotFound,
+    /// M4d（I5）：kick 的目标设备不在本圈——与 `CodeNotFound` 分键。同一个 404 折叠成
+    /// 「匹配码不存在」会让踢人这条根本没有码的路径答非所问（客户端文案表按 key 选人话）。
+    #[error("device_not_found")]
+    DeviceNotFound,
     #[error("code_expired")]
     CodeExpired,
     #[error("code_used")]
@@ -66,6 +70,10 @@ pub enum ApiError {
     Unauthorized,
     #[error("invalid_request")]
     InvalidRequest,
+    /// M4d（I5）：自踢。同样是 422，但不能与「名字为空」共用 key——
+    /// 客户端表只能按 key 选人话，共用就会把用户的操作错误报成「服务暂时不可用」。
+    #[error("self_kick")]
+    SelfKick,
     #[error("internal")]
     Internal,
     /// 数据库错误：对外统一 `internal`，不回显驱动细节（防泄露绑定值）。
@@ -77,6 +85,7 @@ impl ApiError {
     fn code(&self) -> &'static str {
         match self {
             ApiError::CodeNotFound => "code_not_found",
+            ApiError::DeviceNotFound => "device_not_found",
             ApiError::CodeExpired => "code_expired",
             ApiError::CodeUsed => "code_used",
             ApiError::CircleFull => "circle_full",
@@ -84,6 +93,7 @@ impl ApiError {
             ApiError::RateLimited => "rate_limited",
             ApiError::Unauthorized => "unauthorized",
             ApiError::InvalidRequest => "invalid_request",
+            ApiError::SelfKick => "self_kick",
             ApiError::Internal | ApiError::Db(_) => "internal",
         }
     }
@@ -93,11 +103,13 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match self {
             ApiError::CodeNotFound => StatusCode::NOT_FOUND,
+            ApiError::DeviceNotFound => StatusCode::NOT_FOUND,
             ApiError::CodeExpired | ApiError::CodeUsed => StatusCode::GONE,
             ApiError::CircleFull | ApiError::CircleExists => StatusCode::CONFLICT,
             ApiError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
             ApiError::InvalidRequest => StatusCode::UNPROCESSABLE_ENTITY,
+            ApiError::SelfKick => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::Internal | ApiError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(json!({ "error": self.code() }))).into_response()
