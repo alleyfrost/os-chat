@@ -5,8 +5,10 @@
 
 export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) {
   return {
-    // 附件：单选一个文件。绝对路径直接进 `send_file(path)`——webview 不读文件内容，
-    // 读的是 Rust 侧（Plan A 的 Job::file 流式算 sha256+size），所以这里不需要任何 File 对象。
+    // 附件：单选一个文件，交出去的是**一条本机字符串**，不是 File 对象——webview 不读内容，
+    // 读的是 Rust 侧（Plan A 的 Job::file 流式算 sha256+size）。
+    // 形状随平台：桌面是绝对路径，Android 是 `content://` URI（官方 dialog 插件回 uri.toString()）。
+    // 两者的差别由 Rust 判（platform::is_content_uri），前端不猜、也不加分支。
     async pickPath() {
       const p = await openDialog({ multiple: false, directory: false })
       return typeof p === 'string' && p.length > 0 ? p : null

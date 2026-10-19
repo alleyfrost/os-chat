@@ -7,6 +7,7 @@
 //!
 //! 参数命名：Rust 侧 `snake_case`，JS 侧键 `camelCase`（tauri-macros 用 heck::ToLowerCamelCase）。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -271,20 +272,66 @@ pub async fn send_text(
     send_job(&hub, &job, &target).await
 }
 
-/// 发文件。`path` 来自系统保存/选择面板（`tauri-plugin-dialog`），`Job::file` 会流式算 sha256+size
+/// 发文件。`path` 来自系统选择面板（`tauri-plugin-dialog`），`Job::file` 会流式算 sha256+size
 /// （Plan A Task 6，绝不为大文件建 `Vec<u8>`）。**源路径只进 `OutRow.blob_path` 列，不过 IPC**
 /// （Step 3 的 `out_row_dto` 就是这条的钉）。
+/// Android 的 `path` 不是路径而是 `content://` URI：那种串进 `File::open` 永远失败，
+/// 症状是 `StorageIo` 那句「检查磁盘空间与目录权限」的假话。所以那种形状先落一个真路径（M4e）。
 #[tauri::command]
 pub async fn send_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     target: String,
     path: String,
 ) -> Result<Vec<OutDto>, String> {
     let hub = state.hub()?;
-    let job = Job::file(Path::new(&path))
+    let data_dir = state.dir();
+    let src = if crate::platform::is_content_uri(&path) {
+        stage_content_uri(&hub, &app, &data_dir, &path)
+            .await
+            .ok_or_else(|| {
+                // 落不了盘就归 `StorageIo` 这一桶：失败确实发生在「往自己的目录写」上，归类诚实。
+                // 不新造 token、也不改文案——那十个 token 由 spec P4 冻住，那张人话表与 osctl 共用。
+                share_msg("stage_for_send", &ShareError::storage("content uri 未落盘"))
+            })?
+    } else {
+        path
+    };
+    let job = Job::file(Path::new(&src))
         .await
         .map_err(|e| share_msg("send_file", &e))?;
     send_job(&hub, &job, &target).await
+}
+
+/// `content://` → 应用私有目录里的一个真文件，回那条路径；`None` = 没能落地（Kotlin 拒了、
+/// 插件没起来、URI 已失效）。目录策略在 Rust（`send_staging_dir`），Kotlin 只搬字节。
+/// 抄之前先回收上一批：`live` 由 outbox 现成的 `blob_path` 列凑出来（`Job::File.path` 逐字进那列，
+/// 见 `outbox::enqueue`），不为这条新开查询。**名单读不到就一个都不删**——
+/// 空名单会让判据把整个目录判成可回收，那正是「删掉正等着退避重发的文件」的事故。
+async fn stage_content_uri(
+    hub: &Hub,
+    app: &AppHandle,
+    data_dir: &Path,
+    uri: &str,
+) -> Option<String> {
+    let dir = crate::platform::send_staging_dir(data_dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        // 目录都建不起来就别往下走：Kotlin 也写不进一个不存在的目录。
+        tracing::warn!("send 暂存目录建不起来");
+        return None;
+    }
+    match hub.store.outbox_list().await {
+        Ok(rows) => {
+            let live: HashSet<String> =
+                rows.iter().filter_map(|r| r.blob_path.clone()).collect();
+            let dropped = crate::platform::prune_staging_dir(&dir, &live);
+            if dropped > 0 {
+                tracing::debug!("send 暂存回收 {dropped} 份");
+            }
+        }
+        Err(_) => tracing::warn!("outbox_list 失败，本轮跳过暂存回收"),
+    }
+    crate::platform::stage_for_send(app, uri, &dir).await
 }
 
 /// 两条发送命令的共同后半段。
