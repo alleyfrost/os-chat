@@ -37,7 +37,8 @@ function fakeIpc(over = {}) {
     lanAcceptPending: () => Promise.resolve(null),
     lanRejectPending: () => Promise.resolve(null),
     lanInvite: () => Promise.resolve(null),
-    // M4d：踢人默认回「踢后剩余名单」——dev-2 还在、被踢的那台不在。各 kick 测试按需要覆写。
+    // M4d：circleKick 回包给一张「只剩 dev-2」的名单占位。I4 之后前端不信这串内容——真实回包是
+    // **当下**快照，可能仍带着刚踢掉那台；名单靠 store 乐观摘除收敛。各 kick 测试按需要覆写。
     circleKick: () => Promise.resolve([PEER('dev-2')]),
     on: (name, handler) => {
       handlers[name] = handler
@@ -613,7 +614,8 @@ test('lanUnfriend 成功后本地翻 friend 位（命令回 ()，前端就地改
   assert.equal(s.state.lan.devices[0].friend, false)
 })
 
-// M3b 登记项 3：圈主刷新匹配码。命令回包就是最新 circle_status（与 renameDevice 同一形态），
+// M3b 登记项 3：刷新匹配码（门是「本机有没有这串码」，不是圈主身份——I6）。
+// 命令回包就是最新 circle_status（与 renameDevice 同一形态），
 // 前端只合并回包、不自己拼新码——码的真相在 Rust 与盘上。
 test('refreshCode 成功：回包的 currentCode 就地进圈子态，返回值可判定', async () => {
   const { ipc } = fakeIpc({ codeRefresh: () => Promise.resolve(CIRCLE({ currentCode: 'ZQ3M7K' })) })

@@ -200,7 +200,7 @@ fn dir(tag: &str) -> PathBuf {
     p
 }
 
-/// refresh/revoke 是 owner 语义：必须先从**已落盘**的配置认出 code 与 device_token。
+/// refresh/revoke 只认**本机盘上那串码**（I6 后不是身份门）：必须先从已落盘的配置认出 code 与 device_token。
 /// 这两个测试测的就是「认得出 + 带得上 + 落得回」，所以种子用 osshare 自己的 save 写，
 /// 而不是手搓 TOML 文件（手搓会把字段名拼错的失败伪装成被测行为）。
 async fn seed_into(d: &Path, base: &str, code: &str) {
@@ -287,7 +287,7 @@ async fn join_falls_back_to_called_base_when_intro_url_empty() {
     assert_eq!(cfg.virtual_ipv4, "10.77.0.3");
     // intro_url 为空（部署未配 INTRO_URL）→ 回落实际调用的 base（M1 的既有语义）
     assert_eq!(cfg.intro_url, base);
-    // 兑换码已消耗：joiner 不持有 current_code（refresh/revoke 是 owner 语义）
+    // 兑换码已消耗：joiner 不持有 current_code（刷/吊要用本机盘上的码，不是身份门——I6）
     assert_eq!(cfg.current_code, None);
     assert!(SavedConfig::load(&d).await.is_ok(), "join 必须落盘");
     std::fs::remove_dir_all(&d).ok();
@@ -463,9 +463,12 @@ async fn revoke_clears_code_and_non_json_error_collapses() {
     };
     assert_eq!((del.method.as_str(), del.path.as_str()), ("DELETE", "/v1/circles/333333"));
 
-    // 吊销后没有码：refresh 必须**直接报错且不发请求**（那是 owner 语义，不是网络问题）
+    // 吊销后没有码：refresh 必须**直接报错且不发请求**。拒绝理由是「本机盘上没这串码」这个数据缺口，
+    // 不是身份门——终审 I6 放宽后服务端「token 属该圈即可」，任何成员的 token 都能刷/吊（N6）。
+    // 老文案「仅创建设备可刷新/吊销」把放宽前的权限面写成现状，而这个测试曾把它钉成契约。
     let e = refresh_code(&d).await.unwrap_err().to_string();
-    assert_eq!(e, "当前设备没有可用的匹配码（仅创建设备可刷新/吊销）");
+    assert_eq!(e, "这台设备上没有保存匹配码——刷新/吊销要用本机盘上的那串码（加入圈子的那台不留这串码）");
+    assert!(!e.contains("仅创建设备"), "拒绝句不许再拿身份当理由: {e}");
     assert_eq!(seen.lock().unwrap().len(), 1, "无码时不得发请求");
 
     // 非 JSON 的 400 → 折叠成通用行，不含上游原文

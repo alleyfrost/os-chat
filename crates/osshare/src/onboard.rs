@@ -284,7 +284,7 @@ pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> 
     Ok(cfg)
 }
 
-/// 刷新匹配码（仅创建设备）。`base` 取存好的 `intro_url`——load 后即权威。
+/// 刷新匹配码（要用本机盘上那串码，不是身份门）。`base` 取存好的 `intro_url`——load 后即权威。
 pub async fn refresh_code(dir: &Path) -> Result<(String, i64)> {
     let mut cfg = SavedConfig::load(dir).await?;
     let code = require_code(&cfg)?;
@@ -298,7 +298,7 @@ pub async fn refresh_code(dir: &Path) -> Result<(String, i64)> {
     Ok((j.code, j.expires_at))
 }
 
-/// 吊销匹配码（仅创建设备）。
+/// 吊销匹配码（要用本机盘上那串码，不是身份门）。
 pub async fn revoke_code(dir: &Path) -> Result<()> {
     let mut cfg = SavedConfig::load(dir).await?;
     let code = require_code(&cfg)?;
@@ -314,7 +314,7 @@ pub async fn revoke_code(dir: &Path) -> Result<()> {
 fn require_code(cfg: &SavedConfig) -> Result<String> {
     cfg.current_code
         .clone()
-        .ok_or_else(|| anyhow!("当前设备没有可用的匹配码（仅创建设备可刷新/吊销）"))
+        .ok_or_else(|| anyhow!("这台设备上没有保存匹配码——刷新/吊销要用本机盘上的那串码（加入圈子的那台不留这串码）"))
 }
 
 /// refresh = POST {base}/{code}/refresh；revoke = DELETE {base}/{code}。都带 Bearer。
@@ -383,9 +383,11 @@ pub async fn leave(dir: &Path) -> Result<()> {
 
 /// DELETE /v1/circles/{network_name}/devices/{hostname} —— Bearer 鉴权，把**另一台**设备移出圈子。
 /// 圈内对等可踢（server 侧只验 token 归属圈 = path 圈，不验 owner）。
-/// 与 `leave` 的唯一区别：**绝不删本地 oschat.toml**——踢人方自己还在圈里，
-/// 拆本机 plane/osnet 由调用方（commands::circle_kick）按 roster poll 回来的权威名单决定，
-/// 而不是这里。服务端那行删掉后 bump roster_version，被踢设备下次 poll 自然感知。
+/// 与 `leave` 的唯一区别：**绝不删本地 oschat.toml**——踢人方自己还在圈里。
+/// 拆机发生在**被踢那台**身上，不在这里：`commands::circle_kick` 只 `poll_now()` + `send_hint()`
+/// 让本机名单尽快收敛（服务端删行时 bump roster_version，这一拉必看到新名单）。被踢那台也**不是**
+/// 「下次 poll 看到 version 变了」才感知——devices 行一删，它的 token 任何后续 API 都 401（终审 C1），
+/// 感知走 osnet 的 `revoked` 信号 → supervisor 拆机。
 pub async fn kick(dir: &Path, hostname: &str) -> Result<()> {
     let cfg = SavedConfig::load(dir).await?;
     let base = cfg.intro_url.trim_end_matches('/');

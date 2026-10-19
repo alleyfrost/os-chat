@@ -47,7 +47,7 @@ enum Cmd {
         #[arg(long)]
         name: String,
     },
-    /// 匹配码生命周期管理（仅创建设备）
+    /// 匹配码生命周期管理（要用本机盘上保存的匹配码）
     Code {
         #[command(subcommand)]
         action: CodeAction,

@@ -27,11 +27,13 @@ export function makeIpc({ invoke, listen }) {
     renameDevice: (displayName) => invoke('rename_device', { displayName }),
     leaveCircle: () => invoke('leave_circle', {}),
     // M4d：把圈内另一台设备移出圈子（对等可踢，I6 后圈主的设备也能踢）。
-// 回包是 `Vec<PeerDto>`（与 peers 同形），但它是**当下**快照而不是**踢后**快照：
-// 服务端摘行是即时的，本机的 roster 泵却还在下一轮——所以它可能仍带着刚踢掉那台，
-// 调用方只拿它当「踢成功了」的信号，名单由 store 乐观摘除 + 后台 peers:changed 收敛。
+    // 回包是 `Vec<PeerDto>`（与 peers 同形），但它是**当下**快照而不是**踢后**快照：
+    // 服务端摘行是即时的，本机的 roster 泵却还在下一轮——所以它可能仍带着刚踢掉那台，
+    // 调用方只拿它当「踢成功了」的信号，名单由 store 乐观摘除 + 后台 peers:changed 收敛。
     circleKick: (hostname) => invoke('circle_kick', { hostname }),
-    // M3b 登记项 3：圈主刷新匹配码（回包 = 最新 circle_status，与 rename_device 同形）
+    // M3b 登记项 3：刷新匹配码。门是「本机盘上有没有这串码」，不是身份——I6 后任何成员的 token
+    // 都能刷/吊，只是加入方入圈时不留码，所以实际刷得动的还是创建方那台（Rust 侧 NO_LOCAL_CODE 说的就是这个）。
+    // 回包 = 最新 circle_status，与 rename_device 同形。
     codeRefresh: () => invoke('code_refresh', {}),
     rosterRefresh: () => invoke('roster_refresh', {}),
     peers: () => invoke('peers', {}),

@@ -169,7 +169,7 @@ impl Db {
 
     /// 删他机设备行并 bump roster_version（kick 端点专用）。
     /// 与 `leave_device` 非 owner 分支同构：单行 DELETE + version bump。
-    /// rows affected=0 时调用方判 `CodeNotFound`——名实不符按不存在（与 roster 同口径）。
+    /// rows affected=0 时调用方判 `DeviceNotFound`——名实不符按「设备不存在」（I5 从 `CodeNotFound` 分出来的键）。
     /// **不接收 is_owner**：自踢在 handler 层拦（spec §2.1），DB 层只管删他机。
     pub(crate) async fn kick_device(
         &self,
