@@ -249,10 +249,41 @@ async fn any_member_refresh_and_revoke_with_token() {
     let code2 = j["code"].as_str().unwrap().to_string();
     assert_ne!(code2, code);
 
-    // owner 拿新码再刷：两条通道并存，谁先刷谁定新码
+    // N4（spec §3.3b）：跨圈 token 打这个圈的当前码 → 仍 401。上面那段注释一直声称这件事，
+    // 但从来没有第二条圈子的 token 真打过——「放宽没把泄露面变宽」这条证据就只活在注释里。
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-f","secret":"s6","display_name":"Other","platform":"macos"}),
+        None,
+    )
+    .await;
+    let foreign = j["device"]["device_token"].as_str().unwrap().to_string();
     let (st, j) = post(
         &a,
         &format!("/v1/circles/{code2}/refresh"),
+        serde_json::json!({}),
+        Some(&foreign),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "跨圈 refresh 必须 401（`dev_net != cname` 守卫保留）: {j}");
+    assert_eq!(j["error"], "unauthorized");
+    // 被拒的那一跳不许已经把码换掉——拒绝要彻底，不能先改状态再报错。
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code2}/refresh"),
+        serde_json::json!({}),
+        Some(&guest_token),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "跨圈 401 之后当前码照旧可用: {j}");
+    let code3 = j["code"].as_str().unwrap().to_string();
+    assert_ne!(code3, code2, "成员这次刷是真的换到了新码");
+
+    // owner 拿新码再刷：两条通道并存，谁先刷谁定新码
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code3}/refresh"),
         serde_json::json!({}),
         Some(&owner_token),
     )
@@ -723,4 +754,59 @@ async fn kicked_victim_token_authenticates_as_401_everywhere() {
     )
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "被踢者的 refresh 也必须 401: {j}");
+}
+
+/// N4（spec §3.3b「踢掉 owner 后剩余成员仍能 refresh/revoke」、§8 同一句）。
+/// I6 放宽要治的是**孤儿化**：owner 只是圈内一台设备，允许被踢（终审裁决 I6），
+/// 那么踢掉 owner 之后这个圈的匹配码生命周期必须还握在剩余成员手里——
+/// 刷码与吊销两件事都用 dev-2 自己的 token 完成，一步都不碰 owner 的凭证。
+#[tokio::test]
+async fn owner_kicked_member_still_refreshes_and_revokes() {
+    let (a, _db) = app().await;
+    let (_, j) = post(
+        &a,
+        "/v1/circles",
+        serde_json::json!({"network_name":"oschat-k6","secret":"s8","display_name":"MBA","platform":"macos"}),
+        None,
+    )
+    .await;
+    let code = j["code"].as_str().unwrap().to_string();
+    // owner 的 token 一次都不读：下面三步全用 dev-2 的凭证——「不靠 owner」就写在测试本身里。
+    let (_, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/redeem"),
+        serde_json::json!({"display_name":"Studio","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(j["device"]["hostname"], "dev-2");
+    let guest = j["device"]["device_token"].as_str().unwrap().to_string();
+
+    let (st, j) = del(&a, "/v1/circles/oschat-k6/devices/dev-1", Some(&guest)).await;
+    assert_eq!(st, StatusCode::OK, "踢 owner 必须 200（I6）: {j}");
+
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code}/refresh"),
+        serde_json::json!({}),
+        Some(&guest),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "owner 已删，成员 refresh 仍须 200（否则匹配码永久孤儿）: {j}");
+    let code2 = j["code"].as_str().unwrap().to_string();
+    assert_ne!(code2, code, "刷出来的必须是新码");
+
+    let (st, j) = del(&a, &format!("/v1/circles/{code2}"), Some(&guest)).await;
+    assert_eq!(st, StatusCode::OK, "owner 已删，成员 revoke 仍须 200: {j}");
+
+    // 「revoke 真的做了事」的旁证：吊销后的码不可兑换（404 code_not_found，与既有 revoke 口径同码）。
+    let (st, j) = post(
+        &a,
+        &format!("/v1/circles/{code2}/redeem"),
+        serde_json::json!({"display_name":"z","platform":"macos"}),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "吊销后的码必须不可兑换: {st} {j}");
+    assert_eq!(j["error"], "code_not_found");
 }
