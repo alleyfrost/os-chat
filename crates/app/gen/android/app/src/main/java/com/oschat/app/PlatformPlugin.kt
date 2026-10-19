@@ -152,35 +152,42 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
 
   // 另存出向（spec §5.1）。两条写路返回同一个 placement 字符串；任何失败 resolve 空对象，
   // 由 Rust 侧的 save_media_copy 判「没有 placement」→ 固定人话。这里不打异常原文（spec §8）。
+  //
+  // M4f：整段同样排到 IoQueue.shared（判据与安全链路见 stageForSend 那条注释，一字不重复）。
+  // 这条是「我们往公共位置写」，量级与发件暂存一样——收件库里躺着的可以是 400 MB，
+  // 拷它的那段时间原先也把 UI 线程钉住（真机判据登记 U99：另存大文件时界面仍要能响应）。
+  // 门与 placement 判定都跟着搬：SaveRules.placementFor 是纯函数，卡不卡线程只看它外面那两次 IO。
   @Command
   fun saveToMedia(invoke: Invoke) {
-    val placement = try {
-      val args = invoke.parseArgs(SaveToMediaArgs::class.java)
-      // src 不可信（评审 Important #1）：先规范化一次再过门——门认的是 canonical 串，
-      // `..` 在 canonicalFile 里不存在。根用 activity.dataDir（= Rust 侧 app_data_dir() =
-      // Context.getDataDir() = app 根，见 m3-acceptance.md U48 段），blob 形状由 SaveRules.isInboxBlob 钉死。
-      val src = File(args.src).canonicalFile
-      if (!src.isAbsolute || !src.isFile ||
-        !SaveRules.isInboxBlob(src.path, activity.dataDir.canonicalFile.path)
-      ) throw IllegalArgumentException("src is not an inbox blob")
-      // 显示名在跨语言边界前再净化一次：Rust 侧给的是库里的 blob 名，但这条命令的门不建立在「上游一定干净」上。
-      // capBytes 是字节口径的第二道：safeName 的 120 是 char 数，120 个 CJK 字能到 360 字节，
-      // 而文件系统给单个路径分量的上限是 255 字节——两条写路都在这个 name 上取用，所以只削一次。
-      val name = ShareRules.capBytes(ShareRules.safeName(args.name).ifEmpty { "oschat-file" })
-      val picked = SaveRules.placementFor(Build.VERSION.SDK_INT)
-      if (picked == SaveRules.PLACEMENT_DOWNLOADS) writeViaMediaStore(name, src)
-      else writeViaAppDir(name, src)
-      picked
-    } catch (e: Exception) {
-      Log.w(TAG, "media save rejected")
-      null
-    }
-    if (placement == null) {
-      invoke.resolve(JSObject())
-    } else {
-      val resp = JSObject()
-      resp.put("placement", placement)
-      invoke.resolve(resp)
+    IoQueue.shared.run {
+      val placement = try {
+        val args = invoke.parseArgs(SaveToMediaArgs::class.java)
+        // src 不可信（评审 Important #1）：先规范化一次再过门——门认的是 canonical 串，
+        // `..` 在 canonicalFile 里不存在。根用 activity.dataDir（= Rust 侧 app_data_dir() =
+        // Context.getDataDir() = app 根，见 m3-acceptance.md U48 段），blob 形状由 SaveRules.isInboxBlob 钉死。
+        val src = File(args.src).canonicalFile
+        if (!src.isAbsolute || !src.isFile ||
+          !SaveRules.isInboxBlob(src.path, activity.dataDir.canonicalFile.path)
+        ) throw IllegalArgumentException("src is not an inbox blob")
+        // 显示名在跨语言边界前再净化一次：Rust 侧给的是库里的 blob 名，但这条命令的门不建立在「上游一定干净」上。
+        // capBytes 是字节口径的第二道：safeName 的 120 是 char 数，120 个 CJK 字能到 360 字节，
+        // 而文件系统给单个路径分量的上限是 255 字节——两条写路都在这个 name 上取用，所以只削一次。
+        val name = ShareRules.capBytes(ShareRules.safeName(args.name).ifEmpty { "oschat-file" })
+        val picked = SaveRules.placementFor(Build.VERSION.SDK_INT)
+        if (picked == SaveRules.PLACEMENT_DOWNLOADS) writeViaMediaStore(name, src)
+        else writeViaAppDir(name, src)
+        picked
+      } catch (e: Exception) {
+        Log.w(TAG, "media save rejected")
+        null
+      }
+      if (placement == null) {
+        invoke.resolve(JSObject())
+      } else {
+        val resp = JSObject()
+        resp.put("placement", placement)
+        invoke.resolve(resp)
+      }
     }
   }
 
