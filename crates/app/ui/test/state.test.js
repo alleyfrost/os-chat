@@ -6,7 +6,7 @@ import {
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
-  popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked, topBanner,
+  popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked, topBanner, floatBox,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -503,4 +503,23 @@ test('applyCircle：joined=true 清掉过期的被踢 banner，joined=false 那�
   assert.deepEqual(s.kicked, { networkName: 'oschat-7f3a' }, '拆机那一帧的 circle:changed 仍是 joined=false，banner 要留着等用户 ack')
   applyCircle(s, CIRCLE({ joined: true }))
   assert.equal(s.kicked, null, '重新入圈成功 = 上一圈的被踢事实到此为止，顶栏不许继续喊')
+})
+
+// —— M4d 尾巴：浮层夹取（§14 登记的窄屏右缘溢出 ~29px 就是这一格）——
+test('floatBox：窄屏长按菜单贴右缘时整盒收回视口内（left 夹到 vw-pad-width）', () => {
+  const box = floatBox({ x: 340, y: 400, width: 140, height: 88, viewportWidth: 360, viewportHeight: 800, pad: 8 })
+  assert.equal(box.left, 212, '360-8-140：右缘留 8px，不再出界')
+  assert.equal(box.top, 400, '纵向没越界就不动')
+})
+
+test('floatBox：桌面中间那一点都别挪（夹取不是重新排版）', () => {
+  const box = floatBox({ x: 400, y: 300, width: 140, height: 88, viewportWidth: 1040, viewportHeight: 720, pad: 8 })
+  assert.deepEqual([box.left, box.top], [400, 300])
+})
+
+test('floatBox：贴底时向上收，盒比视口还宽时钉在 pad 而不是给个负 left', () => {
+  const bottom = floatBox({ x: 40, y: 700, width: 140, height: 88, viewportWidth: 1040, viewportHeight: 720, pad: 8 })
+  assert.equal(bottom.top, 624, '720-8-88：菜单最后一项要点得着')
+  const tooWide = floatBox({ x: 300, y: 40, width: 140, height: 88, viewportWidth: 120, viewportHeight: 720, pad: 8 })
+  assert.equal(tooWide.left, 8, '装不下时钉左内边距，负 left 会把菜单推到屏幕外')
 })

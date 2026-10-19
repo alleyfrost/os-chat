@@ -437,6 +437,17 @@ export function popoverVisible(pendingKey, elapsedMs) {
   return elapsedMs >= POPOVER_DELAY_MS
 }
 
+// §14 登记项（窄屏右缘溢出 ~29px）：浮层原来直接拿指针的 clientX/clientY 当 left/top，
+// 手机上长按点贴右缘时整盒（min-width 140）被推到视口外。夹取放在纯函数里是因为组件里
+// 量到的盒宽随内容变（「移出圈子」比「重命名」宽），写死一个偏移量迟早对不上。
+// 盒比视口还宽时钉左/上内边距——负 left 会把菜单推到另一侧屏幕外。
+export function floatBox({ x, y, width, height, viewportWidth, viewportHeight, pad }) {
+  return {
+    left: Math.max(pad, Math.min(x, viewportWidth - pad - width)),
+    top: Math.max(pad, Math.min(y, viewportHeight - pad - height)),
+  }
+}
+
 // PC-9：输入法（IME）组态期的 Enter 不许发送。Composer.vue 原本用 Vue 的 `.enter` 修饰符
 // 直发——它不查 isComposing，中文用户按 Enter 确认候选词会把没落地的整段文本飞出去。
 // 抽出纯函数的硬动机：让组态期判据可测（组件里直接写 `if (!e.isComposing && ...) send()`

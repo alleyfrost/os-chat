@@ -4,3 +4,4 @@ crates/app/ui/node_modules/
 crates/app/ui/dist/
 crates/app/gen/schemas/
 .DS_Store
+crates/app/icons/ios/
