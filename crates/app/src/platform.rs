@@ -5,7 +5,8 @@
 //! Rust→Kotlin 走 `PluginHandle::run_mobile_plugin_async`：异步变体；同步版内部是**没有超时**的
 //! `rx.recv()`（官方 dialog 插件因此把每次调用塞进 `std::thread::spawn`），泵与 setup 线程都不许被它堵住。
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use tauri::AppHandle;
 
@@ -226,6 +227,35 @@ pub async fn take_pending_share(_handle: &AppHandle) -> Option<serde_json::Value
     None
 }
 
+/// content URI 落地暂存目录的唯一判据：应用数据目录下的 `send/`。
+/// 装配口径与 `store::blob_path` 同一条纪律——**路径归 Rust 管，Kotlin 只搬字节**：
+/// Kotlin 收到的不是一个可以拼的名字，是它只需要 `File(dir)` 的那个目录。
+pub fn send_staging_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("send")
+}
+
+/// 选择面板回的是文件系统路径，还是 Android 的 `content://` URI。
+/// 为什么要有这一发：Android 的 `tauri-plugin-dialog` 用 `ACTION_GET_CONTENT` 并把
+/// `uri.toString()` 原样交回，这种串进 `File::open` 永远失败，症状是 `StorageIo` 那句
+/// 「检查磁盘空间与目录权限」——跟权限无关，所以修法不是要权限，是先落一个真路径。
+/// 只认小写前缀：`ContentResolver` 发出的 URI 一律是小写 scheme，`CONTENT://` 那种写法
+/// 走不到这条路（把它判成 content URI = 拿一个根本打不开的串去问 Kotlin）。
+pub fn is_content_uri(s: &str) -> bool {
+    s.starts_with("content://")
+}
+
+/// 暂存目录里**当前没有任何 outbox 行引用**的路径 = 可回收的一批。
+/// `live` 由调用方从 `store::outbox_list()` 已有的 `blob_path` 列凑出来（不为这条新开查询），
+/// `existing` 是目录里的实际文件。**不带 TTL**：outbox 行会按退避重试，一条按钟点的规则
+/// 能删掉正等着重发的文件。纯函数，顺序跟随 `existing`。
+pub fn stale_send_staging(existing: &[String], live: &HashSet<String>) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|p| !live.contains(p.as_str()))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,5 +365,80 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"src":"/a/blobs/c/d.bin","name":"d.bin"}"#);
+    }
+
+    /// Android 文件选择器回的是 `content://`（真机读数，§16）：`tauri-plugin-dialog` 2.8.2 的
+    /// `DialogPlugin.createPickFilesResult` 放的是 `uri.toString()`，而 `ACTION_GET_CONTENT` 只给
+    /// content URI。这条判据是 `send_file` 要不要暂存的唯一分支，所以它必须只认前缀本身——
+    /// 认「读不开」会把真·磁盘错误也吞进暂存那条路。
+    #[test]
+    fn is_content_uri_recognizes_only_the_content_scheme() {
+        assert!(is_content_uri(
+            "content://com.android.providers.media.documents/document/image%3A33833"
+        ));
+        assert!(is_content_uri("content://media/external/images/media/1"));
+        for not in [
+            "/data/user/0/com.oschat.app/files/send/a.jpg", // 暂存后的真路径
+            "file:///sdcard/Download/a.jpg",                // file scheme 不是 content
+            "CONTENT://x/y",                                // scheme 大小写敏感：Android 只发小写
+            "",
+            "content:/x", // 少一根斜杠就不是 URI
+        ] {
+            assert!(!is_content_uri(not), "「{not}」不该判成 content URI");
+        }
+    }
+
+    /// 暂存目录的单源在 Rust（与 `Store::blob_path` 同一口径：路径装配不进 Kotlin）。
+    /// Kotlin 只往 Rust 给的那个目录里流式拷字节，所以换目录、改清理策略都不用碰两边。
+    #[test]
+    fn send_staging_dir_is_the_send_child_of_the_data_dir() {
+        assert_eq!(
+            send_staging_dir(Path::new("/d")),
+            PathBuf::from("/d/send"),
+            "数据目录下的 send/，逐字"
+        );
+        assert_eq!(
+            send_staging_dir(Path::new("/a/b/oschat")),
+            PathBuf::from("/a/b/oschat/send")
+        );
+    }
+
+    /// 暂存副本的存活判据：被任何一行 outbox 引用着就留着，没人引用就是垃圾。
+    /// 不用 TTL——出站行会按退避重发，活多久由名单说了算，时钟说了不算。
+    #[test]
+    fn stale_send_staging_drops_only_the_unreferenced_paths() {
+        let existing = vec![
+            "/d/send/a.jpg".to_string(),
+            "/d/send/b.bin".to_string(),
+        ];
+        let live: std::collections::HashSet<String> =
+            ["/d/send/a.jpg".to_string()].into_iter().collect();
+        assert_eq!(stale_send_staging(&existing, &live), vec!["/d/send/b.bin".to_string()]);
+
+        // 全被引用 ⇒ 一条都不删；全没人引用（含空名单）⇒ 全删。
+        let all_live: std::collections::HashSet<String> = existing.iter().cloned().collect();
+        assert!(stale_send_staging(&existing, &all_live).is_empty());
+        assert_eq!(
+            stale_send_staging(&existing, &std::collections::HashSet::new()),
+            existing
+        );
+        assert!(stale_send_staging(&[], &all_live).is_empty());
+    }
+
+    /// `live` 里不在目录中的路径（桌面发件行的原始路径、已删掉的暂存名）不参与运算：
+    /// 这条判据只输出「目录里有、名单里没有」的差集，反向的差集不是它的职责。
+    /// 反过来也必须成立——目录里那个没人引用的文件不能因为名单里有**别的**路径就逃过回收，
+    /// 否则每次跨设备发文件都往暂存目录里永久留一份副本。
+    #[test]
+    fn stale_send_staging_ignores_live_paths_that_are_not_in_the_dir() {
+        let existing = vec!["/d/send/a.jpg".to_string()];
+        let live: std::collections::HashSet<String> = ["/home/u/Downloads/x.pdf".to_string()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            stale_send_staging(&existing, &live),
+            existing,
+            "名单里那条不相干的路径不该保护 a.jpg"
+        );
     }
 }
