@@ -1,0 +1,244 @@
+// M4g 桌面通知的判据回归（离线静态）。
+//
+// 这一发为什么要存在：M4e 那次是「只改了一个平面」——LAN 面漏了 content:// 分支。桌面通知是同一个坑的
+// 第二种形状（只在圈子泵发，局域网收件永远静默），而且它看不见摸不着：窗是隐藏的，dev 构建的通知
+// 归属还记在终端名下（spec §5），肉眼门抓不到「少了一发」。
+//
+// 两条口径别混：
+// ① 数的是**代码里的调用**，注释与字符串里写的函数名一律不算（第 ③ 档判据用抹过注释与字符串的文本数）。
+// ② 「两个平面各有发射」不等于「总数 ≥2」。两处都塞进 spawn_pumps 时总数照样是 2，
+//    漏的正是另一个平面——所以判据按函数归属各数一次（那就是 M4e 的形状）。
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { judgeDesktopResidency, SCHEMA } from '../../../../scripts/m4/desktop_residency_checks.mjs'
+
+const SRC = new URL('../../../../crates/app/src/', import.meta.url).pathname
+
+const DESKTOP_CFG = '#[cfg(not(target_os = "android"))]'
+const ANDROID_CFG = '#[cfg(target_os = "android")]'
+
+const files = (...f) => ({ schema: SCHEMA, files: f })
+
+// —— 三份合成源码：绿的那份长什么样，红的那份就在它身上只改一处 ——
+
+const libGreen = [
+  `${DESKTOP_CFG}`,
+  'let builder = tauri::Builder::default()',
+  '    .plugin(tauri_plugin_notification::init())',
+  '    .plugin(tauri_plugin_dialog::init())',
+  '    .manage(state.clone());',
+  `${ANDROID_CFG}`,
+  'let builder = tauri::Builder::default()',
+  '    .plugin(tauri_plugin_dialog::init())',
+  '    .plugin(crate::platform::init());',
+  '',
+].join('\n')
+
+const platformDesktopBody = [
+  `${DESKTOP_CFG}`,
+  'pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {',
+  '    use tauri_plugin_notification::NotificationExt;',
+  '    let (title, body) = crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref());',
+  '    let h = handle.clone();',
+  '    tauri::async_runtime::spawn(async move {',
+  '        let _ = h.notification().builder().title(&title).body(&body).show();',
+  '    });',
+  '}',
+].join('\n')
+
+const platformGreen = [
+  `${ANDROID_CFG}`,
+  'pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {',
+  '    let payload = notify_payload(&dto.from_display);',
+  '    tauri::async_runtime::spawn(async move {',
+  '        let _ = platform.0.run_mobile_plugin_async::<Value>("notifyMessage", payload).await;',
+  '    });',
+  '}',
+  '',
+  platformDesktopBody,
+  '',
+].join('\n')
+
+const supervisorGreen = [
+  'fn spawn_pumps(handle: AppHandle) {',
+  '    // inbox：新条目 → 上屏 + 通知',
+  '    emit_event(&h, EV_INBOX, &dto);',
+  '    crate::platform::notify_new_message(&h, &dto);',
+  '}',
+  '',
+  'fn spawn_lan_pump(handle: AppHandle) {',
+  '    LanEvent::InboxRow(r) => {',
+  '        emit_event(&handle, EV_INBOX, &dto);',
+  '        crate::platform::notify_new_message(&handle, &dto);',
+  '    }',
+  '}',
+  '',
+].join('\n')
+
+const judgeAll = (lib, plat, sup) =>
+  judgeDesktopResidency(files(
+    { name: 'lib.rs', text: lib },
+    { name: 'platform.rs', text: plat },
+    { name: 'supervisor.rs', text: sup },
+  ))
+
+const failsText = (r) => r.fails.join('\n')
+
+// —— 先钉「判据自己会红」 ——
+
+test('三条判据全绿时不报错，且每条都产出读数', () => {
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 0, failsText(r))
+  // 6 条读数：桌面链 / android 链 / 桌面实现 / Android 实现 / 两个泵各一处
+  assert.equal(r.readings.length, 6, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+})
+
+test('桌面链没注册 notification 插件判红', () => {
+  const lib = libGreen.replace('    .plugin(tauri_plugin_notification::init())\n', '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /桌面 builder 链没注册 notification 插件/)
+})
+
+test('插件只挂在 android 链上不算桌面注册', () => {
+  // 只在文件里「出现过」不够：那条链根本不编进桌面，判据必须按链分段
+  const lib = libGreen
+    .replace('    .plugin(tauri_plugin_notification::init())\n', '')
+    .replace(
+      '    .plugin(tauri_plugin_dialog::init())\n    .plugin(crate::platform::init());',
+      '    .plugin(tauri_plugin_notification::init())\n    .plugin(crate::platform::init());',
+    )
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.ok(r.fails.some((f) => /桌面 builder 链没注册/.test(f)), failsText(r))
+  assert.ok(r.fails.some((f) => /也注册了 notification/.test(f)), failsText(r))
+})
+
+test('两条链都注册判红：同一条收件会发两次通知', () => {
+  const lib = libGreen.replace(
+    '    .plugin(tauri_plugin_dialog::init())\n    .plugin(crate::platform::init());',
+    '    .plugin(tauri_plugin_notification::init())\n    .plugin(tauri_plugin_dialog::init())\n    .plugin(crate::platform::init());',
+  )
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /发两次通知/)
+})
+
+test('桌面实现还是空 stub 判红', () => {
+  const plat = platformGreen.replace(
+    platformDesktopBody,
+    `${DESKTOP_CFG}\npub fn notify_new_message(_handle: &AppHandle, _dto: &InboxDto) {}`,
+  )
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /空 stub/)
+})
+
+test('桌面实现自己拼文案（不走 notify_copy 那张表）判红', () => {
+  const plat = platformGreen.replace(
+    'crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref())',
+    '("Studio".to_string(), "发来了一条消息".to_string())',
+  )
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /缺：.*notify_copy/)
+})
+
+test('桌面实现里出现 run_mobile_plugin 判红：桌面没有 Kotlin', () => {
+  const plat = platformGreen.replace('h.notification()', 'platform.0.run_mobile_plugin::<()>("notify", payload)')
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.ok(r.fails.some((f) => /run_mobile_plugin/.test(f)), failsText(r))
+})
+
+test('Android 实现被改成不发 notifyMessage 判红', () => {
+  // 「把 Android 那条也换成桌面插件」看着省代码，实际是把手机通知换成了手机上报错
+  const plat = platformGreen.replace('"notifyMessage"', '"notifyDesktop"')
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /notifyMessage 通道/)
+})
+
+test('两处发射都塞在同一个泵里判红（M4e 的形状，总数 2 救不了）', () => {
+  const sup = [
+    'fn spawn_pumps(handle: AppHandle) {',
+    '    crate::platform::notify_new_message(&h, &dto);',
+    '    crate::platform::notify_new_message(&h, &dto);',
+    '}',
+    '',
+    'fn spawn_lan_pump(handle: AppHandle) {',
+    '    emit_event(&handle, EV_INBOX, &dto);',
+    '}',
+    '',
+  ].join('\n')
+  const r = judgeAll(libGreen, platformGreen, sup)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /spawn_lan_pump（LAN 面）/)
+})
+
+test('注释里的函数名不算发射点', () => {
+  const sup = supervisorGreen.replace(
+    '        crate::platform::notify_new_message(&handle, &dto);',
+    '        // 这里以前漏了 crate::platform::notify_new_message(&handle, &dto); 现在补上了',
+  )
+  const r = judgeAll(libGreen, platformGreen, sup)
+  // 两条红一起出：平面归属判红 + 总数 <2（后者是 spec §8.1 的原话，留着当独立读数）
+  assert.match(failsText(r), /spawn_lan_pump（LAN 面）里没有 notify_new_message 发射/)
+})
+
+test('字符串里的函数名不算发射点', () => {
+  const sup = supervisorGreen.replace(
+    '        crate::platform::notify_new_message(&handle, &dto);',
+    '        tracing::warn!("notify_new_message(&handle, &dto) 挪走了");',
+  )
+  const r = judgeAll(libGreen, platformGreen, sup)
+  assert.match(failsText(r), /spawn_lan_pump（LAN 面）里没有 notify_new_message 发射/)
+})
+
+test('泵函数改名判红：判据不猜「换了个名字也没关系」', () => {
+  const sup = supervisorGreen.replace('fn spawn_lan_pump(', 'fn spawn_lan_pump_v2(')
+  const r = judgeAll(libGreen, platformGreen, sup)
+  assert.ok(r.fails.some((f) => /找不到 spawn_lan_pump/.test(f)), failsText(r))
+})
+
+test('少一个文件判红（三条判据分别读三份文件）', () => {
+  const r = judgeDesktopResidency({ schema: SCHEMA, files: [{ name: 'lib.rs', text: libGreen }] })
+  assert.equal(r.fails.length, 2, failsText(r))
+  assert.ok(r.fails.every((f) => /少了要扫的文件/.test(f)), failsText(r))
+})
+
+test('判据契约对不上判红', () => {
+  const r = judgeDesktopResidency({ schema: 99, files: [] })
+  assert.equal(r.fails.length, 1)
+  assert.match(r.fails[0], /schema/)
+})
+
+test('格式串里的花括号不许参与函数体配平', () => {
+  // `tracing::warn!("id={}", n.id)` 的 `{}` 若参与配平，函数体会被算短，后面的发射点就数不到
+  const sup = [
+    'fn spawn_pumps(handle: AppHandle) {',
+    '    tracing::warn!("收件事件找不到行 id={}", n.id);',
+    '    crate::platform::notify_new_message(&h, &dto);',
+    '}',
+    '',
+    'fn spawn_lan_pump(handle: AppHandle) {',
+    '    crate::platform::notify_new_message(&handle, &dto);',
+    '}',
+    '',
+  ].join('\n')
+  const r = judgeAll(libGreen, platformGreen, sup)
+  assert.equal(r.fails.length, 0, failsText(r))
+})
+
+// —— 真代码：这一条才是「M4g-T3 已落地」的判据 ——
+
+test('仓库现状：桌面通知三条判据全绿', () => {
+  const read = (n) => ({ name: n, text: fs.readFileSync(SRC + n, 'utf8') })
+  const r = judgeDesktopResidency(files(read('lib.rs'), read('platform.rs'), read('supervisor.rs')))
+  assert.equal(r.fails.length, 0, failsText(r))
+  // 不钉行号：这三份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
+  // 钉的是每条判据都真跑出了读数（少一条就是那条判据没执行）。
+  assert.equal(r.readings.length, 6, r.readings.join('\n'))
+  for (const want of ['notification 插件', 'Kotlin 渠道', 'notify_copy', 'notifyMessage', 'spawn_pumps', 'spawn_lan_pump']) {
+    assert.ok(r.readings.some((x) => x.includes(want)), `读数里没有「${want}」：\n${r.readings.join('\n')}`)
+  }
+})

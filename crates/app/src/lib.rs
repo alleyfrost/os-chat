@@ -108,6 +108,10 @@ pub fn run() {
             tracing::debug!("单实例：第二实例已交出控制权，唤回主窗");
             reveal_main_window(app);
         }))
+        // 桌面通知（M4g spec §5）：发射点在 Rust 侧的事件泵（platform::notify_new_message），
+        // 不在前端——常驻面成立的前提就是「窗可能是隐藏的」，通知不能依赖一个用户正要关掉的载体。
+        // 只挂桌面这条链：Android 已有 Kotlin 渠道（MESSAGES_CHANNEL），两边都挂就是同一条收件发两次。
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         // 关窗=隐藏：✕ 不退出进程，数据面继续跑。prevent_close 是**全局**钩子，所以「哪些窗适用」
         // 必须是判据而不是无条件吞掉——否则将来多开一个窗就成了关不掉的窗（desktop::hides_on_close）。

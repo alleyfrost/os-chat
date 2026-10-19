@@ -117,8 +117,32 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     });
 }
 
+/// 桌面收件通知（M4g spec §5）：正文只从 `desktop::notify_copy` 那张表来，两处发射点共用一份。
+///
+/// 为什么不在调用线程直接 `show()`：这一发是被两条事件泵的收件分支**同步**调用的（supervisor.rs），
+/// 而 notify-rust 的 `show()` 是同步的（macOS 上还要 spawn 一个 helper 进程）。泵循环被堵住，
+/// 卡住的是那一平面的上屏，不只是通知——所以与 Android 那条同形：算完文案就 spawn。
+///
+/// 日志留异常原文：桌面没有 Kotlin 侧那条 logcat 可对照，这一发是本机唯一的记录
+/// （Android 那条不留原文是因为异常在 logcat 里本来就在）。
 #[cfg(not(target_os = "android"))]
-pub fn notify_new_message(_handle: &AppHandle, _dto: &InboxDto) {}
+pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
+    use tauri_plugin_notification::NotificationExt;
+    // `handle.notification()` 的前提是插件挂在桌面 builder 链上（lib.rs，M4g-T3 同一发）。
+    let (title, body) = crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref());
+    let h = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = h
+            .notification()
+            .builder()
+            .title(&title)
+            .body(&body)
+            .show()
+        {
+            tracing::warn!("桌面通知未起来：{e}");
+        }
+    });
+}
 
 #[derive(Serialize)]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
