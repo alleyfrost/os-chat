@@ -5,13 +5,17 @@
 
 export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) {
   return {
-    // 附件：单选一个文件，交出去的是**一条本机字符串**，不是 File 对象——webview 不读内容，
+    // 附件：可以多选，交出去的是**一串本机字符串**而不是 File 对象——webview 不读内容，
     // 读的是 Rust 侧（Plan A 的 Job::file 流式算 sha256+size）。
     // 形状随平台：桌面是绝对路径，Android 是 `content://` URI（官方 dialog 插件回 uri.toString()）。
     // 两者的差别由 Rust 判（platform::is_content_uri），前端不猜、也不加分支。
-    async pickPath() {
-      const p = await openDialog({ multiple: false, directory: false })
-      return typeof p === 'string' && p.length > 0 ? p : null
+    // M4f 开多选：`multiple: true` 显式下传，Android 的 DialogPlugin.kt:80 把它喂给
+    // Intent.EXTRA_ALLOW_MULTIPLE；回包按 multiple 分叉成数组（OpenResponse::Files），单串兜成一条。
+    async pickPaths() {
+      const p = await openDialog({ multiple: true, directory: false })
+      if (p == null) return []
+      const arr = Array.isArray(p) ? p : [p]
+      return arr.filter((x) => typeof x === 'string' && x.length > 0)
     },
 
     // 另存：把条目里的文件名当建议名递进去（defaultPath 不是目录时就是保存面板的文件名输入框）。

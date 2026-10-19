@@ -2,15 +2,25 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { makeHost } from '../src/host.js'
 
-/// open 的选项必须**显式**写 false：`{}` 在 Tauri 侧同样是单选文件，但这条测试钉的是
-/// 「前端传下去的选项长什么样」，将来有人加 `directory: true` 会立刻在这里失败。
-test('pickPath：选中给绝对路径，取消给 null，不抛', async () => {
+/// M4f：附件改多选。两条纪律钉在这里——
+/// ① `multiple: true` 必须**显式**下传：Android 侧 `DialogPlugin.kt:80` 把它直接喂给
+///    `Intent.EXTRA_ALLOW_MULTIPLE`，不传就是单选，前端这里没有第二次机会。
+/// ② 返回值形状按平台分叉：`plugin-dialog` 的 `open` 在 multiple 时回 `OpenResponse::Files`
+///    （数组），但兜住单串是因为这条命令的回包形状由 Rust 的 enum 决定、不由本文件决定——
+///    认不出的形状一律当「没选」，绝不把 `undefined` 喂给 sendFile。
+test('pickPaths：多选回数组、单选形状兜成一条、取消回空串数组', async () => {
   const seen = []
-  const h = makeHost({ openDialog: async (o) => { seen.push(o); return '/Users/me/Desktop/a.pdf' } })
-  assert.equal(await h.pickPath(), '/Users/me/Desktop/a.pdf')
-  assert.deepEqual(seen, [{ multiple: false, directory: false }])
-  assert.equal(await makeHost({ openDialog: async () => null }).pickPath(), null)
-  assert.equal(await makeHost({ openDialog: async () => '' }).pickPath(), null, '空串不是路径')
+  const h = makeHost({ openDialog: async (o) => { seen.push(o); return ['/a.pdf', '/b.pdf'] } })
+  assert.deepEqual(await h.pickPaths(), ['/a.pdf', '/b.pdf'])
+  assert.deepEqual(seen, [{ multiple: true, directory: false }])
+  assert.deepEqual(await makeHost({ openDialog: async () => '/a.pdf' }).pickPaths(), ['/a.pdf'], '单串兜成一条')
+  assert.deepEqual(await makeHost({ openDialog: async () => null }).pickPaths(), [])
+  assert.deepEqual(await makeHost({ openDialog: async () => [] }).pickPaths(), [])
+  assert.deepEqual(
+    await makeHost({ openDialog: async () => ['/a.pdf', '', 7, null] }).pickPaths(),
+    ['/a.pdf'],
+    '空串与非串不是路径',
+  )
 })
 
 test('chooseDest：建议名交给 save 的 defaultPath，取消给 null', async () => {

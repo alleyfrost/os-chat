@@ -49,10 +49,21 @@ async function send() {
 
 async function attach() {
   if (!linkReady.value) return
-  const path = await host.pickPath()
-  if (!path) return
-  if (isLan.value) await store.lanSendFile(state.active, path)
-  else await store.sendFile(state.active, path)
+  const paths = await host.pickPaths()
+  if (paths.length === 0) return
+  // Android 的 content:// 要先落一个真路径（M4e/M4f 的暂存），那一步在 outbox 建行**之前**，
+  // 期间画面什么都不出现——大文件能空好几百毫秒，所以先给一句进行中。
+  // 只在全部成功时清：失败那句人话由 attempt 写进同一个 notice，覆盖它就是盖掉报错。
+  store.setNoticeText('正在准备附件…')
+  let allOk = true
+  // 串行，与拖拽那条循环同一裁决（F）：每个回包就是一张卡，顺序可控。
+  for (const p of paths) {
+    const ok = isLan.value
+      ? await store.lanSendFile(state.active, p)
+      : await store.sendFile(state.active, p)
+    if (!ok) allOk = false
+  }
+  if (allOk) store.setNoticeText(null)
 }
 
 // 文案表在 state.js 的 composerHint 里（单源），组件只把四个当下状态递进去。
