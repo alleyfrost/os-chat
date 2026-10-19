@@ -8,7 +8,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.ValueCallback
 import android.webkit.WebView
@@ -76,7 +75,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
     val taken: MutableSet<String> =
       File(activity.filesDir, SHARE_DIR_NAME).list()?.toMutableSet() ?: mutableSetOf()
     for ((index, uri) in uris.withIndex()) {
-      val rawName = displayName(uri)
+      val rawName = ContentMeta.displayName(activity.contentResolver, uri)
       // 顺序钉死：storedName → capBytes → disambiguate，绝不反过来、也不在 disambiguate 之后再 cap。
       // capBytes 是必需的：safeName 的 MAX_NAME=120 数的是 UTF-16 char，120 个汉字是 360 字节，
       // ext4/f2fs 的单个路径组件上限是 255 字节——不截字节就会在 stage() 的 FileOutputStream 上炸。
@@ -148,20 +147,6 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
       if (uri !in out) out.add(uri)
     }
     return out
-  }
-
-  private fun displayName(uri: Uri): String? {
-    try {
-      activity.contentResolver
-        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        ?.use { c ->
-          val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-          if (c.moveToFirst() && i >= 0 && !c.isNull(i)) return c.getString(i)
-        }
-    } catch (e: Exception) {
-      Log.w(TAG, "share name query failed")
-    }
-    return uri.lastPathSegment
   }
 
   // content:// 流式拷进 app 私有目录。名字已经过 ShareRules 净化，所以 File(dir, name) 拼不出穿越。

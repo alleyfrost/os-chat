@@ -13,6 +13,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
@@ -49,6 +50,14 @@ class NotifyArgs {
   // 消息正文、文件名、大小、时间不会出现在这里——Kotlin 侧没有构造它们的能力。
   lateinit var title: String
   lateinit var body: String
+}
+
+@InvokeArg
+class StageForSendArgs {
+  // 键名是跨语言协议（platform.rs 的 StageForSendArgs 钉了序列化字节）：uri = 选择器返回的
+  // content:// 串，dir = Rust 侧 send_staging_dir 算出来的落盘目录。两个都不由 Kotlin 自行决定。
+  lateinit var uri: String
+  lateinit var dir: String
 }
 
 @Keep            // M3b spec :207 承诺的那一条，本档落实；spec §6.4 的三条按注解 keep 是主力，这一条是双保险
@@ -171,6 +180,52 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     } else {
       val resp = JSObject()
       resp.put("placement", placement)
+      invoke.resolve(resp)
+    }
+  }
+
+  // 发件暂存（M4e）：Android 选择器返回的是 content:// 串，std::fs 打不开这种形状——
+  // 所以先把字节流进 app 私有目录，再把真路径交回 Rust 走既有的 Job::file 流式哈希。
+  // 目录由 Rust 定（platform.rs 的 send_staging_dir），Kotlin 只搬字节；名字沿用分享入向那一串净化：
+  // storedName → capBytes → disambiguate，顺序不能反（SharePlugin.kt:80 是这条顺序的权威注释）。
+  // 成功 resolve {"path": 真路径}，任何失败 resolve 空对象 ⇒ Rust 的 staged_path 判 None ⇒ StorageIo 人话。
+  // 读 content:// 不需要任何运行时权限：授权随选择器交回的那发 URI 而来。日志不打异常原文（spec §8）。
+  @Command
+  fun stageForSend(invoke: Invoke) {
+    var dest: File? = null
+    val path = try {
+      val args = invoke.parseArgs(StageForSendArgs::class.java)
+      if (!SendRules.isContentUri(args.uri)) throw IllegalArgumentException("not a content uri")
+      // 先规范化一次再过门：门认的是 canonical 串，`..` 在 canonicalFile 里不存在（saveToMedia 同一条纪律）。
+      val dir = File(args.dir).canonicalFile
+      if (!SendRules.isSendStaging(dir.path, activity.dataDir.canonicalFile.path)) {
+        throw IllegalArgumentException("dir is not the send staging dir")
+      }
+      val uri = Uri.parse(args.uri)
+      // taken 从磁盘上已在的暂存名起步，不是每次从空集开始（SharePlugin.kt:71 那条教训：
+      // 同名覆盖会把上一发的字节顶掉，于是「附件 A」发出去的是内容 B）。
+      val name = ShareRules.disambiguate(
+        dir.list()?.toSet() ?: emptySet(),
+        ShareRules.capBytes(ShareRules.storedName(ContentMeta.displayName(activity.contentResolver, uri), 1L))
+      )
+      val target = File(dir, name)
+      dest = target
+      val input = activity.contentResolver.openInputStream(uri)
+        ?: throw IllegalStateException("no stream")
+      input.use { i -> target.outputStream().use { o -> i.copyTo(o) } }
+      target.absolutePath
+    } catch (e: Exception) {
+      // 半截文件不留：拷到一半断流的话，这份没人引用的残品会一直躺在暂存目录里
+      // （writeViaMediaStore 那条「不给公共目录留半截文件」纪律的私有目录版本）。
+      dest?.delete()
+      Log.w(TAG, "send stage failed")
+      null
+    }
+    if (path == null) {
+      invoke.resolve(JSObject())
+    } else {
+      val resp = JSObject()
+      resp.put("path", path)
       invoke.resolve(resp)
     }
   }
