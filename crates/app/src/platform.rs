@@ -256,6 +256,58 @@ pub fn stale_send_staging(existing: &[String], live: &HashSet<String>) -> Vec<St
         .collect()
 }
 
+#[derive(Serialize)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct StageForSendArgs {
+    uri: String,
+    dir: String,
+}
+
+/// `stageForSend` 回包 → 暂存后的真路径。判据与 `extract_pending` 同一条纪律：只认那一格非空串。
+pub fn staged_path(resp: &serde_json::Value) -> Option<String> {
+    let p = resp.get("path")?.as_str()?;
+    if p.is_empty() {
+        return None;
+    }
+    Some(p.to_string())
+}
+
+/// 把 `content://` URI 的字节抄进应用私有目录，回那条真路径（M4e 修法本体）。
+/// 方向与 `save_to_media` 相反：那条是我们往公开位置写，这条是把 provider 的字节取进来。
+/// **目录由 Rust 给定**（`send_staging_dir`），Kotlin 只搬字节 + 净化文件名，不参与路径决策。
+/// 同步等回包：这是用户点「发送」之后的一次动作，不在任何泵线程上（同 `save_to_media`）。
+/// 失败只回 `None`、日志只留事件名；上屏的人话由调用方查 `StorageIo` 那张表——这里不建第二张。
+#[cfg(target_os = "android")]
+pub async fn stage_for_send(handle: &AppHandle, uri: &str, dir: &Path) -> Option<String> {
+    let Some(platform) = handle.try_state::<Platform>() else {
+        tracing::warn!("keepalive 插件未注册");
+        return None;
+    };
+    let platform = platform.inner().clone();
+    let args = StageForSendArgs {
+        uri: uri.to_string(),
+        dir: dir.to_string_lossy().into_owned(),
+    };
+    let Ok(resp) = platform
+        .0
+        .run_mobile_plugin_async::<serde_json::Value>("stageForSend", args)
+        .await
+    else {
+        // 通道级失败不带异常原文，口径同本模块另外三条（spec §8）。
+        tracing::warn!("stageForSend 通道未回包");
+        return None;
+    };
+    staged_path(&resp)
+}
+
+/// 桌面没有这一发：`tauri-plugin-dialog` 在桌面上回的就是文件系统路径，`is_content_uri` 恒假，
+/// 调用方那个分支根本走不到。留着 stub 是为了让 `commands.rs::send_file` 不必再写一次 cfg
+/// （同 `save_to_media` / `take_pending_share` 的两条 stub）。
+#[cfg(not(target_os = "android"))]
+pub async fn stage_for_send(_handle: &AppHandle, _uri: &str, _dir: &Path) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,6 +491,42 @@ mod tests {
             stale_send_staging(&existing, &live),
             existing,
             "名单里那条不相干的路径不该保护 a.jpg"
+        );
+    }
+
+    /// 跨语言边界的键名就是协议（同 `on` / `src`+`name` 两条的先例）：Kotlin 的 `parseArgs`
+    /// 关着 `FAIL_ON_UNKNOWN_PROPERTIES`，键拼错**不报错**，只是拿不到值。
+    /// 这里钉序列化字节，不钉结构体形状。
+    #[test]
+    fn stage_for_send_args_wire_keys_are_exactly_uri_then_dir() {
+        let json = serde_json::to_string(&StageForSendArgs {
+            uri: "content://media/external/images/media/1".into(),
+            dir: "/data/user/0/com.oschat.app/files/send".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"uri":"content://media/external/images/media/1","dir":"/data/user/0/com.oschat.app/files/send"}"#
+        );
+    }
+
+    /// Kotlin 写成回 `{"path":"<真路径>"}`，任何失败回空对象（同 `takePendingShare` 的地基读数 6）。
+    /// 空对象 / null / `path: null` / `path` 不是串 / 串为空 都判 None——空路径当成功会把
+    /// 一个打不开的空串交给 `Job::file`，症状退回本次要修的假话文案。
+    #[test]
+    fn staged_path_reads_only_a_non_empty_path_string() {
+        for empty in [
+            serde_json::json!({}),
+            serde_json::Value::Null,
+            serde_json::json!({ "path": null }),
+            serde_json::json!({ "path": 7 }),
+            serde_json::json!({ "path": "" }),
+        ] {
+            assert_eq!(staged_path(&empty), None, "「{empty}」不是成品");
+        }
+        assert_eq!(
+            staged_path(&serde_json::json!({ "path": "/d/send/a.jpg" })).as_deref(),
+            Some("/d/send/a.jpg")
         );
     }
 }
