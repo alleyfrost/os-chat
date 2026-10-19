@@ -33,6 +33,16 @@ node scripts/m3/android_io_checks.mjs \
   crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt \
   crates/app/gen/android/app/src/main/java/com/oschat/app/SharePlugin.kt \
   || { echo "② 有搬字节的调用排在主线程上（上一条 node 的 stderr 就是原因）"; exit 1; }
+# 收 `path: String` 的 IPC 命令必须过 content:// 那道门：单源 scripts/m3/content_uri_checks.mjs
+# （离线回归：crates/app/ui/test/content-uri-checks.test.js），与 debug 门同一份。
+# 判的是同一批 Rust 源码——release 变体编译的也是它们，content:// 进 File::open 不会因为换 build type 就成功。
+# 文件名单由 grep 现取、不写死：今天声明 #[tauri::command] 的只有 commands.rs 一份，将来新开一份名单自己长出来。
+# `|| true` 是必须的：find 因 grep 无命中而返非零时，set -e 会在赋值那一行掐掉脚本，下面那句人话永远读不到。
+RUST_CMDS=$(find crates/app/src -name '*.rs' -exec grep -l '#\[tauri::command\]' {} + || true)
+test -n "$RUST_CMDS" || { echo "② 找不到声明 #[tauri::command] 的 Rust 源文件，content:// 门无法判"; exit 1; }
+# shellcheck disable=SC2086  # 名单按空白分词是故意的：路径全在本仓控制下，不含空格。
+node scripts/m3/content_uri_checks.mjs $RUST_CMDS \
+  || { echo "② 有收 path: String 的命令没过 content:// 门（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ cargo tauri android build --apk --target aarch64（release：不带 --debug）"
 (cd crates/app && cargo tauri android build --apk --target aarch64 --features custom-protocol)

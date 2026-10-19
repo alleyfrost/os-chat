@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # M3a 门（spec §7）：五步串行，任何一步红即非零退出。
 #   ① 工具链预检（java 17 / ANDROID_HOME+NDK / tauri-cli ~2.12 / rustup target / init 生成物的 compileSdk）
-#   ② vite build + 前端下限门 es2018 + 分享弹层判据 + 搬字节线程面判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 与 scripts/m3/android_io_checks.mjs 各一份）
+#   ② vite build + 前端下限门 es2018 + 分享弹层判据 + 搬字节线程面判据 + content:// 门判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 与 scripts/m3/android_io_checks.mjs 与 scripts/m3/content_uri_checks.mjs 各一份）
 #   ③ cargo tauri android build --apk --debug --target aarch64（custom-protocol 必须开——debug 不开读 devUrl，装机即白屏）
 #   ④ APK 存在 + apksigner verify + 三条产物断言（JNI 符号 / 内嵌 assets / merged manifest 的三条判据：权限集 + <service> 总量 + 分享 filter）
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
@@ -45,6 +45,19 @@ node scripts/m3/android_io_checks.mjs \
   crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt \
   crates/app/gen/android/app/src/main/java/com/oschat/app/SharePlugin.kt \
   || { echo "② 有搬字节的调用排在主线程上（上一条 node 的 stderr 就是原因）"; exit 1; }
+# 收 `path: String` 的 IPC 命令必须过 content:// 那道门：单源 scripts/m3/content_uri_checks.mjs
+# （离线回归：crates/app/ui/test/content-uri-checks.test.js）。判的是 Rust 源码，编译进这一发 APK，理由同上两格。
+# 文件名单由 grep 现取、不写死：今天声明 #[tauri::command] 的只有 commands.rs 一份，将来新开一份名单自己长出来，
+# 不会出现「门只看老那份、新那份没人管」。`|| true` 是必须的——find 因 grep 无命中而返非零时，
+# set -e 会在赋值那一行就把脚本掐掉，下面那句人话永远读不到（bash 3.2 实测 EXIT=1、零输出）。
+RUST_CMDS=$(find crates/app/src -name '*.rs' -exec grep -l '#\[tauri::command\]' {} + || true)
+test -n "$RUST_CMDS" || { echo "② 找不到声明 #[tauri::command] 的 Rust 源文件，content:// 门无法判"; exit 1; }
+# 这一判红意味着 Android 选择器交回的 content:// 串会直接进 File::open，症状是一句假话「要发送的文件不存在或已被移动」。
+# M4e 就是这么漏了局域网面那一发（lan_send_file 修在 6665a70），而那个缺陷在离线环境里测不到
+# （要一条真 URI + 一条 Kotlin 通道 + 一个同 L2 的对端；U98 本轮就被网络挡住）——测不到的机制就用判据钉住。
+# shellcheck disable=SC2086  # 名单按空白分词是故意的：路径全在本仓控制下，不含空格。
+node scripts/m3/content_uri_checks.mjs $RUST_CMDS \
+  || { echo "② 有收 path: String 的命令没过 content:// 门（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ cargo tauri android build --apk --debug --target aarch64"
 (cd crates/app && cargo tauri android build --apk --debug --target aarch64 --features custom-protocol)
