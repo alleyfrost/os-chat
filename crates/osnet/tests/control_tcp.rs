@@ -305,7 +305,7 @@ async fn peer_events_online_then_offline() {
                 match ev {
                     Ok(PeerEvent::Online(_)) => n += 1,
                     Ok(PeerEvent::Offline(h)) => panic!("offline before stop: {h}"),
-                    Ok(PeerEvent::Rtt(..)) | Err(_) => continue,
+                    Ok(PeerEvent::Rtt(..)) | Ok(PeerEvent::Removed(_)) | Err(_) => continue,
                 }
             }
         }
@@ -781,6 +781,85 @@ async fn departed_peer_leaves_the_snapshot() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     ea.stop();
+}
+
+/// 幽灵的第二种形态（M4d 真机轮 U86 实测）：链路摘了、后端快照也干净了，但**摘除本身不发事件**。
+/// 手机上 `roster changed → v14`（09:20:47）→ 最后一次 `事件出界 peers:changed`（09:20:49）→
+/// `链路移除 dev-1：失联且已不在名单`（09:20:50）——事件早于摘除 1.6s，摘除之后没有下一条事件。
+/// app 的 peers 泵是「任一事件 → 全量快照」，没事件就不重取，界面上那颗灰节点一直挂到 81s 后仍在。
+/// 上面的 `departed_peer_leaves_the_snapshot` 只能证后端快照，证不到出界这一环，所以另钉一条。
+#[tokio::test]
+async fn reaped_link_emits_removed_event() {
+    const P_A: u16 = 21058;
+    const P_B: u16 = 21059;
+    let hb = fast_hb();
+    let addr_a: SocketAddr = format!("127.0.0.1:{P_A}").parse().unwrap();
+    let addr_b: SocketAddr = format!("127.0.0.1:{P_B}").parse().unwrap();
+
+    let src_a = MutablePeerSource::new(vec![("dev-3".into(), addr_b, "Mock-Three".into())]);
+    let ea = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_a.clone(),
+        LocalInfo {
+            hostname: "dev-2".into(),
+            display_name: "Two".into(),
+        },
+        hb.clone(),
+        P_A,
+    );
+    let src_b = InMemoryPeerSource::new(vec![("dev-2".into(), addr_a, "Mock-Two".into())]);
+    let eb = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_b,
+        LocalInfo {
+            hostname: "dev-3".into(),
+            display_name: "Three".into(),
+        },
+        hb.clone(),
+        P_B,
+    );
+    // 订阅早于摘除：真消费者（app 的 peers 泵）就是在这条通道上等「名单短了一条」。
+    let mut rx = ea.events();
+    ea.start();
+    eb.start();
+    wait_state(&ea, "dev-3", true).await;
+
+    src_a.remove("dev-3");
+    eb.stop();
+
+    // 先等后端快照真的收缩，否则「没收到 Removed」可能只是摘除还没发生（假红）。
+    let mut deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if !ea.peers().iter().any(|p| p.hostname == "dev-3") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "dev-3 仍留在快照里：摘除没发生，后面的出界断言无从谈起"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 收缩之后必须还有一条 Removed 出界。Removed 与摘除在同一次 check_staleness 里发生，
+    // 所以这里不存在「事件已在缓冲里被错过」的窗口；先前那批 Online/Offline/Rtt 直接吞掉。
+    deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+            Err(_) => {}
+            Ok(Err(RecvError::Closed)) => panic!("事件通道提前 Closed：dev-3 的摘除送不到订阅者"),
+            Ok(Err(RecvError::Lagged(_))) => {}
+            Ok(Ok(PeerEvent::Removed(h))) => {
+                assert_eq!(h, "dev-3", "Removed 带错了 hostname");
+                ea.stop();
+                return;
+            }
+            Ok(Ok(_)) => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "摘除后 2s 内没有 PeerEvent::Removed 出界 ⇒ 界面上的幽灵节点不会消失"
+        );
+    }
 }
 
 /// M4d N1：`stop()` 必须关掉 `PeerEvent` 广播通道，让每个订阅者拿到 `Closed` 而不是永远 await。

@@ -95,6 +95,10 @@ pub enum PeerEvent {
     Online(String),
     Offline(String),
     Rtt(String, u64),
+    /// 一条链路被从 `links` 里摘掉（失联且已不在名单）。必须出界：快照取法是
+    /// 「名单 ∪ links.keys()」，摘除让 `peers()` 收缩，而消费者只在**收到事件时**才重取快照——
+    /// 不发事件，界面上那颗灰节点就永远留着（M4d 真机轮 U86 实测 81s 后仍在）。
+    Removed(String),
 }
 
 /// 引擎的名单/地址源：真实现为 roster（OverlayPeerSource，虚IP:CTRL_PORT），
@@ -626,6 +630,9 @@ impl ControlEngine {
             for h in &gone {
                 if l.remove(h).is_some() {
                     tracing::debug!("链路移除 {h}：失联且已不在名单");
+                    // 摘除必须自己发一条：失联翻转那次事件早于这里（实测早 1.6s），
+                    // 只靠它的话，消费者重取的快照里幽灵还在。
+                    fired.push(PeerEvent::Removed(h.clone()));
                 }
             }
         }
