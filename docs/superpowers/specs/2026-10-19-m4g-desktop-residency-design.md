@@ -1,0 +1,144 @@
+# M4g 桌面发布与常驻面 设计
+
+日期：2026-10-19 ｜ 上位 spec：`2026-10-10-oschat-cross-device-sync-design.md` §6（桌面形态）、§5（通知）、§10（M4 打磨发布）
+现状起点：`crates/app/tauri.conf.json` 里 `bundle.active = false`、`targets = []`；`crates/app/src/` 全仓没有 `on_window_event` / `TrayIconBuilder` / autostart / single-instance 的任何一处；桌面收不到系统通知（Android 侧 `PlatformPlugin.kt` 早有 `MESSAGES_CHANNEL`）。
+
+## 1. 范围与出界
+
+**这一档做的（桌面 = macOS 为主，Linux/Windows 顺带）：**
+
+1. **关窗即隐藏**：点红色 ✕ 不退出进程，数据面继续跑；`RunEvent::Reopen`（Dock 图标点击）与第二个实例的启动都把主窗唤回来。
+2. **托盘常驻**：托盘图标 + 菜单「打开 oschat / 退出」；左键单击唤窗。
+3. **单实例**：第二个进程不重复起数据面（两套 plane 抢同一份 store 与同一组端口是真损坏），并顺手唤窗。
+4. **桌面通知**：收件新增（圈子面与 LAN 面两个发射点）发一条系统通知，正文说清「谁发了什么」。
+5. **自启**：设置浮层一条开关，用户点头才往系统登记（默认关）。
+6. **可安装的 .app**：`bundle.active` 打开、补齐 bundler 必填元数据，出门一个 `oschat.app`（顺带 .dmg）。
+
+**出界（登记，不在本档）：**
+
+- macOS 服务菜单 / `oschat://` URL scheme / Finder 打开方式（spec §6 第 2 项，要 Swift shim，单开一档）。
+- 托盘右键「发送剪贴板文本→某设备」（§6 第 8 行的快捷项，依赖剪贴板读权限与设备选择 UI）。
+-  notarization / 开发者证书分发：本机自用不需要，spec §1 已把发布资产判给出界。
+- Android 面一字不动（本档所有依赖都关在桌面 cfg 里，见 §2）。
+
+## 2. 依赖怎么关进桌面（这一节是本档的安全前提）
+
+三条插件全部写成 target 专属依赖，不进取件面：
+
+```toml
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-notification = "2.7.0"
+tauri-plugin-single-instance = "2.5.4"
+```
+
+**为什么这样就够了（读的是上游源码，不是印象）**：Android 侧「哪个插件进 gradle、进 merged manifest」由 `tauri-build` 的 `generate_gradle_files` 决定，而它枚举的依据**只有构建脚本发出的 link 指令**——`tauri-build-2.7.2/src/mobile.rs:159-186` 逐条扫环境变量 `DEP_*_ANDROID_LIBRARY_PATH` 拼 `tauri.settings.gradle`。这些变量只有**真的为 android 目标编译了那个插件 crate** 才会出现；target 门一关，android 构建根本不编译它们，build 脚本不跑，gradle 里就没有那一项，manifest 也就没有任何新权限。这正是 M3b 裁决「不用官方 notification 插件」时担心的那条泄漏路径（`RECEIVE_BOOT_COMPLETED` / `WAKE_LOCK`），如今在源头被切断，而不是靠 `manifest_checks.mjs` 事后抓。
+
+另外两条独立成立的旁证：`tauri-plugin-autostart-2.7.0/src/lib.rs:15` 自己就写了 `#![cfg(not(any(target_os = "android", target_os = "ios")))]`；`tauri-plugin-single-instance` 同理只在桌面有实现。
+
+`tauri` 本身只加两个 feature：`tray-icon`（默认关，实测 `tauri-2.12.3/Cargo.toml` 的 `default = [wry, compression, common-controls-v6, dynamic-acl, x11, dbus]` 不含它）与 `image-png`（`Image::from_bytes` 的解码前提）。
+
+**权限面**：三条插件的 Rust API 都走 `Manager`/`Ext` trait，不经 webview IPC ⇒ `capabilities/default.json` 一字不改（那张表管的是前端能调什么）。自启开关是 app 自己的 `#[tauri::command]`，与既有 29 条命令同源，也不需要新权限条目。
+
+## 3. 关窗即隐藏与唤窗
+
+`WindowEvent::CloseRequested { api, .. }` → `api.prevent_close()` + `window.hide()`。窗口**不销毁**，所以：
+- 事件循环不会因为「最后一个窗口关了」在 Windows/Linux 上自己收摊（那条路要 Destroyed 才走）；
+- 数据面（plane、LAN 面、重试环）本来就挂在 `async_runtime` 上，与窗口生死无关，隐藏后一切照跑；
+- `RunEvent::Exit` 那条收尾（`spawn_blocking_shutdown`）只在真正退出时到——托盘「退出」调 `app.exit(0)`，走的正是这条路，不收尾句柄的那条纪律（M3a 立的）不变。
+
+判据抽成纯函数放新模块 `crates/app/src/desktop.rs`：
+
+```rust
+pub fn hides_on_close(label: &str) -> bool   // 只有主窗「关窗=隐藏」；别的窗照旧关
+pub fn reveals_on_reopen(has_visible_windows: bool) -> bool  // Dock 点击：没有可见窗才唤窗，已有窗时不误伤
+```
+
+`reveals_on_reopen` 的判据不是凑数：`RunEvent::Reopen { has_visible_windows }` 是 AppKit 的 `applicationShouldHandleReopen`，用户在 Dock 点一下时若窗口本来可见（正开着），再 `unminimize + show + set_focus` 一次会打断用户的窗口位置/最小化状态。`false` 才唤。
+
+唤窗动作单点成一个函数 `fn reveal_main_window(handle)`：`unminimize()` → `show()` → `set_focus()`，三步都要（只 show 不 unminimize 的话，最小化过的窗唤出来还是缩在 Dock 里）。Reopen、托盘、单实例回调三个入口共用它。
+
+## 4. 托盘
+
+`TrayIconBuilder::with_id("oschat-tray")` + `.tooltip("oschat")` + 图标用 `include_bytes!("../icons/32x32.png")` 走 `Image::from_bytes`（编译期内嵌：不依赖运行时 cwd，也不依赖 bundle 里的 Resources 布局——`.app` 里 `icons/` 并不存在）。`show_menu_on_left_click(false)`，左键=唤窗，右键=菜单：
+
+- 「打开 oschat」 → `reveal_main_window`
+- 「退出 oschat」 → `app.exit(0)`
+
+菜单项 id 是判据的一部分（点击分发按 id 匹配），所以 `desktop.rs` 里给出常量 `TRAY_ID` / `TRAY_OPEN_ID` / `TRAY_QUIT_ID`，`tray_action(menu_id) -> TrayAction` 纯函数把「哪个 id 干什么」钉成一张可测的表。
+
+## 5. 桌面通知
+
+发射点选在**Rust 侧的事件泵**，不是前端：常驻面成立的前提就是「窗可能是隐藏的」，把通知交给页面等于让它依赖一个我们正要允许用户关掉的载体。圈子面 `spawn_pumps` 的 EV_INBOX 发射处与 LAN 面 `spawn_lan_pump` 的 EV_INBOX 发射处各接一次（两个平面，一处都不能漏——M4e 的那条教训就是只改了一个平面）。
+
+文案单源（`desktop.rs`，纯函数 + 表）：
+
+```rust
+pub fn notify_copy(from_display: &str, kind: &str, file_name: Option<&str>) -> (String, String)
+// title = 发送方显示名；body: text→「发来了一条消息」，file→「发来了文件 <name>」，
+// 其它 kind→「发来了一个 <kind> 条目」（未知 kind 不隐藏不报错，与 spec §7 同调）
+```
+
+实现走 `tauri_plugin_notification::NotificationExt`：`app.notification().builder().title(..).body(..).show()`。
+上游 macOS 实现读的是 `tauri-plugin-notification-2.7.0/src/desktop.rs:518-531`：`notify_rust::set_application(if tauri::is_dev() { "com.apple.Terminal" } else { &self.identifier })`。
+**这条事实要在验收里写清**：dev 构建的通知记在终端名下，只有跑在 `.app` 里才记在 `com.oschat.app` 名下——所以「通知归属对不对」这一格只能在打包产物上判，dev 里红不是缺陷。
+
+Android 侧不动：既有 Kotlin 渠道（`MESSAGES_CHANNEL`）继续承担，桌面这条 `notify` 整块 `#[cfg(not(target_os = "android"))]`，绝不出现两条通知。
+
+## 6. 自启
+
+`tauri-plugin-autostart` 的 `ManagerExt::autolaunch()`，两条 app 命令：`autostart_state() -> bool`、`autostart_set(enabled: bool) -> Result<bool, String>`（读回真值而不是回声——登记失败要照实红）。
+设置浮层加一行开关，**默认关**：往 `~/Library/LaunchAgents` 写 plist 是对用户系统的可见改动，app 自己起来就登记不合理（且 dev 构建登记的还是 `target/debug/` 那个路径）。
+macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autostart-2.7.0/src/lib.rs:26-45`）：SMAppService 那条要真签名，本机自用不适用。
+
+## 7. 打包
+
+`tauri.conf.json` 的 `bundle` 段打开并补元数据。先纠一条容易写假的口径：这些元数据在 `tauri-utils-2.10.1/src/config.rs:1645-1667` **全是 `Option`**，缺了不炸构建；`category` 的真实作用是 bundler 有它才往 Info.plist 写 `LSApplicationCategoryType`（`tauri-bundler-2.10.2/src/bundle/macos/app.rs:253-258`）。这一档还是把它写实——产物 plist 要有可抄的读数，一个连分类和描述都没有的 .app 也不叫发布物：
+
+```json
+"bundle": {
+  "active": true,
+  "targets": ["app", "dmg"],
+  "category": "SocialNetworking",
+  "shortDescription": "局域网与 P2P 设备间的点对点分享",
+  "longDescription": "oschat 在你自己的设备之间直接传文本与文件：圈子面走 P2P 组网，局域网面走同网段直连。数据只落在本机与对端本机，不经任何第三方服务器。",
+  "copyright": "© 2026 alleyfrost",
+  "icon": [ …既有七条… ]
+}
+```
+
+`crate_name`/`productName` 用现有 `oschat`；`identifier` 用现有 `com.oschat.app`。产物：`target/release/bundle/macos/oschat.app` 与 `target/release/bundle/dmg/oschat_0.2.0_aarch64.dmg`。
+
+发布口径不变（Cargo.toml 那条注释已经写了）：先 `npm --prefix crates/app/ui run build`，`--features custom-protocol` 必带——否则窗口读 devUrl，裸产物白屏。
+
+## 8. 判据与门
+
+1. **离线静态判据** `scripts/m4/desktop_residency_checks.mjs`（照 `manifest_checks.mjs` 的纪律：全绿才一次性打 stdout，stdout 非空 ⇔ 判据成立）：
+   - 三条插件在 `Cargo.toml` 里必须位于 `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]` 段内（在 `[dependencies]` 段就是红）；
+   - `tauri.conf.json` 的 `bundle.active == true`、`targets` 含 `app`、`category`/`shortDescription` 非空、`icon` 含 `icons/icon.icns`；
+   - `lib.rs` 的桌面 builder 链上四条注册都在（single-instance / autostart / notification / tray），且**发射通知的调用点数 ≥ 2**（圈子面 + LAN 面，M4e 那条漏平面的教训钉成字节判据）；
+   - `capabilities/default.json` 的 permissions 一字未增（防「顺手加个 plugin:default」把权限面放宽）。
+2. **构建门** `scripts/m4/desktop_bundle.sh`：①`cargo test -p app --lib` ②node 离线判据 + 既有四判据复量 ③`npm run build` + `ui_budget.sh` ④`cargo tauri build --features custom-protocol` ⑤产物结构断言（`Contents/MacOS/oschat` 存在且可执行、`Info.plist` 的 `CFBundleIdentifier == com.oschat.app`、`CFBundleIconFile` 指到真实 icns、`Resources` 里内嵌前端产物命中 `/index.html`）⑥读数格（.app 体积、dmg 体积——只抄不判红，照 M3c release 门那三格的口径）。
+3. **单测**：`desktop.rs` 四个纯判据 + 文案表 + tray id 表；`commands.rs` 两条自启命令的形态走 `cargo test -p app --lib`。
+4. **肉眼门 U100–U107**（成文于本档 §9，跑真 .app）：✕ 后进程还在且托盘在 / 点 Dock 或托盘唤回原窗不重建 / 二次启动只唤窗不起第二进程 / 两台机互发消息桌面出通知且归属 oschat / 自启开关打开后 `~/Library/LaunchAgents/com.oschat.app.plist` 出现、关掉后消失 / 托盘退出后数据面干净收尾（日志里有 shutdown 那一发，无 panic）。
+
+## 9. 真机/肉眼清单（U 段续号）
+
+- U100 关窗=隐藏：点 ✕，`pgrep -x oschat` 仍在、Dock 图标消失、托盘在。
+- U101 唤窗：托盘左键与 Dock 图标各一次，窗口回到前台且**不是**重新加载（会话滚动位置保持）。
+- U102 单实例：终端第二次拉起 `open -n oschat.app`，不出现第二个进程，已开窗口被唤到前台。
+- U103 通知（圈子面）：对端发一条文本，桌面收到系统通知，标题=对端显示名、正文=「发来了一条消息」。
+- U104 通知（LAN 面）：同网段设备发来一个文件，通知正文带文件名——这一格专门钉 M4e 那类「只改了一个平面」。
+- U105 自启：设置里打开→`ls ~/Library/LaunchAgents/com.oschat.app.plist` 命中；关掉→文件消失。
+- U106 干净退出：托盘「退出 oschat」→ 日志尾部有收尾那一发、无 panic、plane 端口释放。
+- U107 产物可双击：Finder 里双击 `oschat.app` 起来的是内嵌前端（断 devUrl：把 1420 端口空着也能出画面）。
+
+## 10. 风险与登记
+
+| 风险 | 处置 |
+|---|---|
+| target 门失效导致插件泄漏进 Android manifest | §2 的源码依据 + `manifest_checks.mjs` 白名单双保险；本档不重编 APK，若下一档重编，门的红就是这一格的答案 |
+| dev 构建通知归属终端 | §5 写明「归属只在 .app 上判」，U103 必须在打包产物上跑 |
+| 未签名 .app 被 Gatekeeper 拦 | 本机自产自用不受 quarantined 影响；从别处下载才会拦。分发面出界（§1） |
+| 自启登记指向 dev 路径 | 默认关 + 只在 .app 里由用户点头；U105 的 plist 内容要抄 `ProgramArguments` 一格 |
+| 大文件 `Range` 续传（spec §7） | 仍是未实现的旧账，与本档无关，继续登记 |
