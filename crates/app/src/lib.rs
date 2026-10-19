@@ -88,13 +88,66 @@ pub fn run() {
     let slot_for_run = exit_slot.clone();
 
     // Android 在 builder 之前没有 state 可 manage（句柄在 setup 里才出生）；桌面照旧。
-    // 桌面链逐字不动；`#[cfg]` 只能这样贴在 let 语句上——方法链的一段不接受属性（rustc 实测）。
-    // M3b（spec §3）：Android 多挂一个本地插件承担前台服务与消息通知；桌面 builder 一字不动，
+    // `#[cfg]` 只能这样贴在 let 语句上——方法链的一段不接受属性（rustc 实测）。
+    // M3b（spec §3）：Android 多挂一个本地插件承担前台服务与消息通知；桌面不挂它们，
     // 因为那两条命令在桌面是 no-op——挂上去只是把不存在的 Kotlin 类名塞进注册表。
     // M3c（spec §3）：再挂一个 SharePlugin——分享 intent 由框架派发到插件，桌面同样没有这个类。
+    // M4g（spec §3–§4）：桌面这条链长出常驻面四件事（单实例、关窗即隐藏、托盘菜单、托盘左键）；
+    // Android 这条链一字不动——那三条插件本身就是 target 专属依赖（Cargo.toml），android 根本不编译它们。
     #[cfg(not(target_os = "android"))]
     let builder = tauri::Builder::default()
+        // 单实例排在其它插件**之前**——这是上游 `single_instance::Builder::build` 顶注的原话
+        // （「plugins run in the order they were added and a second instance must be detected before
+        // the rest of your setup runs」）。顺序在这里真正决定的是**其它插件的 setup 会不会先跑**：
+        // 插件初始化在 `Builder::build`（tauri-2.12.3/src/app.rs:2607），而窗与我们的 setup 都在
+        // 之后的 Ready 回调里（同文件 2687-2698），所以无论排第几，第二实例都抢不到建窗那一步——
+        // 它认出同类后直接 `std::process::exit(0)`（platform_impl/macos.rs:28）。
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // 这一发 debug 是给 U102 留读数的：回调只在**第一个**实例里跑，日志命中就证明
+            // 「第二个进程把控制权交了过来」，而不是只有肉眼看得到的一次置顶。
+            tracing::debug!("单实例：第二实例已交出控制权，唤回主窗");
+            reveal_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
+        // 关窗=隐藏：✕ 不退出进程，数据面继续跑。prevent_close 是**全局**钩子，所以「哪些窗适用」
+        // 必须是判据而不是无条件吞掉——否则将来多开一个窗就成了关不掉的窗（desktop::hides_on_close）。
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if app::desktop::hides_on_close(window.label()) {
+                    api.prevent_close();
+                    if let Err(e) = window.hide() {
+                        // 隐藏失败比起不来强：窗还看得见，进程与数据面都还在。
+                        tracing::warn!("关窗隐藏未生效（窗口仍在）：{e}");
+                    }
+                }
+            }
+        })
+        // 托盘右键菜单。MenuEvent 是全局的（窗口菜单将来也走这一发），所以分发只认 id：
+        // desktop::tray_action 认不出的 id 一律 Ignore，不猜「那大概是退出」。
+        .on_menu_event(|app, event| {
+            match app::desktop::tray_action(event.id().as_ref()) {
+                app::desktop::TrayAction::ShowWindow => reveal_main_window(app),
+                // 走的是正规退出路：RunEvent::Exit 照样触发，收尾句柄那条纪律（M3a 立的）不变。
+                app::desktop::TrayAction::Quit => app.exit(0),
+                app::desktop::TrayAction::Ignore => {}
+            }
+        })
+        // 托盘左键=唤窗（`show_menu_on_left_click(false)` 之后左键不再弹菜单）。
+        // 判 id：`on_tray_icon_event` 给的是 AppHandle + 事件本身（不是 TrayIcon，见 Builder 的文档例），
+        // 而 TrayIconEvent 是全局的——不是我们建的那个托盘不该在这里唤窗。
+        .on_tray_icon_event(|app, event| {
+            if let tauri::tray::TrayIconEvent::Click {
+                id,
+                button: tauri::tray::MouseButton::Left,
+                button_state: tauri::tray::MouseButtonState::Up,
+                ..
+            } = event
+            {
+                if id.as_ref() == app::desktop::TRAY_ID {
+                    reveal_main_window(app);
+                }
+            }
+        })
         .manage(state.clone());
     #[cfg(target_os = "android")]
     let builder = tauri::Builder::default()
@@ -144,6 +197,13 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             if let Err(e) = window_vibrancy::apply_acrylic(&window, Some((18, 18, 18, 125))) {
                 tracing::warn!("acrylic 未生效：{e}");
+            }
+            // M4g spec §4：托盘在 setup 里建，图标走编译期内嵌（include_bytes）而不是 bundle 里的 Resources
+            // 路径——`icons/` 在 .app 里并不存在，运行时按相对路径找图标只会依赖启动 cwd。
+            // 建不出来只记 warn：托盘缺席（唤窗少一个入口），但窗口与数据面照常起来——比起不来强。
+            #[cfg(not(target_os = "android"))]
+            if let Err(e) = build_tray(app.handle()) {
+                tracing::warn!("托盘未建立（左键唤窗与右键菜单缺席）：{e}");
             }
             // 装配在 async_runtime 上跑，setup 本身绝不阻塞（窗口必须先出来）——
             // setup 自己就跑在 tauri 的 async_runtime（多线程 Tokio）上，这里 block_on 会 panic，只许 spawn。
@@ -222,6 +282,20 @@ pub fn run() {
                 );
             }
         }
+        // M4g spec §3：Dock 图标点击（AppKit 的 applicationShouldHandleReopen）唤回主窗。
+        // 整块必须 cfg 到 macos——`RunEvent::Reopen` 本身就是 `#[cfg(target_os = "macos")]` 的变体
+        // （tauri-2.12.3/src/app.rs:275-279），Linux/Windows 上这个变体不存在，写进去就是编译不过。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            // 已经有可见窗时不唤：唤窗三步会把用户手动最小化掉的窗强行弹回来，那是打断不是唤醒。
+            if app::desktop::reveals_on_reopen(has_visible_windows) {
+                reveal_main_window(handle);
+            }
+        }
         if let tauri::RunEvent::Exit = event {
             // M3b（spec §3 调用点 3，裁决 R-2）：收尾开跑这一刻就撤常驻通知。
             // 落在 Exit 分支而不是 supervisor::shutdown——那个函数只有 AppState、没有 AppHandle。
@@ -251,6 +325,58 @@ pub fn run() {
             );
         }
     });
+}
+
+/// 唤回主窗：托盘左键、Dock 图标（Reopen）、第二个实例的启动，三个入口共用这一发（M4g spec §3）。
+///
+/// 三步都要，少一步就是一格肉眼门红：只 `show()` 不 `unminimize()`，被最小化过的窗唤出来仍缩在 Dock 里；
+/// 只 show+unminimize 不 `set_focus()`，窗在别的 app 窗口背后，用户看不出 app 已经起来。
+/// 单点成一个函数而不是三处各写一遍，是因为这三步的**顺序**本身就是要保持的性质。
+#[cfg(not(target_os = "android"))]
+fn reveal_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window(app::desktop::MAIN_WINDOW) else {
+        // 只有窗被真销毁过才会走到这里（关窗走的是 hide，不销毁）。记 warn 不炸：唤不出窗
+        // 也比让常驻面把一个错误变成崩溃强。
+        tracing::warn!("唤窗落空：没有 label={}", app::desktop::MAIN_WINDOW);
+        return;
+    };
+    if let Err(e) = window.unminimize() {
+        tracing::warn!("unminimize 未生效：{e}");
+    }
+    if let Err(e) = window.show() {
+        tracing::warn!("show 未生效：{e}");
+    }
+    if let Err(e) = window.set_focus() {
+        tracing::warn!("set_focus 未生效：{e}");
+    }
+}
+
+/// 建托盘（M4g spec §4）。菜单条目与分发都取自 `desktop` 那张表，id 也在那里——
+/// 这张表里出现一条 `tray_action` 认不出的 id，用户看到的就是「点了没反应」的菜单项。
+///
+/// 返回的 `TrayIcon` 句柄就地丢弃是有意的：`build_inner` 会把一份克隆注册进 app 的 resources table
+/// 与 `manager.tray.icons`（tauri-2.12.3/src/tray/mod.rs:351-385），图标由 app 持有，不由这个局部句柄持有。
+#[cfg(not(target_os = "android"))]
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+
+    let [(open_id, open_text), (quit_id, quit_text)] = app::desktop::tray_menu_items();
+    let open = MenuItem::with_id(app, open_id, open_text, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, quit_id, quit_text, true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+
+    TrayIconBuilder::with_id(app::desktop::TRAY_ID)
+        .tooltip(app::desktop::TRAY_TOOLTIP)
+        .menu(&menu)
+        // 左键不弹菜单：左键=唤窗（builder 上的 on_tray_icon_event），右键才是菜单。
+        .show_menu_on_left_click(false)
+        // 编译期内嵌：`.app` 里没有 `icons/` 这个目录，运行时按路径找图标只会依赖启动 cwd。
+        .icon(tauri::image::Image::from_bytes(include_bytes!(
+            "../icons/32x32.png"
+        ))?)
+        .build(app)?;
+    Ok(())
 }
 
 #[cfg(test)]

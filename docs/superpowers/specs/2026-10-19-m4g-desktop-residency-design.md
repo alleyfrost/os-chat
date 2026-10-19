@@ -124,9 +124,13 @@ macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autost
 
 ## 9. 真机/肉眼清单（U 段续号）
 
-- U100 关窗=隐藏：点 ✕，`pgrep -x oschat` 仍在、Dock 图标消失、托盘在。
+- U100 关窗=隐藏：点 ✕，主窗消失但进程仍在（`pgrep -x oschat`——dev 直跑的二进制叫 `app`，这条只在打包产物上判）、Dock 图标**仍在**、托盘在。
+  （T2 接线时更正：本档初稿写「Dock 图标消失」是错的。`window.hide()` 只隐藏窗，Dock 图标归 `NSApplication.activationPolicy` 管，
+  而这一档不调 `App::set_activation_policy`——留着 regular 才有「点 Dock 唤回」这一条路，也就是 U101 的前提。）
 - U101 唤窗：托盘左键与 Dock 图标各一次，窗口回到前台且**不是**重新加载（会话滚动位置保持）。
 - U102 单实例：终端第二次拉起 `open -n oschat.app`，不出现第二个进程，已开窗口被唤到前台。
+  （自动半截已在 T2 跑过：第二进程立即退出、没抢走 7444/7445，第一进程日志出现「单实例：第二实例已交出控制权，唤回主窗」。
+   置顶与滚动位置仍是肉眼格。）
 - U103 通知（圈子面）：对端发一条文本，桌面收到系统通知，标题=对端显示名、正文=「发来了一条消息」。
 - U104 通知（LAN 面）：同网段设备发来一个文件，通知正文带文件名——这一格专门钉 M4e 那类「只改了一个平面」。
 - U105 自启：设置里打开→`ls ~/Library/LaunchAgents/com.oschat.app.plist` 命中；关掉→文件消失。

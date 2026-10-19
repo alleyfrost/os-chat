@@ -43,6 +43,17 @@ pub fn tray_action(menu_id: &str) -> TrayAction {
     }
 }
 
+/// 托盘右键菜单的条目：`(菜单项 id, 文案)`，数组顺序就是菜单顺序（「打开」在上）。
+///
+/// 表留在判据层而不是接线层，因为 id 与分发必须同源：菜单里出现一条 `tray_action` 认不出的 id，
+/// 用户看到的就是**点了没反应**的菜单项——那种漂移在肉眼门上极难抓，单测一行钉得住。
+pub fn tray_menu_items() -> [(&'static str, &'static str); 2] {
+    [(TRAY_OPEN_ID, "打开 oschat"), (TRAY_QUIT_ID, "退出 oschat")]
+}
+
+/// 托盘悬停 tooltip。
+pub const TRAY_TOOLTIP: &str = "oschat";
+
 /// 发件方在通知里怎么称呼：显示名为空（改名没填、或库里就是空串）时不许出现「空白标题」，
 /// 那在通知中心看着就像 app 坏了。
 pub const NOTIFY_FALLBACK_SENDER: &str = "对端设备";
@@ -90,6 +101,18 @@ mod tests {
         assert_eq!(tray_action(TRAY_QUIT_ID), TrayAction::Quit);
         assert_eq!(tray_action("oschat-tray-about"), TrayAction::Ignore);
         assert_eq!(tray_action(""), TrayAction::Ignore);
+    }
+
+    #[test]
+    fn tray_menu_entries_are_all_dispatchable() {
+        let items = tray_menu_items();
+        assert_eq!(items[0].0, TRAY_OPEN_ID, "「打开」必须排在「退出」上面");
+        assert_eq!(items[1].0, TRAY_QUIT_ID);
+        for (id, label) in items {
+            assert!(!label.trim().is_empty(), "菜单项 {id} 不许空白文案");
+            assert_ne!(tray_action(id), TrayAction::Ignore, "菜单里有 {id} 但分发不认——点了没反应");
+        }
+        assert_eq!(TRAY_TOOLTIP.trim(), "oschat", "托盘悬停名字不许空");
     }
 
     #[test]
