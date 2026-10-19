@@ -17,6 +17,9 @@ use crate::state::lock;
 /// 表文件名。`with_extension` 的两兄弟（`.tmp` 写、`.bad-<ms>` 备份）都从它派生。
 const FILE: &str = "lan.json";
 
+/// 每安装唯一设备号的固定前缀，同时是**迁移判据**：不带它 host 就是旧版误写进来的圈子主机名。
+const HOST_PREFIX: &str = "lan-";
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Friend {
     pub hostname: String,
@@ -60,12 +63,17 @@ impl FriendStore {
             }),
         };
         let store = Arc::new(Self { path, file: Mutex::new(file) });
+        store.migrate_legacy_host();
         store.save();
         store
     }
 
-    /// 本机 LAN 身份：入圈前自动生成（pid^盐 + 时间尾，落盘后恒稳），入圈后由 launch 用
-    /// SavedConfig 的 hostname/display_name 覆盖（T6）。
+    /// 本机 LAN 身份：`(host, disp)`。host 是**每安装唯一设备号**，生成一次即落盘恒稳，
+    /// 之后任何路径都不许改它（`set_display_name` 只动 disp）。
+    ///
+    /// 为什么 host 必须由本机自己定：它是发现环的自影判据（`discovery.rs` 两条臂）与登记表键。
+    /// 旧口径拿圈子 hostname 当 host，而圈子 hostname 只在圈内唯一（owner 恒为 `dev-1`），
+    /// 于是两个圈子各一台设备会互相当成自己、发出去的 pong 被对方丢弃——真机上表现成「互相隐身」。
     pub fn identity(&self) -> (String, String) {
         let mut g = lock(&self.file);
         if let Some(id) = &g.identity {
@@ -78,12 +86,35 @@ impl FriendStore {
         (host.clone(), host)
     }
 
-    pub fn set_identity(&self, host: &str, disp: &str) {
+    /// 显示名换人（入圈/重命名后由 LanService 调）。host 段在这里**不可写**——见 `identity()` 的为什么。
+    pub fn set_display_name(&self, disp: &str) {
         {
             let mut g = lock(&self.file);
-            g.identity = Some(Identity { host: host.to_string(), disp: disp.to_string() });
+            let id = g.identity.get_or_insert_with(|| Identity {
+                host: gen_host(),
+                disp: String::new(),
+            });
+            id.disp = disp.to_string();
         }
         self.save();
+    }
+
+    /// 旧版把圈子主机名写进过 host（那是当时的缺陷，不是配置）。开表时一次性换成唯一号，
+    /// disp 原样保留——给人看的名字与身份键无关。幂等：新态直接返回。
+    fn migrate_legacy_host(&self) {
+        let migrated = {
+            let mut g = lock(&self.file);
+            match g.identity.as_mut() {
+                Some(id) if !id.host.starts_with(HOST_PREFIX) => {
+                    id.host = gen_host();
+                    true
+                }
+                _ => false,
+            }
+        };
+        if migrated {
+            tracing::warn!("局域网身份里的旧圈子主机名已换成每安装唯一设备号（对端需重新互联）");
+        }
     }
 
     /// 新增才 true；重复 add 返回 false 且不改动旧行（ip 的新鲜度归发现环管，不在这张表里刷）。
@@ -150,15 +181,19 @@ impl FriendStore {
     }
 }
 
-/// 无 rand 依赖的一次性 host：pid 混盐 + 当前时间亚秒尾。撞名概率在此场景可忽略，
-/// 且真撞上也只是两台设备共用会话键的显示问题——发现环以「观测源 ip」为准，不拿 host 当地址。
+/// 每安装唯一设备号。它不是凭证（`lan.json` 无凭证字段这条红线不变），也不当地址用
+/// （地址一律取观测源 ip）——但它的**唯一性是功能正确性**：撞号的两个实例会把对方的
+/// ping/pong 按自影判据丢弃，从此互相隐身。所以熵源要够：pid + 亚秒纳秒 + 进程内自增，
+/// 全部 std，无新增依赖；生成一次即落盘，重启不重生成。
 fn gen_host() -> String {
-    let salt = (std::process::id() as u16) ^ 0x5af3;
-    let tail = std::time::SystemTime::now()
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_millis() as u16)
+        .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    format!("lan-{salt:04x}{tail:04x}")
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{HOST_PREFIX}{pid:06x}{nanos:08x}{seq:02x}")
 }
 
 #[cfg(test)]
@@ -173,14 +208,52 @@ mod tests {
     }
 
     #[test]
-    fn identity_persists_and_is_stable_across_reopen() {
+    fn identity_is_stable_across_reopen_and_display_name_never_moves_the_host() {
         let d = dir("id");
         let a = FriendStore::open(&d);
         let (h1, _) = a.identity();
+        a.set_display_name("MBA");
+        assert_eq!(
+            a.identity(),
+            (h1.clone(), "MBA".into()),
+            "改名只动 disp——host 是发现环的键，被圈子主机名顶掉就让两台设备互相隐身"
+        );
         let b = FriendStore::open(&d);
         assert_eq!(b.identity().0, h1, "host 是会话键，重开不许变");
-        assert!(h1.starts_with("lan-"));
+        assert!(h1.starts_with(HOST_PREFIX));
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn legacy_circle_hostname_migrates_to_an_install_id_on_open() {
+        // 旧版把 SavedConfig.hostname 写进了 host：每个圈子的 owner 都叫 dev-1，
+        // 于是不同圈子的两台设备在发现环里互相认成自己（M5c-A 的真机根因）。
+        let d = dir("migrate");
+        std::fs::write(
+            d.join("lan.json"),
+            r#"{"identity":{"host":"dev-1","disp":"Mac"},"friends":[]}"#,
+        )
+        .unwrap();
+        let a = FriendStore::open(&d);
+        let (host, disp) = a.identity();
+        assert_ne!(host, "dev-1", "旧圈子主机名必须换掉");
+        assert!(host.starts_with(HOST_PREFIX), "换成的每安装唯一号仍走同一条前缀口径");
+        assert_eq!(disp, "Mac", "disp 是给人看的名字，与身份键无关，原样保留");
+        assert_eq!(FriendStore::open(&d).identity().0, host, "迁移落盘，重开不许再生成一次");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn two_installs_never_share_a_device_id() {
+        // 同一进程里开两份数据目录 = 真机上同时跑的两个实例。撞号不是显示问题：
+        // 撞了之后双方的 ping/pong 都被对方的自影判据丢弃，永久互不可见。
+        let a_dir = dir("uniq-a");
+        let b_dir = dir("uniq-b");
+        let a = FriendStore::open(&a_dir).identity().0;
+        let b = FriendStore::open(&b_dir).identity().0;
+        assert_ne!(a, b, "两份安装的设备号不许相同");
+        std::fs::remove_dir_all(&a_dir).ok();
+        std::fs::remove_dir_all(&b_dir).ok();
     }
 
     #[test]
@@ -201,13 +274,13 @@ mod tests {
     }
 
     #[test]
-    fn set_identity_overrides_and_survives_reopen() {
-        let d = dir("setid");
+    fn display_name_persists_across_reopen() {
+        let d = dir("setdisp");
         let a = FriendStore::open(&d);
         a.identity(); // 先烧掉自动生成那份
-        a.set_identity("dev-1", "MBA");
+        a.set_display_name("MBA");
         let b = FriendStore::open(&d);
-        assert_eq!(b.identity(), ("dev-1".into(), "MBA".into()), "入圈后身份以 SavedConfig 覆盖并持久");
+        assert_eq!(b.identity().1, "MBA", "入圈/改名后的显示名要持久，重启后还得是它");
         std::fs::remove_dir_all(&d).ok();
     }
 }

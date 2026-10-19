@@ -116,8 +116,10 @@ fn next_id(prefix: &str) -> String {
 }
 
 /// LAN 面聚合体：发现（UDP）+ 直连（TCP）+ 好友表，一条事件流对外。
-/// 身份 `(hostname, display_name)` 是**一颗共享 Arc**——Discovery 与 DirectServer 各持克隆，
-/// `set_identity` 写一次两边同时可见（hello/pong/ping 播报的永远是最新身份）。
+/// 身份 `(host, display_name)` 是**一颗共享 Arc**——Discovery 与 DirectServer 各持克隆，
+/// `set_display_name` 写一次两边同时可见（hello/pong/ping 播报的永远是最新身份）。
+/// host 段来自 `FriendStore::identity()`：每安装唯一，入圈/改名都不动它（圈子主机名只在圈内唯一，
+/// 拿它当 LAN 身份会让不同圈子的同名设备互相认成自己）。
 pub struct LanService {
     disc: Arc<Discovery>,
     direct: Arc<DirectServer>,
@@ -173,10 +175,10 @@ impl LanService {
         self.disc.registry_snapshot()
     }
 
-    /// 入圈/重命名后同步身份（bootstrap 成功尾 + launch 读配置时）。
-    /// 只写 Discovery 侧——set_identity 内部同时落好友表持久化与共享 Arc。
-    pub fn set_identity(&self, host: &str, disp: &str) {
-        self.disc.set_identity(host, disp);
+    /// 入圈/重命名后同步显示名（bootstrap 成功尾 + launch 读配置时）。
+    /// 只写 Discovery 侧——内部同时落好友表持久化与共享 Arc。host 段不在参数里：**它不可变**。
+    pub fn set_display_name(&self, disp: &str) {
+        self.disc.set_display_name(disp);
     }
 
     fn ident(&self) -> (String, String) {
@@ -325,8 +327,13 @@ mod tests {
         )
         .await
         .unwrap();
-        // 邀请端的身份：host 走 Hello 申报（Invite 帧里重复的 host 不是权威源）
-        svc.set_identity("lan-i", "I");
+        // 邀请端的身份：host 走 Hello 申报（Invite 帧里重复的 host 不是权威源）。
+        // 未入圈的裸服务也必须有身份——host 为空会被对端按 `host.is_empty()` 丢弃，
+        // 于是「没进圈的设备在局域网面上根本看不见」（M5c-A 顺带治掉的缺陷）。
+        svc.set_display_name("I");
+        let (my_host, my_disp) = svc.ident();
+        assert!(!my_host.is_empty() && my_host.starts_with("lan-"), "裸启动的自带设备号：{my_host}");
+        assert_eq!(my_disp, "I");
         // 未认识的设备 → NO_LAN_TARGET（先于任何网络 IO）
         assert_eq!(
             svc.invite("ghost", "oschat-aaaa1111".into(), "123456".into()).await.unwrap_err(),
@@ -347,7 +354,7 @@ mod tests {
         .expect("Invite 事件必须到达接收端");
         assert_eq!(got.network_name, "oschat-aaaa1111");
         assert_eq!(got.code, "123456", "匹配码逐字过线——它只这一次跨 IPC（弹窗文案），不落日志");
-        assert_eq!(got.host, "lan-i", "host 取邀请端 Hello 申报的身份");
+        assert_eq!(got.host, my_host, "host 取邀请端 Hello 申报的身份（每安装唯一号，不是圈子主机名）");
         assert_eq!(got.disp, "I");
         std::fs::remove_dir_all(&dr).ok();
         std::fs::remove_dir_all(&di).ok();

@@ -119,7 +119,7 @@ pub async fn launch(state: AppState, handle: AppHandle) {
                     spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
                     // 已入圈的设备重启即以自己的身份进局域网面（未入圈时配置缺席，静默跳过）。
                     if let LoadOutcome::Ok(c) = load_config(&dir).await {
-                        lan.set_identity(&c.hostname, &c.display_name);
+                        lan.set_display_name(&c.display_name);
                     }
                 }
                 // LAN 起不来只降级局域网面：圈子照装（spec §9）。上游原文（e）只进日志；
@@ -234,7 +234,7 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
 
     // M5：装配成功即把圈子身份同步给局域网面（cfg 下面要 move 进 Hub，先读）。LAN 降级态 no-op。
     if let Some(lan) = state.lan() {
-        lan.set_identity(&cfg.hostname, &cfg.display_name);
+        lan.set_display_name(&cfg.display_name);
     }
     // M4d：被踢感知的订阅句柄必须在 cfg/osnet move 进 Hub **之前**取（I2：watch 任务只持这条
     // `watch::Receiver<bool>`，绝不持 `Arc<RosterSync>`——多捏一份 sender 就永不落、changed() 不可 Err、
@@ -444,7 +444,7 @@ pub fn spawn_retry_loop(state: AppState, handle: AppHandle) {
 }
 
 /// PC-3：LAN 的重试体（`launch` 那半的复刻，但不重开 Store——Store 在 `launch` 已开）。
-/// 成功路径与 `launch` 完全同次序：install_lan → 起 pump → set_identity → 清 lan_error →
+/// 成功路径与 `launch` 完全同次序：install_lan → 起 pump → set_display_name → 清 lan_error →
 /// 发 `circle:changed`（lan_error 随 CircleDto 出界，前端看到降级人话消失）。
 /// 失败路径只更新 `lan_error`（同一句文案），不发 `circle:changed`——避免每 15s 在屏幕上闪一下。
 /// 不发 `EV_LAN` / `EV_LAN_PENDING` / `EV_LAN_INVITE`：成功后第一帧 Device 事件会自然到，
@@ -460,7 +460,7 @@ async fn relaunch_lan(state: AppState, handle: AppHandle) {
             state.install_lan(lan.clone());
             spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
             if let LoadOutcome::Ok(c) = load_config(&dir).await {
-                lan.set_identity(&c.hostname, &c.display_name);
+                lan.set_display_name(&c.display_name);
             }
             // 清 lan_error 必须在 install_lan 之后：has_lan 现在才翻成 true，下一次环的判据
             // 走「已装上就不动」分支；不清就每 15s 白起一份 LanService（旧的还被 Arc 持着，会撞端口）。

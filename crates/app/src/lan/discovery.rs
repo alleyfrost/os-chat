@@ -244,10 +244,14 @@ impl Discovery {
         self.registry.sync_friends(friends);
     }
 
-    /// 身份换人（入圈/重命名后由 LanService 调）：共享 Arc 立即生效 + 好友表持久化同一份。
-    pub fn set_identity(&self, host: &str, disp: &str) {
-        *lock(&self.identity) = (host.to_string(), disp.to_string());
-        self.friends.set_identity(host, disp);
+    /// 显示名换人（入圈/重命名后由 LanService 调）：共享 Arc 立即生效 + 好友表持久化同一份。
+    /// host 段**不经这条路改**——它是每安装唯一设备号。被圈子主机名顶掉的那一刻，两个圈子
+    /// 各自的 owner（同名 `dev-1`）会把对方的 ping/pong 按自影判据丢弃，永久互相隐身。
+    pub fn set_display_name(&self, disp: &str) {
+        {
+            lock(&self.identity).1 = disp.to_string();
+        }
+        self.friends.set_display_name(disp);
     }
 
     async fn ping_all(&self) {
