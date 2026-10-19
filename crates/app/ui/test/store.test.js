@@ -801,3 +801,18 @@ test('dismissKicked 清位：点「我知道了」把 kicked 抹回 null', async
   assert.equal(s.state.kicked, null, 'ack 后回到干净的未入网态（App.vue 的 banner 靠这一位收掉）')
 })
 
+
+// N9：被踢 banner 是「上一圈」的事实。重新入圈成功后顶栏不许继续喊「你已被移出圈子」——
+// 收掉它的地方就是 applyCircle 看到 joined=true（EV_CIRCLE 每轮装配收口都推，不靠 ack 时序）。
+test('重新入圈（joined=true）清掉被踢 banner；拆机那一帧的 joined=false 不清（N9）', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_KICKED]('oschat-7f3a')
+  assert.deepEqual(s.state.kicked, { networkName: 'oschat-7f3a' }, '先复现：被踢 banner 上屏')
+  handlers[EV_CIRCLE](CIRCLE({ joined: false, ready: false }))
+  assert.deepEqual(s.state.kicked, { networkName: 'oschat-7f3a' }, '未入网帧不收 banner：用户还没 ack')
+  const ok = await s.joinCircle('ABCDEF', '阿桃')
+  assert.equal(ok, true)
+  assert.equal(s.state.kicked, null, '入圈回包 joined=true → 上一圈的被踢事实到此为止')
+})

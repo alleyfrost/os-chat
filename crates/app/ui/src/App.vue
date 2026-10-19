@@ -1,7 +1,7 @@
 <script setup>
 // M5 骨架：径向场景是主视图，会话是滑入抽屉。顶栏搬进了 Scene（中心浮层 + 底部工具条）。
 import { computed, inject, watch } from 'vue'
-import { drawerTitleWithRtt } from './state.js'
+import { drawerTitleWithRtt, topBanner } from './state.js'
 import Scene from './Scene.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
@@ -11,6 +11,10 @@ import ContextMenu from './ContextMenu.vue'
 const store = inject('store')
 const host = inject('host')
 const state = store.state
+
+// M4d 复评 N9：顶栏只有一处 banner 位置。「被移出圈子」与「记录库重建过」同时为真时只出前者，
+// 判据与文案在 state.js 的 topBanner（纯函数，有 node --test 钉着），模板只做绑定。
+const banner = computed(() => topBanner(state))
 
 // M4c-T1：抽屉头给「这台机器现在活着」的反馈——把 PeerDto 的 rttMs 拼进 label。
 // LanPeerDto 没有 rttMs（局域网直连不测 RTT），undefined 在 drawerTitleWithRtt 里退回纯 label。
@@ -99,16 +103,12 @@ watch(
        M3g：窄屏「抽屉开着就收掉底栏」原先写在 CSS 里（.shell:has(.panel-drawer)），:has() 在下限机
        整条规则不进 CSSOM ⇒ 改成绑类，glass.css 那条 @media 读 .shell.drawer-open。 -->
   <div class="shell" :class="{ 'drawer-open': state.active !== null }" :data-platform="state.circle.platform || 'unknown'">
-    <div v-if="state.banner" class="banner">
-      <span>本机记录库损坏过，已自动重建：文件都还在，收发历史需要重新同步。</span>
-      <button @click="store.dismissBanner()">知道了</button>
-    </div>
-
-    <!-- M4d：被踢出圈子（spec §2.5）。EV_KICKED 专用通道写 state.kicked，与 notice 两条 UI 路径分开；
-         顶栏 banner 需要用户 ack（点「我知道了」清位），不是会自动消退的瞬态提示。 -->
-    <div v-if="state.kicked" class="banner">
-      <span>你已被移出圈子 {{ state.kicked.networkName }}</span>
-      <button @click="store.dismissKicked()">我知道了</button>
+    <!-- M4d：一条 banner 位置，两种真相（spec §2.5 + 复评 N9）。被踢 banner 需要用户 ack
+         （点「我知道了」清位），不是会自动消退的瞬态提示；EV_KICKED 走 kicked 而非 notice，
+         与后端主动通知/用户动作失败的 UI 路径分开。 -->
+    <div v-if="banner" class="banner">
+      <span>{{ banner.text }}</span>
+      <button @click="banner.kind === 'kicked' ? store.dismissKicked() : store.dismissBanner()">{{ banner.label }}</button>
     </div>
 
     <Scene />

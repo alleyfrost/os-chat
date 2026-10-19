@@ -61,6 +61,10 @@ export function initialState() {
 export function applyCircle(s, dto) {
   s.circle = { ...s.circle, ...dto }
   if (dto.recovered) s.banner = true // 裁决 C：事件 + 字段取或，不怕谁先到
+  // M4d N9：「你已被移出圈子」讲的是上一圈的事。joined 读的是盘上凭证（Rust 侧 circle_joined），
+  // 被踢那台要让它回到 true，只有 create/join 重签一份新配置这一条路——那种场合继续挂着被踢横幅就是假话。
+  // joined=false 那一帧（拆机收尾自己发的 circle:changed）不动它，等用户 ack。
+  if (dto.joined === true) s.kicked = null
 }
 
 export function applyPeers(s, list) {
@@ -165,6 +169,24 @@ export function applyRecovered(s) {
 
 export function dismissBanner(s) {
   s.banner = false
+}
+
+// M4d 复评 N9：顶栏只有一处 banner 位置，两条真相（记录库重建 / 被移出圈子）不许同时占场。
+// 判据与文案抽到这里而不是写在 App.vue 的 v-if 里——本仓没有组件级测试，放在纯函数里互斥这条才测得到。
+// 被踢优先：「这台机器已经不在圈里」比「本机库重建过」更该占场。是压住、不是吞掉——
+// banner 一位不动，用户 ack 掉被踢后恢复横幅照旧回来。
+export function topBanner(s) {
+  if (s.kicked) {
+    return { kind: 'kicked', text: `你已被移出圈子 ${s.kicked.networkName}`, label: '我知道了' }
+  }
+  if (s.banner) {
+    return {
+      kind: 'recovered',
+      text: '本机记录库损坏过，已自动重建：文件都还在，收发历史需要重新同步。',
+      label: '知道了',
+    }
+  }
+  return null
 }
 
 // 未知 kind 与坏 meta 都露 raw（Task 4 的 entry()/Task 5 的 out_row_dto 同规则）。

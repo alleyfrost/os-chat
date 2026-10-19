@@ -6,7 +6,7 @@ import {
   applyRecovered, dismissBanner, needsUpgrade, setActive, setNotice, timeline, composerHint,
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
-  popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked,
+  popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked, topBanner,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -469,3 +469,38 @@ test('applyKicked 上屏 banner 同时清空圈子集合（M4d I3 被踢不留 p
   assert.equal(s.active, null, '会话面板随之关掉')
 })
 
+
+// —— M4d 复评 N9：顶栏只有一处 banner 位置，两条真相（记录库重建 / 被移出圈子）不许同时占场。
+// 判据与文案抽进 state.js 的 topBanner——模板只做绑定，互斥这条才测得到。
+test('topBanner：被踢与恢复横幅同时为真时只出被踢那条，且不许抹掉 recovered 位（N9）', () => {
+  const s = initialState()
+  applyRecovered(s)
+  applyKicked(s, 'oschat-7f3a')
+  const b = topBanner(s)
+  assert.equal(b.kind, 'kicked', '被踢压住恢复横幅：这台机器已经不在圈里，比「库重建过」更该占场')
+  assert.equal(b.text, '你已被移出圈子 oschat-7f3a')
+  assert.equal(b.label, '我知道了', '逐字保留 M4d-T7 的按钮文案')
+  assert.equal(s.banner, true, '只是被压住，不是被吞掉——ack 之后恢复横幅还要回来')
+})
+
+test('topBanner：ack 掉被踢后恢复横幅照旧出现，两条都清完即 null', () => {
+  const s = initialState()
+  applyRecovered(s)
+  applyKicked(s, 'oschat-7f3a')
+  setKicked(s, null)
+  const b = topBanner(s)
+  assert.equal(b.kind, 'recovered', '被踢收掉后，那条未 ack 的恢复横幅回到场上')
+  assert.equal(b.text, '本机记录库损坏过，已自动重建：文件都还在，收发历史需要重新同步。')
+  assert.equal(b.label, '知道了', '逐字保留 M2 的按钮文案')
+  dismissBanner(s)
+  assert.equal(topBanner(s), null, '两条都清完就不再占场')
+})
+
+test('applyCircle：joined=true 清掉过期的被踢 banner，joined=false 那一帧不许清（N9）', () => {
+  const s = initialState()
+  applyKicked(s, 'oschat-7f3a')
+  applyCircle(s, CIRCLE({ joined: false, ready: false }))
+  assert.deepEqual(s.kicked, { networkName: 'oschat-7f3a' }, '拆机那一帧的 circle:changed 仍是 joined=false，banner 要留着等用户 ack')
+  applyCircle(s, CIRCLE({ joined: true }))
+  assert.equal(s.kicked, null, '重新入圈成功 = 上一圈的被踢事实到此为止，顶栏不许继续喊')
+})
