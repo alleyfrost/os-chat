@@ -124,8 +124,11 @@ impl RosterSync {
     }
 
     /// 鉴权失效 watch 接收端（supervisor 被踢感知入口，C1）。收到 `true` = 服务端不再认本机 token。
-    /// 调用方**只持本 Receiver、绝不持 `Arc<RosterSync>`**——teardown 消费掉 Osnet、最后一个
-    /// `Arc<RosterSync>` 落 → 本 channel 的 sender 落 → `changed()` 返 Err → 订阅任务干净退出（I2）。
+    /// 调用方**只持本 Receiver、绝不持 `Arc<RosterSync>`**（I2）。退出链的另一半在 `ControlEngine::stop()`：
+    /// 它 drop 掉 `PeerEvent` 的唯一 Sender，peers 泵才会从 `recv()` 拿到 Closed 而退出、落掉它那份
+    /// `Arc<ControlEngine>`——否则 engine → `source` → `Arc<RosterSync>` 长命，本 channel 的 sender 永不落、
+    /// `changed()` 永不返 Err，订阅任务变成每轮退圈堆一条的僵尸（M4d 复评 N1，测在 control_tcp.rs 的
+    /// `stop_closes_event_channel_for_subscribers`）。
     pub fn revoked_watch(&self) -> watch::Receiver<bool> {
         self.revoked.clone()
     }

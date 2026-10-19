@@ -152,7 +152,15 @@ pub struct ControlEngine {
     links: Mutex<HashMap<String, LinkState>>,
     /// supervisor 去重表。
     peer_tasks: Mutex<HashSet<String>>,
-    events: broadcast::Sender<PeerEvent>,
+    /// `Option` 是刻意的：tokio 1.53.2 的 broadcast **没有** `Sender::close()`——`close_channel()`
+    /// 是私有的，只在最后一个强引用 Sender drop 时才调（`Receiver::is_closed()` 的判据就是 `num_tx == 0`）。
+    /// 而 `stop()` 只有 `&self`，动不了非锁字段。于是「让每个订阅者拿到 `Closed`」的唯一写法是
+    /// 把这份**唯一**的 Sender 在 stop 里 drop 掉；订阅者不 drop 通道就永远活着。
+    /// 不这么做的后果不是洁癖：app 的 peers 泵按值持 `Arc<ControlEngine>` 等在 `recv()` 上，
+    /// 泵不退出 → engine → `source` → `RosterSync` → `revoked` 的 `watch::Sender` 全跟着活，
+    /// 被踢 watch 的 `changed()` 永不返 Err，每轮退圈/重入圈堆一条僵尸任务（M4d 复评 N1；
+    /// `lib.rs` 的名单转发任务是同一条自指环，当年的修法也是「每条退出路径显式收口」）。
+    events: Mutex<Option<broadcast::Sender<PeerEvent>>>,
     /// seq →（发起链路 hostname, t0）。Pong 到达算 RTT。
     pending: Mutex<HashMap<u64, (String, Instant)>>,
     api_pings: Mutex<HashMap<u64, oneshot::Sender<u64>>>,
@@ -178,7 +186,7 @@ impl ControlEngine {
             port,
             links: Mutex::new(HashMap::new()),
             peer_tasks: Mutex::new(HashSet::new()),
-            events,
+            events: Mutex::new(Some(events)),
             pending: Mutex::new(HashMap::new()),
             api_pings: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
@@ -197,6 +205,15 @@ impl ControlEngine {
 
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// 发一条 `PeerEvent`。关停后（Sender 已被 `stop()` drop）静默丢弃——引擎已死，
+    /// 不该再有事件出界；调用方全是 best-effort，与原 `let _ = self.events.send(..)` 同语义。
+    fn emit(&self, ev: PeerEvent) {
+        let l = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = l.as_ref() {
+            let _ = tx.send(ev);
+        }
     }
 
     /// 起四类常驻任务：accept、出向名单跟踪、tick 发送、staleness 检查。
@@ -570,7 +587,7 @@ impl ControlEngine {
         drop(l);
         if let Some(ev) = ev {
             tracing::debug!("链路建立 {hostname}");
-            let _ = self.events.send(ev);
+            self.emit(ev);
             // 链路刚建立 → 把手上的名单变化立刻告诉对端（spec §8.1 的后半条腿）。
             // 只在假→真这一次翻转发；同一链路的后续帧只刷新 last_alive，不重复广播。
             // links 锁已 drop —— send_hint/send_on 自己会再取同一把锁，不能在里面调。
@@ -627,7 +644,7 @@ impl ControlEngine {
             }
         }
         for ev in fired {
-            let _ = self.events.send(ev);
+            self.emit(ev);
         }
     }
 
@@ -677,7 +694,7 @@ impl ControlEngine {
         if let Some(tx) = api {
             let _ = tx.send(rtt); // API ping 等它；Rtt 事件仍广播（peers 快照与事件都算数）
         }
-        let _ = self.events.send(PeerEvent::Rtt(peer, rtt));
+        self.emit(PeerEvent::Rtt(peer, rtt));
     }
 
     fn attach(self: &Arc<Self>, hostname: &str, attempt: Arc<Attempt>, writer: JoinHandle<()>) {
@@ -738,7 +755,7 @@ impl ControlEngine {
             }
         };
         if let Some(ev) = ev {
-            let _ = self.events.send(ev);
+            self.emit(ev);
         }
     }
 
@@ -790,8 +807,18 @@ impl ControlEngine {
         out
     }
 
+    /// 订阅 `PeerEvent`。关停后不再返回活通道：造一条「发送端已 drop」的通道，`recv()` 立刻 `Closed`，
+    /// 与关停前就订阅上的泵同一结局（引擎已死，谁都不该继续 await）。
     pub fn events(&self) -> broadcast::Receiver<PeerEvent> {
-        self.events.subscribe()
+        let l = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        match l.as_ref() {
+            Some(tx) => tx.subscribe(),
+            None => {
+                let (tx, rx) = broadcast::channel(1);
+                drop(tx);
+                rx
+            }
+        }
     }
 
     /// API ping：任何角色都可对已拨链路发 Ping（非 pinger 靠它拿 RTT）。
@@ -870,6 +897,15 @@ impl ControlEngine {
                 st.attempt = None;
             }
         }
+        // N1（M4d）：最后 drop 掉这份唯一的 Sender，让每个订阅者拿到 `Closed`。
+        // tokio 1.53.2 没有 `Sender::close()`（`close_channel()` 是私有的，只在最后一个强 Sender drop
+        // 时才调；`Receiver::is_closed()` 的判据就是 `num_tx == 0`），而 `stop()` 只有 `&self`，
+        // 动不了非锁字段——所以字段是 `Mutex<Option<Sender>>`，收口靠 `take()`。
+        // 不 drop 的后果：按值持 `Arc<ControlEngine>` 的消费者（app 的 peers 泵）等在 `recv()` 上永不退出
+        // → engine → `source` → `RosterSync` → `revoked` 的 `watch::Sender` 全跟着活
+        // → 被踢 watch 的 `changed()` 永不返 Err，每轮退圈/重入圈堆一条僵尸任务。
+        // 放在最后：已缓冲的 PeerEvent 仍会被 drain 完，drop 只挡后续 `emit`（关停后静默丢弃，不 panic）。
+        drop(self.events.lock().unwrap_or_else(|e| e.into_inner()).take());
     }
 }
 

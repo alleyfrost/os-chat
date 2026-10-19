@@ -3,12 +3,14 @@
 //! 三条不变式见 Task 3 的 plane.rs（Store 单源 / bind 先于就绪 / outbox→server→prune）。
 //! 本文件加第四条 app 独有的：**Arc<Osnet> 只住在 Hub 里**（裁决 A）。
 //!
-//! 事件泵一共三条（spec §6 的四类事件里 `store:recovered` 由 bootstrap 直接发，不设泵）：
+//! 事件泵一共四条（spec §6 的四类事件里 `store:recovered` 由 bootstrap 直接发，不设泵；
+//! 第四条是 M4d 的被踢感知，本来就不在那四类里）：
 //! - peers：`PeerEvent`（Online/Offline/Rtt 任一）→ 重读 `engine.peers()` → 发**全量** `peers:changed`。
 //!   全量代替增量：前端不需要维护 diff 逻辑，Lagged 丢事件也就无害（下一次事件自带真相）。
 //! - inbox：`InboxNew` → `store.inbox_get(id)` → 发 `inbox:new`（与 `inbox_list` 同一个 InboxDto 形状）。
 //! - outbox：`StateEvent` → 发 `outbox:state`。节流已在 outbox 内部做完（`PROGRESS_MIN_INTERVAL=100ms`），
 //!   这里不再叠一层，否则 ≤10Hz 的口径就有两个事实源。
+//! - kicked：osnet 鉴权 401 置位的 `watch<bool>` → 发 `circle:kicked` + 拆机，拆完自己退出。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -235,8 +237,11 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
         lan.set_identity(&cfg.hostname, &cfg.display_name);
     }
     // M4d：被踢感知的订阅句柄必须在 cfg/osnet move 进 Hub **之前**取（I2：watch 任务只持这条
-    // `watch::Receiver<bool>`，绝不持 `Arc<RosterSync>`——否则 sender 永不落、changed() 不可 Err、
-    // 每次 bootstrap 堆积一个僵尸任务；Receiver-only 让 teardown 消费掉 Osnet 时 sender 落、任务干净退出）。
+    // `watch::Receiver<bool>`，绝不持 `Arc<RosterSync>`——多捏一份 sender 就永不落、changed() 不可 Err、
+    // 每次 bootstrap 堆积一个僵尸任务）。receiver-only 只是退出链的一半：另一半是
+    // `ControlEngine::stop()` drop 掉 `PeerEvent` 的唯一 Sender（N1），peers 泵据此才能收 Closed、
+    // 落掉它那份 `Arc<ControlEngine>` 与 `Arc<Outbox>`——这两条分别经 `source`、`RosterResolver`
+    // 捏着同一个 `Arc<RosterSync>`。整条链见 `RosterSync::revoked_watch()` 的文档。
     let revoked = osnet.roster.revoked_watch();
     let kicked_nn = cfg.network_name.clone();
     let hub = Arc::new(Hub {
@@ -284,8 +289,8 @@ pub async fn peers_snapshot(
     peers_dto(&engine.peers(), &unread)
 }
 
-/// 三条泵。每条都在自己的 tokio 任务里，通道 Closed 即退出——`stop_osnet`/`plane.stop()`
-/// 是它们的停止信号，本文件不设 abort 句柄（那会把裁决 A 的 Arc 归属又搞复杂）。
+/// 三条数据泵（第四条被踢 watch 见 `spawn_kicked_watch`）。每条都在自己的 tokio 任务里，通道 Closed 即退出——
+/// `stop_osnet`/`plane.stop()` 是它们的停止信号，本文件不设 abort 句柄（那会把裁决 A 的 Arc 归属又搞复杂）。
 /// `Lagged` 是 continue 不是 break：泵没人 join 也没人重启，一次 break 就是那条路永久停。
 /// 代价是丢帧后**要靠重取纠正**——前端只在 boot/入网成功/重试成功时 `pull()`，界面没有按需刷新出口
 /// （未读角标不受影响，它随 peers 的全量快照走）。这条残余登记在 `m2-app-acceptance.md` §5。
@@ -518,8 +523,10 @@ pub async fn teardown_plane_and_osnet(state: &AppState, handle: &AppHandle) {
 /// 感知不到的根因（终审 C1）：鉴权就长在 devices 行上，kick 硬删 victim 行后其 token 任何后续 API 都 401，
 /// `poll_once` 的 `error_for_status` 把 401 折成 Err、名单 watch 只在成功路写——「self 从名单消失」那一帧物理取不到。
 /// 改判：以 osnet 在 poll/seen 撞 401 时置位的 `revoked` 为权威信号，不靠踢人方在线、也不靠那一帧。
-/// **只持 `watch::Receiver<bool>`，绝不持 `Arc<RosterSync>`**（I2）：teardown 消费掉 Osnet、最后一个
-/// `Arc<RosterSync>` 落 → 本 channel 的 sender 落 → `changed()` 返 Err → 任务干净退出，不留僵尸。
+/// **只持 `watch::Receiver<bool>`，绝不持 `Arc<RosterSync>`**（I2）。干净退出还要 N1 那一半：
+/// `ControlEngine::stop()` drop 掉 `PeerEvent` 的唯一 Sender → peers 泵收 Closed 退出 → 落掉
+/// `Arc<ControlEngine>`（经 `source`）与 `Arc<Outbox>`（经 `RosterResolver`）捏着的 `Arc<RosterSync>`
+/// → 本 channel 的 sender 落 → `changed()` 返 Err → 任务收摊，不留僵尸。
 /// 命中即发 `EV_KICKED`（专用通道，不污染重试环）再走 `teardown_plane_and_osnet`（与 leave_circle 同一条拆解路），
 /// 然后 `return`——圈子拆了再订阅无意义，重新入网由 bootstrap 再起一条新 watch。
 fn spawn_kicked_watch(

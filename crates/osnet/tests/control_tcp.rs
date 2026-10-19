@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
 // 独立端口段，避开 21001/21011/11010（dataplane/toml 测试）与 17540（intro-svc）。
@@ -16,6 +17,8 @@ const PORT_A1: u16 = 21041;
 const PORT_B1: u16 = 21042;
 const PORT_A2: u16 = 21043;
 const PORT_B2: u16 = 21044;
+/// 只给 `stop_closes_event_channel` 用（它不组对，单独占一个端口即可）。
+const PORT_STOP: u16 = 21045;
 
 /// 测试用地址源：固定互指 127.0.0.1 端口（替代真 roster 的 HTTP）。
 struct InMemoryPeerSource {
@@ -778,4 +781,28 @@ async fn departed_peer_leaves_the_snapshot() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     ea.stop();
+}
+
+/// M4d N1：`stop()` 必须关掉 `PeerEvent` 广播通道，让每个订阅者拿到 `Closed` 而不是永远 await。
+/// 不关的后果不是「少一条日志」：app 的 peers 泵按值持着 `Arc<ControlEngine>` 等在 `recv()` 上，
+/// broadcast 只有在**所有** Sender 落掉后才 Closed，而唯一的 Sender 就住在这个 engine 里——
+/// 于是泵永不退出 → engine 活 → `source`（`Arc<dyn PeerSource>`）活 → `RosterSync` 活 →
+/// `revoked` 的 watch::Sender 活 → 被踢 watch 的 `changed()` 永不返 Err。
+/// 每轮退圈/重入圈堆一条僵尸任务（`osnet/lib.rs` 的名单转发任务是同一条自指环，当年在
+/// Android 反复起停时把进程卡死，修法也是「每条退出路径显式收口」）。
+#[tokio::test]
+async fn stop_closes_event_channel_for_subscribers() {
+    let src = InMemoryPeerSource::new(vec![]);
+    let e = accept_only(src, PORT_STOP);
+    // 先取一份订阅（真实消费者就是 app 的 peers 泵：它拿的是订阅者，不是 Sender）。
+    let mut rx = e.events();
+    e.stop();
+    // 有界等待：拿不到 Closed 就是「永远等在 recv() 上」的那个僵尸形态。
+    let got = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("stop() 后 2s 内 recv() 必须返回，不能永远 await");
+    assert!(
+        matches!(got, Err(RecvError::Closed)),
+        "stop() 后通道必须判 Closed，实际 {got:?}"
+    );
 }
