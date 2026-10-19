@@ -11,12 +11,17 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 
-/// 一个接口的 IPv4 地址与它的子网掩码（`list_ifaces()` 的产出，判据的输入）。
+/// 一个接口的 IPv4 地址、子网掩码，以及它的链路层到底能不能广播。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Iface {
     pub name: String,
     pub addr: Ipv4Addr,
     pub netmask: Ipv4Addr,
+    /// 链路层有 `IFF_BROADCAST`（`ip addr` 里那面 BROADCAST 旗）。utun/rmnet 这类点对点隧道没有：
+    /// 它们没有链路广播语义，按其掩码算出的「广播地址」其实是隧道里别人的地址。
+    /// 真机读数（M5c-B 探针）：macOS 挂着 VPN 时 `utun4 = 10.20.0.1/255.255.255.252`——
+    /// 不加这条判据就会把发现帧发到 `10.20.0.3`，等于把本机设备号与显示名漏给 VPN 对端。
+    pub link_broadcast: bool,
 }
 
 /// 本机所有接口的**全局**广播地址：默认路由不是 TUN 时它就是传统那条腿，
@@ -39,11 +44,15 @@ pub fn directed_broadcast(addr: Ipv4Addr, netmask: Ipv4Addr) -> Option<Ipv4Addr>
 /// 一轮扫描/告别该发往的全部定向广播目的（不含 255.255.255.255，那条由 `limited_broadcast` 单列）。
 ///
 /// 排除口径：回环（127/8，发给它是自影帧）、链路本地（169.254/16，DHCP 没拿到地址时的临时态，
-/// 那个网段上没有对端）、`/32` 与非法掩码（`directed_broadcast` 判 None）、以及重复目的
+/// 那个网段上没有对端）、没有 `IFF_BROADCAST` 的隧道口（utun/rmnet——掩码算得出地址，但那里
+/// 是 VPN 对端而不是局域网对端）、`/32` 与非法掩码（`directed_broadcast` 判 None）、以及重复目的
 /// （同网段多地址 / 接口别名不许把同一帧发 N 遍）。
 pub fn directed_targets(ifaces: &[Iface], port: u16) -> Vec<SocketAddr> {
     let mut out: Vec<SocketAddr> = Vec::new();
     for i in ifaces {
+        if !i.link_broadcast {
+            continue;
+        }
         if i.addr.is_loopback() || i.addr.is_link_local() || i.addr.is_unspecified() {
             continue;
         }
@@ -80,6 +89,7 @@ pub fn list_ifaces() -> Vec<Iface> {
                 name: cstr(it.ifa_name),
                 addr,
                 netmask: v4(it.ifa_netmask).unwrap_or(Ipv4Addr::UNSPECIFIED),
+                link_broadcast: (it.ifa_flags as u64) & (libc::IFF_BROADCAST as u64) != 0,
             });
         }
         cur = it.ifa_next;
@@ -116,7 +126,12 @@ mod tests {
     }
 
     fn iface(name: &str, addr: &str, mask: &str) -> Iface {
-        Iface { name: name.into(), addr: v4(addr), netmask: v4(mask) }
+        Iface { name: name.into(), addr: v4(addr), netmask: v4(mask), link_broadcast: true }
+    }
+
+    /// 点对点隧道口（没有 IFF_BROADCAST）：真机 utun4 就是这一类，掩码还是 /30 不是 /32。
+    fn tunnel(name: &str, addr: &str, mask: &str) -> Iface {
+        Iface { link_broadcast: false, ..iface(name, addr, mask) }
     }
 
     #[test]
@@ -157,6 +172,22 @@ mod tests {
             iface("en0:1", "192.168.43.9", "255.255.255.0"),
         ];
         assert_eq!(directed_targets(&ifaces, 7444).len(), 1);
+    }
+
+    #[test]
+    fn tunnel_interfaces_without_link_broadcast_are_not_legs() {
+        // 真机读数：VPN 起来后 utun4 = 10.20.0.1/255.255.255.252 且没有 IFF_BROADCAST。
+        // 按掩码算它会得到 10.20.0.3 这条「定向广播」——那是隧道对端，发现帧发过去
+        // 等于把本机设备号与显示名漏给 VPN，且那个地址上根本没有我们要找的对端。
+        let ifaces = vec![
+            iface("en0", "192.168.43.182", "255.255.255.0"),
+            tunnel("utun4", "10.20.0.1", "255.255.255.252"),
+        ];
+        assert_eq!(
+            directed_targets(&ifaces, 7444),
+            vec![SocketAddr::from((v4("192.168.43.255"), 7444))],
+            "隧道口的掩码算得出地址，但它没有链路广播语义"
+        );
     }
 
     #[test]
