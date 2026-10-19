@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 // M4f 的可测核心：队列本身。插件里那些 `contentResolver` 查询与 `copyTo` 要搬进来的就是这条队列，
 // 而「搬离主线程」这件事在 JVM 单测里能钉的，是这条队列给的三条保证——
-// 另一条保证（真机上不再 Skipped frames）只能装机测，登记在 m3-acceptance 的 U96。
+// 另一条保证（真机上不再 Skipped frames）只能装机测，不在本单测的职责里。
 // 这里不碰 android.util.Log：本地单测跑在 mockable android.jar 的桩上，Log 的每个方法都抛 Stub!，
 // 所以失败口由构造参数注入（同 ShareSlotTest 把载荷换成匿名 Any 的那条理由）。
 class IoQueueTest {

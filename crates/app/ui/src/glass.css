@@ -16,8 +16,8 @@ body,
 }
 
 /* 根上不许有回弹：Android 12+ 的 WebView 在滚动边界画「拉伸」，整页被拽变形、半透明面板后面露出
-   白色窗口底（2026-10-17 用户口报；两条机制前提都是真机量到的，读数与拍不到图那条局限见
-   capture/m3d-overscroll-2026-10-17/readouts.txt，判据是 narrow_viewport_judge.mjs 的判据二）。
+   白色窗口底（2026-10-17 用户口报；两条机制前提都是真机量到的，连「合成拖拽拍不到图」这条局限也一起量了，
+   判据是 narrow_viewport_judge.mjs 的判据二）。
    #root 不在这一条里：overscroll-behavior 只对**滚动容器**有意义，#root 的 overflow 是 visible、
    它不滚——写在它身上是一条永远不生效的声明，还会让读的人以为那儿有个滚动靶。
    没按平台分叉：这条钉的是 Android WebView 的行为；桌面上它至多少画一层光晕，而 macOS 的 wry

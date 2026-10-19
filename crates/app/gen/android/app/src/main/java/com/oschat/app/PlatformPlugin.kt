@@ -164,7 +164,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(SaveToMediaArgs::class.java)
         // src 不可信（评审 Important #1）：先规范化一次再过门——门认的是 canonical 串，
         // `..` 在 canonicalFile 里不存在。根用 activity.dataDir（= Rust 侧 app_data_dir() =
-        // Context.getDataDir() = app 根，见 m3-acceptance.md U48 段），blob 形状由 SaveRules.isInboxBlob 钉死。
+        // Context.getDataDir() = app 根），blob 形状由 SaveRules.isInboxBlob 钉死。
         val src = File(args.src).canonicalFile
         if (!src.isAbsolute || !src.isFile ||
           !SaveRules.isInboxBlob(src.path, activity.dataDir.canonicalFile.path)

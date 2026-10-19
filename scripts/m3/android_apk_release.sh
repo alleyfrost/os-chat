@@ -113,8 +113,8 @@ fi
 
 # ⑤ 的三格取证（Task 11 评审轮登记，spec §6.4 末段）：AGP 默认配置带不带 *Annotation*、
 # tauri 的 consumer-rules.pro 对**源码 project 依赖**是否真的传播进 app 的合并配置、mapping 里那三个反射按名字找的名字还在不在。
-# 这三格是**读数格、不判红**（Task 11 立这格时 release 从没构建过；2026-10-16 首发后有读数了，终稿在
-# m3-acceptance.md §8 的 U68 那一行）——读到什么就往那一行抄什么；抄不满就不许在本档写「已确认」。
+# 这三格是**读数格、不判红**（Task 11 立这格时 release 从没构建过；2026-10-16 首发后有了读数）——
+# 读到什么就往当轮记录里抄什么；三格抄不满就不许写「已确认」。
 CFG=$(find crates/app/gen/android/app/build/outputs/mapping -name 'configuration.txt' 2>/dev/null | sort | head -1 || true)
 if [ -n "$CFG" ]; then
   echo "合并配置：$(stat -f '%N %z B' "$CFG")"
@@ -146,4 +146,4 @@ if [ -n "$SO" ]; then stat -f '%N %z B mtime=%Sm' "$APK" "$SO" "$PKG_SO"; shasum
 else echo "target/aarch64-linux-android/release/libapp.so 读不到（只报读数，不判红）"; stat -f '%N %z B mtime=%Sm' "$APK" "$PKG_SO"; fi
 
 echo
-echo "M3c RELEASE GATE PASS: 六步全绿（真机验收 U66/U68 归 m3-acceptance.md，release APK 装机那一发另计）"
+echo "M3c RELEASE GATE PASS: 六步全绿（release APK 装机那一发另计，不在本门职责内）"

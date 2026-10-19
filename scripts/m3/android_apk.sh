@@ -7,7 +7,7 @@
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
 #      外加「APK 里只有 arm64-v8a 一个 abi 目录」这条不变量。
 #   ⑤ 桌面 dev hook 的静态断言（M3b：门以前不覆盖 `cargo tauri dev` 那条路径；只读配置，不起 dev server）
-# 只当移动面的自动门，不当验收：真机清单归 docs/superpowers/m3-acceptance.md（两台真机+肉眼）。
+# 只当移动面的自动门，不当验收：真机那一半（两台真机+肉眼）不在这个脚本的职责里。
 # 既有门（workspace 测试/node/gzip/lan_e2e/G1–G8）不并入本脚本——spec §7「全部不动」= 各自照跑。
 # 断言（步骤④）跑在产物字节上、不负责新鲜度：源码未变时 cargo 报 Fresh、gradle 报 UP-TO-DATE，不会重写 APK/libapp.so，
 #   增量正确性是它们的依赖追踪的职责（步骤④打印尺寸/mtime/两份 sha256，陈旧由读数看得见——包里与 target/ 两份并排）。
@@ -97,7 +97,7 @@ shasum -a 256 "$PKG_SO" "$SO"
 
 step "⑤ 桌面 dev hook 静态断言（不起 dev server）"
 # m2-app-acceptance.md §9 的 dev 项：`cargo tauri dev` 这条路径以前没有任何门覆盖——
-# 实测那一轮的读数在 capture/m3b-2026-10-15/desktop-dev.txt（改之前 A/B 红、改之后 C/D 绿）。
+# 那一轮的结论是「改之前 A/B 红、改之后 C/D 绿」（真机轮归档已不随仓库保留）——
 # 这里只钉**静态事实**，不真起 dev server：它会开一个窗口并占 UDP 7444（局域网发现端口），
 # 门一旦并跑就与真机抢那一格，而这条断言要防的其实是「hook 退回字符串形」那个配置事实。
 # 语义锚点（tauri-cli 2.12.2）：dev.rs:148 先 `set_current_dir(dirs.tauri)`，:158 取 `cwd`，
@@ -119,4 +119,4 @@ test -n "$DEV_HOOK" || { echo "⑤ 没能确认 dev hook 的对象形与解析�
 echo "$DEV_HOOK"
 
 echo
-echo "M3 APK GATE PASS: 五步全绿（真机验收清单归 m3-acceptance.md）"
+echo "M3 APK GATE PASS: 五步全绿（真机验收那一半不在本门职责内）"

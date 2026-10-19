@@ -3,7 +3,7 @@
 // 这份判据回答两句话：
 //   A. **产物里的这一形，在调试机（CDY-AN00 = Chrome/78.0.3904.108）上是不是已被量到坏掉。**
 //   B. **产物里有没有违反 glass.css 文件头「不做 backdrop-filter」的项目口径。**
-// M3f 真机轮的答案在 `docs/superpowers/capture/m3f-es2018-2026-10-17/device-round-readouts.txt` 第 5 节，三族坏了：
+// M3f 在同一台机上量出来三族坏了，下面每条后面那个「设计 vs 实测」就是那一轮的读数：
 //   ① `min()` —— 整条声明不进 CSSOM，`width: min(520px, …)` 直接消失 ⇒ 分享弹层设计 336px、实测 121.995px。
 //   ② flex `gap` —— 声明**在** CSSOM 里、`CSS.supports("gap","10px")` 也回 true，**布局却不认** ⇒ 声明 10px、实测子项间距 0。
 //   ③ `:has()` —— 整条规则不进 CSSOM ⇒ 抽屉开着时底栏不隐藏、悬停不暂停轨道。

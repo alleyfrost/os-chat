@@ -29,8 +29,8 @@
 #   可滚的那一截；归档的红读数里出界的正是后者（docSW 375 > 374.22，同期 bodySW 干净的 374）。
 # 判据二「滚动容器钉住 overscroll」：Android 12+ 的 WebView 在滚动边界画「拉伸回弹」——整页被拽变形、
 #   半透明面板后面露出白色窗口底。症状是 2026-10-17 用户口报（「背景没固定…出现白边」），机制的两条
-#   前提都在真机量到了，但 `adb shell input swipe` 的合成拖拽没能把它画进截图（读数与这条局限见
-#   capture/m3d-overscroll-2026-10-17/readouts.txt）——**所以本门判的是声明与实测状态，不是「不再画回弹」这个观感**。
+#   前提都在真机量到了，但 `adb shell input swipe` 的合成拖拽没能把它画进截图（这条局限是本门自己复量到的）
+#   ——**所以本门判的是声明与实测状态，不是「不再画回弹」这个观感**。
 #   两半：不依赖界面态的那半判 shipped CSS 里每条 `overflow-x|y: auto|scroll` 规则，**逐轴各查各的**
 #   （M3e：声明值 auto|scroll 的那一轴必须钉住该轴的 overscroll-behavior，另一轴没写/写 hidden 的是 inert 声明，不强求）；
 #   依赖在场元素的那半只判**用户真能滚的那一轴**（计算值 auto|scroll）——hidden/clip 的盒按 CSS Overflow 3
@@ -49,7 +49,7 @@ cd "$(dirname "$0")/../.."
 [ -f "$HOME/.zshenv" ] && . "$HOME/.zshenv"
 
 ADB="${ANDROID_HOME:?ANDROID_HOME 未设（~/.zshenv）}/platform-tools/adb"
-OUT=${OUT_DIR:-docs/superpowers/capture/m3d-overscroll-$(date +%F)}
+OUT=${OUT_DIR:-docs/superpowers/capture/narrow-viewport-$(date +%F)}
 mkdir -p "$OUT"
 TMP=$(mktemp -d)
 FORWARDED=0

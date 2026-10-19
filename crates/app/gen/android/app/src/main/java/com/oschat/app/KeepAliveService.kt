@@ -94,7 +94,7 @@ class KeepAliveService : Service() {
   companion object {
     const val KEEPALIVE_CHANNEL = "oschat_keepalive"
     private const val NOTIF_ID = 4_711
-    // §7.3(g)：这个 tag 在 `m3-acceptance.md` §7.1 的 logcat 过滤器里已经加宽了，加宽之前这个文件一条 Log 都没有，
+    // §7.3(g)：这个 tag 在真机验收轮的 logcat 过滤器里已经加宽了，加宽之前这个文件一条 Log 都没有，
     // 那一格恒 0 行——0 行不等于抓到干净。上面三条分支就是它的 call site。
     private const val TAG = "oschat-service"
   }
