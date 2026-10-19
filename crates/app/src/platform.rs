@@ -277,20 +277,34 @@ pub fn staged_path(resp: &serde_json::Value) -> Option<String> {
 /// 这条回收只在同一次点击里做，比它轻一个量级。
 /// 三种「读不动」都不算发送失败：目录还不存在（本机第一次发文件）、单个文件删不掉（正被占用）
 /// ——回收失败不该让一次本可以成功的发送失败，所以只留事件名日志。
+/// **比对前先各自 canonicalize**：`live` 里的那串是 Kotlin 回的（Android 上 `/data/data/…`），
+/// `read_dir` 拼的是 Rust 递出去的（`/data/user/0/…`），同 inode 不同字节。按字符串比会把
+/// 正被引用的一份删掉（真机 U93 复验抓到，日志 `send 暂存回收 1 份`）。
+/// 删的是 `existing` 里那串原路径——canonical 化只服务于判等，不改磁盘上的入口。
 pub fn prune_staging_dir(dir: &Path, live: &HashSet<String>) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
     let existing: Vec<String> = rd
         .filter_map(|e| e.ok())
-        .map(|e| e.path().to_string_lossy().into_owned())
+        .map(|e| same_file_key(&e.path()))
         .collect();
+    let live: HashSet<String> = live.iter().map(|p| same_file_key(Path::new(p))).collect();
     let mut dropped = 0;
-    for stale in stale_send_staging(&existing, live) {
+    for stale in stale_send_staging(&existing, &live) {
         match std::fs::remove_file(Path::new(&stale)) {
             Ok(_) => dropped += 1,
             Err(_) => tracing::warn!("send 暂存回收失败"),
         }
     }
     dropped
+}
+
+/// 「是不是同一个文件」的键。canonicalize 失败（文件已经不在了）时退回原串：
+/// 一条指向不存在内容的引用本来就删不掉任何东西，退回字符串不会误删，也不会漏判该删的那批。
+fn same_file_key(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// 把 `content://` URI 的字节抄进应用私有目录，回那条真路径（M4e 修法本体）。
@@ -577,5 +591,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fresh);
         assert_eq!(prune_staging_dir(&fresh, &live), 0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 真机 U93 复验抓到的那条：同一份文件有两种写法。Kotlin 回的是 canonical 形
+    /// （Android 上 `/data/data/…`），Rust 这侧 `read_dir` 拼的是自己递出去的那串
+    /// （`/data/user/0/…`——`/data/user/0` 是指向 `/data/data` 的符号链接）。同 inode、不同字节，
+    /// 纯字符串比对会把发件行正指着的那份判成没人引用删掉，下一次退避重发就没字节可读。
+    /// 所以这条钉的是「按是不是同一个文件比」，不是「按路径字符串比」。
+    #[cfg(unix)]
+    #[test]
+    fn prune_staging_dir_keeps_files_reached_through_a_symlinked_dir_form() {
+        let root =
+            std::env::temp_dir().join(format!("oschat-send-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let staged = real.join("a.txt");
+        std::fs::write(&staged, b"payload").unwrap();
+
+        let live: std::collections::HashSet<String> = [std::fs::canonicalize(&staged)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()]
+        .into_iter()
+        .collect();
+
+        assert_eq!(
+            prune_staging_dir(&link, &live),
+            0,
+            "同 inode 的两种写法不能判成没人引用"
+        );
+        assert!(staged.exists(), "被引用那份必须还在磁盘上");
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }
