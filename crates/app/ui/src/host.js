@@ -11,8 +11,18 @@ export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) 
     // 两者的差别由 Rust 判（platform::is_content_uri），前端不猜、也不加分支。
     // M4f 开多选：`multiple: true` 显式下传，Android 的 DialogPlugin.kt:80 把它喂给
     // Intent.EXTRA_ALLOW_MULTIPLE；回包按 multiple 分叉成数组（OpenResponse::Files），单串兜成一条。
+    // 取消也是平台分叉：桌面（rfd）resolve `null`，Android 的 `DialogPlugin.kt:98` 是
+    // `invoke.reject("File picker cancelled")`。两个调用点（Composer.vue:52 / Conversation.vue:58）
+    // 都没有 try/catch，所以 reject 必须在这一层收成「没选」——本文件的纪律就是认不出的形状当没选。
+    // 代价：插件的其它 reject（`Failed to pick files`、provider 读失败）也一起变哑。今天这两支
+    // 同样只会在 webview 控制台里没人接，所以不算倒退；要分清真失败得给 host 开一条 error 通道，登记下一档。
     async pickPaths() {
-      const p = await openDialog({ multiple: true, directory: false })
+      let p
+      try {
+        p = await openDialog({ multiple: true, directory: false })
+      } catch (err) {
+        return []
+      }
       if (p == null) return []
       const arr = Array.isArray(p) ? p : [p]
       return arr.filter((x) => typeof x === 'string' && x.length > 0)
@@ -20,8 +30,14 @@ export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) 
 
     // 另存：把条目里的文件名当建议名递进去（defaultPath 不是目录时就是保存面板的文件名输入框）。
     // 目标目录由系统面板决定，Rust 侧再检查「不许存回数据目录」（Task 5 的 outside_data_dir）。
+    // 取消那一支同 pickPaths：Android 的 `saveFileDialogResult`（`DialogPlugin.kt:237`）也是 reject。
     async chooseDest(name) {
-      const p = await saveDialog({ defaultPath: name })
+      let p
+      try {
+        p = await saveDialog({ defaultPath: name })
+      } catch (err) {
+        return null
+      }
       return typeof p === 'string' && p.length > 0 ? p : null
     },
 

@@ -23,12 +23,29 @@ test('pickPaths：多选回数组、单选形状兜成一条、取消回空串�
   )
 })
 
+/// M4f 收尾抓到的一条：取消面板在**两个平台上是两种形状**。桌面（rfd）回 `null`，
+/// Android 的 `DialogPlugin.kt:98` 走的是 `invoke.reject("File picker cancelled")`——
+/// 那是 reject，不是 null。本文件是「形状随平台、前端不猜」那条纪律的唯一归一化点，
+/// 所以这一支必须在这里被收成「没选」，而不是变成一个没人接的 rejection。
+test('pickPaths：Android 取消是 reject("File picker cancelled")，也归一成空数组', async () => {
+  const h = makeHost({ openDialog: async () => { throw new Error('File picker cancelled') } })
+  assert.deepEqual(await h.pickPaths(), [])
+})
+
 test('chooseDest：建议名交给 save 的 defaultPath，取消给 null', async () => {
   const seen = []
   const h = makeHost({ saveDialog: async (o) => { seen.push(o); return '/Users/me/Downloads/report.pdf' } })
   assert.equal(await h.chooseDest('report.pdf'), '/Users/me/Downloads/report.pdf')
   assert.deepEqual(seen, [{ defaultPath: 'report.pdf' }])
   assert.equal(await makeHost({ saveDialog: async () => null }).chooseDest('x'), null)
+})
+
+/// 同一支缺陷的另一半：Android 的 `saveFileDialogResult`（`DialogPlugin.kt:237`）取消时走的也是
+/// `invoke.reject("File picker cancelled")`，而 `Conversation.vue:58 saveAs` 同样没有 try/catch——
+/// 于是「另存」在手机上点取消也会甩出一个没人接的 rejection。归一化点只有一个，两支一起收。
+test('chooseDest：Android 取消是 reject，也归一成 null', async () => {
+  const h = makeHost({ saveDialog: async () => { throw new Error('File picker cancelled') } })
+  assert.equal(await h.chooseDest('report.pdf'), null)
 })
 
 /// 归一化的价值全在这里：组件只面对 `{phase, paths}`，`over`/`leave` 没有 paths 也不会 undefined。
