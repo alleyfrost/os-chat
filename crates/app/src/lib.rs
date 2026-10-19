@@ -13,6 +13,7 @@
 extern crate self as app;
 
 pub mod commands;
+pub mod desktop;
 pub mod dto;
 pub mod lan;
 pub mod logcat;
