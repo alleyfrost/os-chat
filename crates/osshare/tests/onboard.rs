@@ -293,6 +293,42 @@ async fn join_falls_back_to_called_base_when_intro_url_empty() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// U88 盘上的那一半：被踢后 `revoked = true` 与旧凭证是**故意留着**的（`mark_revoked` 只标记不删），
+/// 所以「不重装、不清数据、只用新匹配码重新入圈」能否回到可用态，全靠 join 整份覆盖配置文件。
+/// 若哪天 join 改成读旧写差量，旧标记会活过重新入圈 → `supervisor.rs:91` 的 `circle_joined`
+/// 恒读成未入网，顶栏卡在「你已被移出圈子」、入圈表单点不动（N2 死路复发）。
+#[tokio::test]
+async fn rejoin_after_kick_overwrites_revoked_flag() {
+    let (base, _seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles/987654/redeem".into(),
+        200,
+        REDEEMED.into(),
+    )])
+    .await;
+    let d = dir("rejoin-cleared");
+    seed_into(&d, &base, "123456").await;
+    osshare::config::mark_revoked(&d).await.unwrap();
+    assert!(
+        SavedConfig::load(&d).await.unwrap().revoked,
+        "种子没造出被踢态：后面的判据无从谈起"
+    );
+
+    let cfg = join_at(&base, &d, "987654", "Air").await.unwrap();
+    srv.abort();
+    assert!(!cfg.revoked, "join 回包仍带 revoked——重新入圈没清标记");
+
+    let after = SavedConfig::load(&d).await.unwrap();
+    assert!(
+        !after.revoked,
+        "盘上 revoked 必须被重新入圈覆盖成 false，否则本机永远读成未入网"
+    );
+    assert_eq!(after.hostname, "dev-2", "重新入圈必须换成新设备身份");
+    assert_eq!(after.device_token, "tok-2", "旧 token 不许残留");
+    assert_eq!(after.current_code, None);
+    std::fs::remove_dir_all(&d).ok();
+}
+
 /// P4：404 与 410/used 必须是两条不同的中文，且库里不能留下半个凭证。
 #[tokio::test]
 async fn join_maps_status_and_variant_to_distinct_lines() {
