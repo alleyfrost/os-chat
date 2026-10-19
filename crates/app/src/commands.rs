@@ -693,13 +693,30 @@ pub async fn lan_send_text(
 
 /// 直发文件：路径校验沿用 `send_file` 的既有纪律——只读用户给定文件，发送是读不是写，
 /// 不做数据目录检查；文件不在就是「不存在或已被移动」，不另造。
+/// M4f：补上 `content://` 那一支（M4e 只修了圈子面，局域网面漏了）。Android 的选择器回的就是
+/// 这种串，`PathBuf::from(..).is_file()` 对它恒假，症状是同一发附件在圈子面发得出去、
+/// 在直连面撞出一句「要发送的文件不存在或已被移动」的假话。暂存复用同一个 `stage_content_uri`：
+/// 目录策略与回收判据都只有一份，这里不建第二套。
 #[tauri::command]
 pub async fn lan_send_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     host: String,
     path: String,
 ) -> Result<(), String> {
-    let p = PathBuf::from(&path);
+    let hub = state.hub()?;
+    let data_dir = state.dir();
+    let src = if crate::platform::is_content_uri(&path) {
+        stage_content_uri(&hub, &app, &data_dir, &path)
+            .await
+            .ok_or_else(|| {
+                // 归类与圈子面同一条：失败确实发生在「往自己的目录写」上，不新造 token。
+                share_msg("stage_for_send", &ShareError::storage("content uri 未落盘"))
+            })?
+    } else {
+        path
+    };
+    let p = PathBuf::from(&src);
     if !p.is_file() {
         return Err(NO_FILE_TO_SEND.to_string());
     }
