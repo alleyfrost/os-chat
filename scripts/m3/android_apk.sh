@@ -7,7 +7,7 @@
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
 #      外加「APK 里只有 arm64-v8a 一个 abi 目录」这条不变量。
 #   ⑤ 桌面 dev hook 的静态断言（M3b：门以前不覆盖 `cargo tauri dev` 那条路径；只读配置，不起 dev server）
-# 只当移动面的自动门，不当验收：真机清单 U48–U69 归 docs/superpowers/m3-acceptance.md（两台真机+肉眼）。
+# 只当移动面的自动门，不当验收：真机清单归 docs/superpowers/m3-acceptance.md（两台真机+肉眼）。
 # 既有门（workspace 测试/node/gzip/lan_e2e/G1–G8）不并入本脚本——spec §7「全部不动」= 各自照跑。
 # 断言（步骤④）跑在产物字节上、不负责新鲜度：源码未变时 cargo 报 Fresh、gradle 报 UP-TO-DATE，不会重写 APK/libapp.so，
 #   增量正确性是它们的依赖追踪的职责（步骤④打印尺寸/mtime/两份 sha256，陈旧由读数看得见——包里与 target/ 两份并排）。
@@ -98,4 +98,4 @@ test -n "$DEV_HOOK" || { echo "⑤ 没能确认 dev hook 的对象形与解析�
 echo "$DEV_HOOK"
 
 echo
-echo "M3 APK GATE PASS: 五步全绿（真机验收 U48–U69 归 m3-acceptance.md）"
+echo "M3 APK GATE PASS: 五步全绿（真机验收清单归 m3-acceptance.md）"
