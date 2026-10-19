@@ -190,43 +190,57 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
   // storedName → capBytes → disambiguate，顺序不能反（SharePlugin.kt:80 是这条顺序的权威注释）。
   // 成功 resolve {"path": 真路径}，任何失败 resolve 空对象 ⇒ Rust 的 staged_path 判 None ⇒ StorageIo 人话。
   // 读 content:// 不需要任何运行时权限：授权随选择器交回的那发 URI 而来。日志不打异常原文（spec §8）。
+  //
+  // M4f：整段搬到 IoQueue.shared，命令立刻返回。这一段里每一步都可能长到几百毫秒——displayName
+  // 是一次 binder 查询，dir.list() 与 copyTo 是磁盘 IO。真机 400 MB 那一发它们原先全在主线程上
+  // （logcat `command: stageForSend` 的 tid==pid，同段 Choreographer「Skipped 49 frames!」+ Davey 828ms），
+  // provider 慢一点就是 ANR。
+  // 回包不需要回主线程，这条链路通读到底没有一处要求主线程：Invoke.resolve 走
+  // PluginManager.kt:192-201 那个闭包进 `private external fun handlePluginResponse`（:238），
+  // JNI 静态方法由 ART 给调用线程备好 JNIEnv；Rust 侧 handle_android_plugin_response
+  // （tauri-2.12.3 src/plugin/mobile.rs:68）只是在 PENDING_PLUGIN_CALLS 上加锁取出 handler 再调用，
+  // 而 handler 的类型本身就是 `Box<dyn FnOnce(PluginResponse) + Send>`（:29）——`Send` 就是
+  // 「可以在别的线程上被调用」那句声明。需要主线程的只有 WebView 那一头（SharePlugin.deliver），
+  // 它自己在原处跳回 UI 线程。
   @Command
   fun stageForSend(invoke: Invoke) {
-    var dest: File? = null
-    val path = try {
-      val args = invoke.parseArgs(StageForSendArgs::class.java)
-      if (!SendRules.isContentUri(args.uri)) throw IllegalArgumentException("not a content uri")
-      // 先规范化一次再过门：门认的是 canonical 串，`..` 在 canonicalFile 里不存在（saveToMedia 同一条纪律）。
-      val dir = File(args.dir).canonicalFile
-      if (!SendRules.isSendStaging(dir.path, activity.dataDir.canonicalFile.path)) {
-        throw IllegalArgumentException("dir is not the send staging dir")
+    IoQueue.shared.run {
+      var dest: File? = null
+      val path = try {
+        val args = invoke.parseArgs(StageForSendArgs::class.java)
+        if (!SendRules.isContentUri(args.uri)) throw IllegalArgumentException("not a content uri")
+        // 先规范化一次再过门：门认的是 canonical 串，`..` 在 canonicalFile 里不存在（saveToMedia 同一条纪律）。
+        val dir = File(args.dir).canonicalFile
+        if (!SendRules.isSendStaging(dir.path, activity.dataDir.canonicalFile.path)) {
+          throw IllegalArgumentException("dir is not the send staging dir")
+        }
+        val uri = Uri.parse(args.uri)
+        // taken 从磁盘上已在的暂存名起步，不是每次从空集开始（SharePlugin.kt:71 那条教训：
+        // 同名覆盖会把上一发的字节顶掉，于是「附件 A」发出去的是内容 B）。
+        val name = ShareRules.disambiguate(
+          dir.list()?.toSet() ?: emptySet(),
+          ShareRules.capBytes(ShareRules.storedName(ContentMeta.displayName(activity.contentResolver, uri), 1L))
+        )
+        val target = File(dir, name)
+        dest = target
+        val input = activity.contentResolver.openInputStream(uri)
+          ?: throw IllegalStateException("no stream")
+        input.use { i -> target.outputStream().use { o -> i.copyTo(o) } }
+        target.absolutePath
+      } catch (e: Exception) {
+        // 半截文件不留：拷到一半断流的话，这份没人引用的残品会一直躺在暂存目录里
+        // （writeViaMediaStore 那条「不给公共目录留半截文件」纪律的私有目录版本）。
+        dest?.delete()
+        Log.w(TAG, "send stage failed")
+        null
       }
-      val uri = Uri.parse(args.uri)
-      // taken 从磁盘上已在的暂存名起步，不是每次从空集开始（SharePlugin.kt:71 那条教训：
-      // 同名覆盖会把上一发的字节顶掉，于是「附件 A」发出去的是内容 B）。
-      val name = ShareRules.disambiguate(
-        dir.list()?.toSet() ?: emptySet(),
-        ShareRules.capBytes(ShareRules.storedName(ContentMeta.displayName(activity.contentResolver, uri), 1L))
-      )
-      val target = File(dir, name)
-      dest = target
-      val input = activity.contentResolver.openInputStream(uri)
-        ?: throw IllegalStateException("no stream")
-      input.use { i -> target.outputStream().use { o -> i.copyTo(o) } }
-      target.absolutePath
-    } catch (e: Exception) {
-      // 半截文件不留：拷到一半断流的话，这份没人引用的残品会一直躺在暂存目录里
-      // （writeViaMediaStore 那条「不给公共目录留半截文件」纪律的私有目录版本）。
-      dest?.delete()
-      Log.w(TAG, "send stage failed")
-      null
-    }
-    if (path == null) {
-      invoke.resolve(JSObject())
-    } else {
-      val resp = JSObject()
-      resp.put("path", path)
-      invoke.resolve(resp)
+      if (path == null) {
+        invoke.resolve(JSObject())
+      } else {
+        val resp = JSObject()
+        resp.put("path", path)
+        invoke.resolve(resp)
+      }
     }
   }
 
