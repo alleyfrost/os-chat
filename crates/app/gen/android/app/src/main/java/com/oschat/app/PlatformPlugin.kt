@@ -194,7 +194,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
   // 发件暂存（M4e）：Android 选择器返回的是 content:// 串，std::fs 打不开这种形状——
   // 所以先把字节流进 app 私有目录，再把真路径交回 Rust 走既有的 Job::file 流式哈希。
   // 目录由 Rust 定（platform.rs 的 send_staging_dir），Kotlin 只搬字节；名字沿用分享入向那一串净化：
-  // storedName → capBytes → disambiguate，顺序不能反（SharePlugin.kt:80 是这条顺序的权威注释）。
+  // storedName → capBytes → disambiguate，顺序不能反（`SharePlugin.buildPayload` 是这条顺序的权威注释）。
   // 成功 resolve {"path": 真路径}，任何失败 resolve 空对象 ⇒ Rust 的 staged_path 判 None ⇒ StorageIo 人话。
   // 读 content:// 不需要任何运行时权限：授权随选择器交回的那发 URI 而来。日志不打异常原文（spec §8）。
   //
@@ -222,7 +222,7 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
           throw IllegalArgumentException("dir is not the send staging dir")
         }
         val uri = Uri.parse(args.uri)
-        // taken 从磁盘上已在的暂存名起步，不是每次从空集开始（SharePlugin.kt:71 那条教训：
+        // taken 从磁盘上已在的暂存名起步，不是每次从空集开始（`SharePlugin.buildPayload` 那条教训：
         // 同名覆盖会把上一发的字节顶掉，于是「附件 A」发出去的是内容 B）。
         val name = ShareRules.disambiguate(
           dir.list()?.toSet() ?: emptySet(),

@@ -52,9 +52,10 @@ class ShareSlotTest {
   }
 
   // 终评 Important-1：`if (pending !== payload) return false; pending = null` 是**读到—比对—清位 三步**，
-  // @Volatile 只给可见性、不给原子性。两条 ack 路（deliver() 的 JS 回调在 WebView 线程、
-  // takePendingShare 在插件命令线程，见 SharePlugin.kt:203/211/217）可以拿着**同一个** payload
-  // 同时进 clearIfSame：两边都在清位前读到 pending===payload ⇒ 两个都返回 true，同一发分享被 ack 两次。
+  // @Volatile 只给可见性、不给原子性。两条 ack 路（`SharePlugin.deliver` 的 JS 回调、
+  // `SharePlugin.takePendingShare` 这条命令）与槽的写入方（M4f 起在 oschat-io 线程 put/peek）
+  // 分属不同线程，拿着**同一个** payload
+  // 同时进 clearIfSame/take：两边都在清位前读到 pending===payload ⇒ 两个都返回 true，同一发分享被 ack 两次。
   //
   // 为什么八条线程要先在 volatile 上热自旋再开锤：线程**启动**本身是串行的（每条几十微秒），
   // 先起来的那条早就把槽清了，后面几条进来只能读到 null——实测「八条直接开锤」连跑六次全绿，
