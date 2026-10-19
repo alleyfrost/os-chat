@@ -272,6 +272,27 @@ pub fn staged_path(resp: &serde_json::Value) -> Option<String> {
     Some(p.to_string())
 }
 
+/// `send_staging_dir` 里没有任何发件行引用的文件删掉，返回删掉的条数（只为调用方的日志）。
+/// 同步 IO：`Job::file` 的哈希本来就是 `std::io::Read` 的阻塞流（Plan A Task 6），
+/// 这条回收只在同一次点击里做，比它轻一个量级。
+/// 三种「读不动」都不算发送失败：目录还不存在（本机第一次发文件）、单个文件删不掉（正被占用）
+/// ——回收失败不该让一次本可以成功的发送失败，所以只留事件名日志。
+pub fn prune_staging_dir(dir: &Path, live: &HashSet<String>) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let existing: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .collect();
+    let mut dropped = 0;
+    for stale in stale_send_staging(&existing, live) {
+        match std::fs::remove_file(Path::new(&stale)) {
+            Ok(_) => dropped += 1,
+            Err(_) => tracing::warn!("send 暂存回收失败"),
+        }
+    }
+    dropped
+}
+
 /// 把 `content://` URI 的字节抄进应用私有目录，回那条真路径（M4e 修法本体）。
 /// 方向与 `save_to_media` 相反：那条是我们往公开位置写，这条是把 provider 的字节取进来。
 /// **目录由 Rust 给定**（`send_staging_dir`），Kotlin 只搬字节 + 净化文件名，不参与路径决策。
@@ -528,5 +549,33 @@ mod tests {
             staged_path(&serde_json::json!({ "path": "/d/send/a.jpg" })).as_deref(),
             Some("/d/send/a.jpg")
         );
+    }
+
+    /// 上面那条纯判据的落盘那一半：真的建目录、真的删文件。
+    /// 判据对了但删错文件（或一个都没删）在这条上会红——它钉的是磁盘上的结果，不是返回值。
+    #[test]
+    fn prune_staging_dir_deletes_only_the_unreferenced_files() {
+        let dir = std::env::temp_dir().join(format!("oschat-send-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("kept.jpg");
+        let gone = dir.join("gone.jpg");
+        std::fs::write(&kept, b"keep").unwrap();
+        std::fs::write(&gone, b"drop").unwrap();
+        let live: std::collections::HashSet<String> =
+            [kept.to_string_lossy().into_owned()].into_iter().collect();
+
+        assert_eq!(prune_staging_dir(&dir, &live), 1);
+        assert!(kept.exists(), "发件行还指着的那份绝不能删");
+        assert!(!gone.exists(), "没人引用的那份必须回收");
+
+        // 目录不存在 = 本机第一次发文件，不是错误
+        let fresh = std::env::temp_dir().join(format!(
+            "oschat-send-prune-{}-missing",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&fresh);
+        assert_eq!(prune_staging_dir(&fresh, &live), 0);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
