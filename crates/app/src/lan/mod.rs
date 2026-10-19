@@ -2,6 +2,7 @@
 //! 与圈子数据面（osnet/easytier）物理隔离：自己的 0.0.0.0 套接字，不经 Transport 抽象
 //! （osnet TcpTransport 只绑 localhost，语义也不同——这里对端是局域网上的陌生机器）。
 
+pub mod broadcast;
 pub mod direct;
 pub mod discovery;
 pub mod friends;
@@ -15,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use osshare::store::{InboxRow, Store};
-use tokio::sync::broadcast;
 
 use crate::state::lock;
 use direct::DirectServer;
@@ -124,7 +124,7 @@ pub struct LanService {
     disc: Arc<Discovery>,
     direct: Arc<DirectServer>,
     pub friends: Arc<FriendStore>,
-    tx: broadcast::Sender<LanEvent>,
+    tx: tokio::sync::broadcast::Sender<LanEvent>,
     identity: Arc<Mutex<(String, String)>>,
 }
 
@@ -153,7 +153,7 @@ impl LanService {
     ) -> Result<Arc<Self>, String> {
         let friends = FriendStore::open(dir);
         let identity = Arc::new(Mutex::new(friends.identity()));
-        let (tx, _) = broadcast::channel(64);
+        let (tx, _) = tokio::sync::broadcast::channel(64);
         let (direct, tcp_port) =
             DirectServer::start(store, tx.clone(), tcp_bind, confirm_wait()).await?;
         let disc =
@@ -162,7 +162,7 @@ impl LanService {
         Ok(Arc::new(Self { disc, direct, friends, tx, identity }))
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<LanEvent> {
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<LanEvent> {
         self.tx.subscribe()
     }
 

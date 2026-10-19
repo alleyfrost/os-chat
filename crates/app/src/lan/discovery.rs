@@ -9,7 +9,7 @@
 //! 补 ping 前 host 已入表（`knows` 先查后插的顺序在代码里钉死），对端的 pong 再触发不了补发。
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -207,7 +207,7 @@ impl Discovery {
         Ok(this)
     }
 
-    /// 一轮完整扫描：好友补表 → 广播 + 好友单播 ping → 收集窗 → 收口 → 终态快照。
+    /// 一轮完整扫描：好友补表 → 广播腿（逐接口定向 + 全局）+ 好友单播 ping → 收集窗 → 收口 → 终态快照。
     /// 命令侧（lan_scan）await 到这条返回即「扫描结束」，前端 scanning 标志随 promise 落地清除。
     pub async fn scan(&self) -> Vec<Device> {
         let r = self.registry.begin_round();
@@ -256,9 +256,12 @@ impl Discovery {
 
     async fn ping_all(&self) {
         let ping = proto::udp_encode(&self.ping_frame());
-        let bcast = SocketAddr::from((Ipv4Addr::BROADCAST, lan_udp_port()));
-        if let Err(e) = self.udp.send_to(&ping, bcast).await {
-            tracing::debug!("局域网广播 ping 未成: {e}");
+        // 逐接口定向广播 + 一条全局广播：只发 255.255.255.255 在默认路由是 VPN/TUN 的机器上
+        // 一发就 EADDRNOTAVAIL（M5c-B 真机根因），定向腿按接口算、与默认路由无关。
+        for dst in crate::lan::broadcast::legs(lan_udp_port()) {
+            if let Err(e) = self.udp.send_to(&ping, dst).await {
+                tracing::debug!("局域网广播 ping 未成 {dst}: {e}");
+            }
         }
         // 好友单播：广播穿不过 AP 隔离/跨网段时，历史好友靠这条腿刷新（spec 已知风险 1）。
         for f in self.friends.list() {
@@ -290,7 +293,7 @@ impl Discovery {
         self.emit_devices(flipped);
     }
 
-    /// 退出告别：广播一帧 Bye，尽力而为（对端收到即翻离线，不用等它扫描收口）。
+    /// 退出告别：每个网段各一帧 Bye + 一条全局广播，尽力而为（对端收到即翻离线，不用等它扫描收口）。
     /// `try_send_to` 同步——`bye` 因此是同步的，shutdown 首段在任何 await 之前调得动。
     pub fn bye(&self) {
         let (host, _disp) = lock(&self.identity).clone();
@@ -298,9 +301,10 @@ impl Discovery {
             return; // 还没有身份，没有可告别的（未入网且未命名的首启窗口）
         }
         let frame = proto::udp_encode(&LanFrame::Bye { v: PROTO_V1, host });
-        let bcast = SocketAddr::from((Ipv4Addr::BROADCAST, lan_udp_port()));
-        if let Err(e) = self.udp.try_send_to(&frame, bcast) {
-            tracing::debug!("局域网广播 Bye 未成: {e}");
+        for dst in crate::lan::broadcast::legs(lan_udp_port()) {
+            if let Err(e) = self.udp.try_send_to(&frame, dst) {
+                tracing::debug!("局域网广播 Bye 未成 {dst}: {e}");
+            }
         }
     }
 
