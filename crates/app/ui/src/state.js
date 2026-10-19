@@ -40,6 +40,9 @@ export function initialState() {
       // 前端不判平台、不建第二张表——这个值直接决定按钮的标签与走哪条命令。
       saveMode: null,
     },
+    // M4g（spec §6）：开机自启的**系统真值**。起态 false = 关（Rust 侧没登记就是关），
+    // 上屏前还要被 start() 那一发 autostart_state 覆写一次；覆写与否看平台（offersAutostart）。
+    autostart: false,
     // M3c（spec §3）：分享面板送进来的「意图」——{ text: string|null, files: [{name,path,size}] } | null。
     // 它绝不自动发：只有用户在 ShareSheet 点名某台设备后 shareSend 才动传输。
     share: null,
@@ -319,6 +322,13 @@ export function composerHint({ isLan, linkReady, circleReady, platform }) {
   if (!circleReady) return '还没连上圈子'
   if (platform === 'android') return '输入后点发送'
   return '⌘/Ctrl + Enter 发送，文件可直接拖进窗口'
+}
+
+// 开机自启这一行给不给（M4g spec §6）。白名单而不是「!= android」：这一位背后是一条会在手机上
+// 恒回 false 的命令，将来多出一种平台时，默认不给才是安全的方向（漏一行开关看得见，
+// 点了一动不动的开关看不见）。'' = circle_status 还没回来，那一帧连平台都不知道。
+export function offersAutostart(platform) {
+  return platform === 'macos' || platform === 'windows' || platform === 'linux'
 }
 
 // —— M3c 分享入向（spec §3）。形状由 Kotlin 的 SharePlugin 决定（Task 5 的载荷约定），

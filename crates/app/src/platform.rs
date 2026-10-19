@@ -144,6 +144,56 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     });
 }
 
+/// 桌面自启的**当下真值**（M4g spec §6）：读系统登记状态，不是读前端点过什么。
+///
+/// 读不回时返回 `false` 并记 warn——界面上那行开关本来就默认关，「读不到」与「没开」在这条
+/// 命令的签名（`-> bool`）下合并成同一个显示。代价由 `autostart_apply` 的读回门兜：
+/// 用户真去点那一下，系统认不认当场就有结论。
+#[cfg(not(target_os = "android"))]
+pub fn autostart_enabled(handle: &AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    // `autolaunch()` 内部是 `self.state::<AutoLaunchManager>()`——插件没挂在桌面 builder 链上会直接 panic，
+    // 所以注册（lib.rs）与这两条命令必须同一次提交。
+    match handle.autolaunch().is_enabled() {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("自启状态读不回，界面按「关」显示：{e}");
+            false
+        }
+    }
+}
+
+/// 登记/注销开机自启，然后**读回系统那边的真值**再定成败（spec §6「读回真值而不是回声」）。
+///
+/// 登记动作本身报错不提前返回：它和「命令成功但系统没变」在这一层是同一件事——只要读回来的
+/// 值不等于用户点的那一下就得红。人话单源在 `desktop::autostart_outcome`，这里只留日志原文。
+#[cfg(not(target_os = "android"))]
+pub fn autostart_apply(handle: &AppHandle, enabled: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = handle.autolaunch();
+    let action = if enabled { manager.enable() } else { manager.disable() };
+    if let Err(e) = action {
+        tracing::warn!("自启登记动作未回：{e}");
+    }
+    crate::desktop::autostart_outcome(enabled, manager.is_enabled().ok())
+}
+
+/// Android 不提供自启（那个 crate 不在 android 依赖图上，spec §2），但命令名单是两条链共用的。
+/// 关的那一半照常回 `Ok(false)`：前端初始读一次，不该在手机上白白红一声。
+#[cfg(target_os = "android")]
+pub fn autostart_enabled(_handle: &AppHandle) -> bool {
+    false
+}
+
+#[cfg(target_os = "android")]
+pub fn autostart_apply(_handle: &AppHandle, enabled: bool) -> Result<bool, String> {
+    if enabled {
+        Err(crate::desktop::AUTOSTART_DESKTOP_ONLY.to_string())
+    } else {
+        Ok(false)
+    }
+}
+
 #[derive(Serialize)]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 struct SaveToMediaArgs {

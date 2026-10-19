@@ -50,6 +50,11 @@ export function makeIpc({ invoke, listen }) {
     saveToMedia: (id) => invoke('save_to_media', { id }),
     // M3c：冷启动那一发挂起的分享，启动完成时取**一次**（spec §3 明写「一次性取用，不是轮询」）。
     pendingShare: () => invoke('pending_share', {}),
+    // M4g（spec §6）：开机自启两位。读侧回**系统当下的真值**；写侧的回包同样是登记之后读回来的值
+    // （落账不一致时 Rust 直接回 Err），所以调用方永远不必自己「乐观」一位。
+    // 这条命令在 Android 上恒为 false / 一句人话——界面那行开关由 state.offersAutostart 收掉。
+    autostartState: () => invoke('autostart_state', {}),
+    autostartSet: (enabled) => invoke('autostart_set', { enabled }),
     // M5 九条（参数键 = Rust 命令形参的 camelCase 映射，ipc.test.js 逐字钉）
     lanScan: () => invoke('lan_scan', {}),
     lanPeers: () => invoke('lan_peers', {}),

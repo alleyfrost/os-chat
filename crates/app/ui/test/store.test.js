@@ -27,6 +27,9 @@ function fakeIpc(over = {}) {
     saveTo: () => Promise.resolve(null),
     saveToMedia: () => Promise.resolve('已存到系统「下载」'),
     pendingShare: () => Promise.resolve(null),
+    // M4g §6：自启两位的静默默认——桌面启动读到「关」，点开关就把用户那一下原样回显（成/败由各自测试覆写）。
+    autostartState: () => Promise.resolve(false),
+    autostartSet: (enabled) => Promise.resolve(enabled),
     // —— M5：lan_* 的静默默认成功回包。返回形状逐字对齐 commands.rs 的 lan_* 签名。
     lanScan: () => Promise.resolve([]),
     lanPeers: () => Promise.resolve([]),
@@ -817,4 +820,59 @@ test('重新入圈（joined=true）清掉被踢 banner；拆机那一帧的 join
   const ok = await s.joinCircle('ABCDEF', '阿桃')
   assert.equal(ok, true)
   assert.equal(s.state.kicked, null, '入圈回包 joined=true → 上一圈的被踢事实到此为止')
+})
+
+// —— M4g §6 开机自启：读回真值，不是回声 ——
+// 这三条钉的是「界面那行开关显示的必须是系统那边的状态」：
+// 命令成功但 plist 没落账时，Rust 侧回 Err（desktop::autostart_outcome），前端保持原值并红一声。
+
+test('桌面启动读一次 autostart_state：上屏的是系统真值，不是起态的 false', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    // CIRCLE() 默认 platform='macos'（fixtures.js:9）——桌面那道门天然该开。
+    autostartState: () => { calls.push(1); return Promise.resolve(true) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.deepEqual(calls, [1], '一次 start 只读一发：这一位没有轮询')
+  assert.equal(s.state.autostart, true, '系统说开着，界面就得是开着')
+})
+
+test('Android 启动不回 autostart_state：那条命令在手机上永远回 false，读了也只是噪音', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    circleStatus: () => Promise.resolve(CIRCLE({ platform: 'android' })),
+    autostartState: () => { calls.push(1); return Promise.resolve(false) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.deepEqual(calls, [], '删掉 start() 里 offersAutostart 那道门，这一句就会红')
+  assert.equal(s.state.autostart, false)
+})
+
+test('setAutostart 落账成功：开关位写回的是回包里的真值', async () => {
+  const seen = []
+  const { ipc } = fakeIpc({
+    autostartSet: (enabled) => { seen.push(enabled); return Promise.resolve(true) },
+  })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.setAutostart(true)
+  assert.deepEqual(seen, [true], '参数键走 ipc 层，这里钉的是动作把用户点的那一下原样交出去')
+  assert.equal(ok, true)
+  assert.equal(s.state.autostart, true)
+  assert.equal(s.state.notice, null, 'attempt 成功要清 notice')
+})
+
+test('setAutostart 没落账：开关保持原样，红的是 Rust 那句人话（回声在这里被挡住）', async () => {
+  const { ipc } = fakeIpc({
+    autostartState: () => Promise.resolve(false),
+    autostartSet: () => Promise.reject('自启开启没有落账：系统那边读回来的是「关闭」。这一行开关不按你点的显示。'),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.setAutostart(true)
+  assert.equal(ok, false)
+  assert.equal(s.state.autostart, false, '没落账就不许把开关点亮——这是「读回真值」的界面那一半')
+  assert.match(s.state.notice, /没有落账/, '人话单源在 Rust 表里，前端原样上屏')
 })

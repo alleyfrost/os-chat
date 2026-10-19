@@ -524,6 +524,18 @@ pub async fn pending_share(app: tauri::AppHandle) -> Result<Option<serde_json::V
     Ok(crate::platform::take_pending_share(&app).await)
 }
 
+/// 桌面开机自启的当下状态（M4g spec §6）。回**系统那边的真值**，不是前端上一次点了什么。
+#[tauri::command]
+pub fn autostart_state(app: AppHandle) -> bool {
+    crate::platform::autostart_enabled(&app)
+}
+
+/// 登记/注销开机自启。成败由平台层读回真值判，这里不解释、也不现拼文案（人话单源在 desktop.rs）。
+#[tauri::command]
+pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    crate::platform::autostart_apply(&app, enabled)
+}
+
 /// 改设备显示名：PATCH intro-svc /v1/devices/me → 更新 config → 更新 Hub.cfg 内存值。
 /// 不停 plane/osnet——改名是数据层变更，不触碰组网拓扑。对端下次 roster poll 自然拉到新名。
 #[tauri::command]

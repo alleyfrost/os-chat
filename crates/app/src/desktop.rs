@@ -77,6 +77,31 @@ pub fn notify_copy(from_display: &str, kind: &str, file_name: Option<&str>) -> (
     (title, body)
 }
 
+/// 自启开关的成败判据（M4g spec §6）：**读回真值而不是回声**。
+///
+/// `requested` 是用户点的那一下，`readback` 是登记动作之后系统那边的当下状态
+/// （`None` = 连读都读不到）。只有两者一致才算成——`autolaunch().enable()` 不报错
+/// 并不等于 plist 落盘了：macOS 那条路要往 `~/Library/LaunchAgents` 写文件，权限、磁盘，
+/// 以及用户自己删掉那个 plist 都能让它「命令成功、系统没变」。
+/// 这里红一声，界面上那行开关就不会假装是「已开启」。
+pub fn autostart_outcome(requested: bool, readback: Option<bool>) -> Result<bool, String> {
+    let want = if requested { "开启" } else { "关闭" };
+    match readback {
+        Some(actual) if actual == requested => Ok(actual),
+        Some(actual) => Err(format!(
+            "自启{want}没有落账：系统那边读回来的是「{}」。这一行开关不按你点的显示。",
+            if actual { "开启" } else { "关闭" }
+        )),
+        None => Err(format!(
+            "自启{want}之后读不回系统状态：无法确认登记是否生效（macOS 看 ~/Library/LaunchAgents/com.oschat.app.plist 在不在）。"
+        )),
+    }
+}
+
+/// Android 这一侧不提供自启（`tauri-plugin-autostart` 只在桌面依赖段，spec §2）。
+/// 命令照样要编译得过——`invoke_handler` 那份名单是两条平台链共用的。
+pub const AUTOSTART_DESKTOP_ONLY: &str = "这台设备不提供开机自启";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +176,29 @@ mod tests {
             notify_copy("  ", "text", None).0,
             NOTIFY_FALLBACK_SENDER.to_string()
         );
+    }
+
+    #[test]
+    fn autostart_outcome_accepts_only_a_matching_readback() {
+        assert_eq!(autostart_outcome(true, Some(true)), Ok(true));
+        assert_eq!(autostart_outcome(false, Some(false)), Ok(false));
+    }
+
+    #[test]
+    fn autostart_outcome_is_red_when_system_disagrees() {
+        // 回声防护：enable() 没报错不等于 plist 落盘了——读回来不是点的那个值就照实红。
+        let e = autostart_outcome(true, Some(false)).unwrap_err();
+        assert!(e.contains("开启"), "{e}");
+        assert!(e.contains("关闭"), "{e}");
+        assert!(!e.contains("已开启"), "{e}");
+        assert!(autostart_outcome(false, Some(true)).is_err(), "反向不一致同样要红");
+    }
+
+    #[test]
+    fn autostart_outcome_is_red_when_readback_fails() {
+        // 读不回来同样不许绿：这一格是「不知道系统状态」，不是「状态是关」。
+        let e = autostart_outcome(true, None).unwrap_err();
+        assert!(e.contains("读不回"), "{e}");
+        assert!(e.contains("com.oschat.app.plist"), "{e}");
     }
 }

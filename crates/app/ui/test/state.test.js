@@ -7,6 +7,7 @@ import {
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
   popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked, topBanner, floatBox,
+  offersAutostart,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -522,4 +523,16 @@ test('floatBox：贴底时向上收，盒比视口还宽时钉在 pad 而不是�
   assert.equal(bottom.top, 624, '720-8-88：菜单最后一项要点得着')
   const tooWide = floatBox({ x: 300, y: 40, width: 140, height: 88, viewportWidth: 120, viewportHeight: 720, pad: 8 })
   assert.equal(tooWide.left, 8, '装不下时钉左内边距，负 left 会把菜单推到屏幕外')
+})
+
+// M4g §6：开机自启是桌面专属那一族（与 saveMode 的 media/dialog、composerHint 的 android 同形）。
+// 判据只认平台字符串——前端不摸 navigator，也不建第二张表。
+test('offersAutostart：桌面三平台给这行开关，android 与还没拿到平台时不给（M4g §6）', () => {
+  for (const p of ['macos', 'windows', 'linux']) {
+    assert.equal(offersAutostart(p), true, `${p} 要点得着这行开关`)
+  }
+  // '' 是 circle_status 还没回来的那一帧：不猜「大概是桌面」，先把开关收着。
+  for (const p of ['android', '', null, undefined]) {
+    assert.equal(offersAutostart(p), false, `${p} 不给——手机上这条命令永远回不了真值`)
+  }
 })

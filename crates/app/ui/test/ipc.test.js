@@ -30,6 +30,8 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
   await ipc.saveTo('b1', '/tmp/out.bin')
   await ipc.saveToMedia('b1')
   await ipc.pendingShare()
+  await ipc.autostartState()
+  await ipc.autostartSet(true)
 
   assert.deepEqual(
     calls.map(([cmd]) => cmd),
@@ -37,7 +39,7 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
       'circle_status', 'create_circle', 'join_circle', 'roster_refresh', 'peers',
       'send_text', 'send_file', 'inbox_list', 'inbox_list', 'inbox_mark_read',
       'inbox_delete', 'outbox_list', 'outbox_retry', 'save_to', 'save_to_media',
-      'pending_share',
+      'pending_share', 'autostart_state', 'autostart_set',
     ],
   )
   assert.deepEqual(calls.map(([, a]) => a), [
@@ -56,6 +58,8 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
     { id: 'b1', dest: '/tmp/out.bin' },
     { id: 'b1' },
     {},
+    {},
+    { enabled: true },
   ])
 })
 

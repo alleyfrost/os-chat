@@ -160,6 +160,12 @@ export function createStore(ipc) {
         const p = await attempt(() => ipc.pendingShare())
         if (p.ok && p.value) await shareArrived(p.value)
       }
+      // M4g（spec §6）：自启那一行的初值来自系统，不来自起态。只在桌面读、只读一次——
+      // 手机上那条命令恒回 false，多发一发只是把起态又写一遍；而它也不是会变的状态，没有轮询的理由。
+      if (S.offersAutostart(r.value.platform)) {
+        const a = await attempt(() => ipc.autostartState())
+        if (a.ok) state.autostart = !!a.value
+      }
     }
   }
 
@@ -266,6 +272,13 @@ export function createStore(ipc) {
     async refreshPeers() {
       const r = await attempt(() => ipc.rosterRefresh())
       if (r.ok && r.value) S.applyPeers(state, r.value)
+    },
+    // M4g（spec §6）：开机自启。写侧回包就是**登记之后读回来的真值**（不一致时 Rust 直接回 Err，
+    // 人话已在 notice 里），所以这里既没有乐观更新，也不需要在成功后再补一发读。
+    async setAutostart(enabled) {
+      const r = await attempt(() => ipc.autostartSet(enabled))
+      if (r.ok) state.autostart = !!r.value
+      return r.ok
     },
     // M4d：把圈内一台对等设备移出圈子。回包只是 engine.peers() 的当下快照，可能仍含被踢那台
     // （roster 摘除是异步 notify），所以不拿它整表覆盖——只乐观摘掉那一个节点，

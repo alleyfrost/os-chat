@@ -26,12 +26,17 @@ const libGreen = [
   `${DESKTOP_CFG}`,
   'let builder = tauri::Builder::default()',
   '    .plugin(tauri_plugin_notification::init())',
+  '    .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))',
   '    .plugin(tauri_plugin_dialog::init())',
   '    .manage(state.clone());',
   `${ANDROID_CFG}`,
   'let builder = tauri::Builder::default()',
   '    .plugin(tauri_plugin_dialog::init())',
   '    .plugin(crate::platform::init());',
+  '.invoke_handler(tauri::generate_handler![',
+  '    app::commands::autostart_state,',
+  '    app::commands::autostart_set,',
+  '])',
   '',
 ].join('\n')
 
@@ -47,6 +52,27 @@ const platformDesktopBody = [
   '}',
 ].join('\n')
 
+const platformAutostart = [
+  `${DESKTOP_CFG}`,
+  'pub fn autostart_enabled(handle: &AppHandle) -> bool {',
+  '    use tauri_plugin_autostart::ManagerExt;',
+  '    handle.autolaunch().is_enabled().unwrap_or(false)',
+  '}',
+  `${ANDROID_CFG}`,
+  'pub fn autostart_enabled(_handle: &AppHandle) -> bool { false }',
+  `${DESKTOP_CFG}`,
+  'pub fn autostart_apply(handle: &AppHandle, enabled: bool) -> Result<bool, String> {',
+  '    use tauri_plugin_autostart::ManagerExt;',
+  '    let m = handle.autolaunch();',
+  '    let _ = if enabled { m.enable() } else { m.disable() };',
+  '    crate::desktop::autostart_outcome(enabled, m.is_enabled().ok())',
+  '}',
+  `${ANDROID_CFG}`,
+  'pub fn autostart_apply(_handle: &AppHandle, enabled: bool) -> Result<bool, String> {',
+  '    if enabled { Err(crate::desktop::AUTOSTART_DESKTOP_ONLY.to_string()) } else { Ok(false) }',
+  '}',
+].join('\n')
+
 const platformGreen = [
   `${ANDROID_CFG}`,
   'pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {',
@@ -57,6 +83,21 @@ const platformGreen = [
   '}',
   '',
   platformDesktopBody,
+  '',
+  platformAutostart,
+  '',
+].join('\n')
+
+const commandsGreen = [
+  '#[tauri::command]',
+  'pub fn autostart_state(app: AppHandle) -> bool {',
+  '    crate::platform::autostart_enabled(&app)',
+  '}',
+  '',
+  '#[tauri::command]',
+  'pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {',
+  '    crate::platform::autostart_apply(&app, enabled)',
+  '}',
   '',
 ].join('\n')
 
@@ -76,11 +117,12 @@ const supervisorGreen = [
   '',
 ].join('\n')
 
-const judgeAll = (lib, plat, sup) =>
+const judgeAll = (lib, plat, sup, cmd = commandsGreen) =>
   judgeDesktopResidency(files(
     { name: 'lib.rs', text: lib },
     { name: 'platform.rs', text: plat },
     { name: 'supervisor.rs', text: sup },
+    { name: 'commands.rs', text: cmd },
   ))
 
 const failsText = (r) => r.fails.join('\n')
@@ -90,8 +132,9 @@ const failsText = (r) => r.fails.join('\n')
 test('三条判据全绿时不报错，且每条都产出读数', () => {
   const r = judgeAll(libGreen, platformGreen, supervisorGreen)
   assert.equal(r.fails.length, 0, failsText(r))
-  // 6 条读数：桌面链 / android 链 / 桌面实现 / Android 实现 / 两个泵各一处
-  assert.equal(r.readings.length, 6, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+  // 12 条读数：桌面/android 两条链各两次（notification + autostart）+ 命令名单一条 + 桌面发射
+  // + Kotlin 通道 + 桌面自启两个实现 + 命令登记 + 两个泵各一处
+  assert.equal(r.readings.length, 12, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
 })
 
 test('桌面链没注册 notification 插件判红', () => {
@@ -200,10 +243,78 @@ test('泵函数改名判红：判据不猜「换了个名字也没关系」', ()
   assert.ok(r.fails.some((f) => /找不到 spawn_lan_pump/.test(f)), failsText(r))
 })
 
-test('少一个文件判红（三条判据分别读三份文件）', () => {
+test('少一个文件判红（四条判据分别读四份文件）', () => {
   const r = judgeDesktopResidency({ schema: SCHEMA, files: [{ name: 'lib.rs', text: libGreen }] })
-  assert.equal(r.fails.length, 2, failsText(r))
+  assert.equal(r.fails.length, 3, failsText(r))
   assert.ok(r.fails.every((f) => /少了要扫的文件/.test(f)), failsText(r))
+})
+
+// —— ④⑤⑥ 自启（M4g-T4）——
+
+test('桌面链没注册 autostart 插件判红', () => {
+  const lib = libGreen.replace(/    \.plugin\(tauri_plugin_autostart::init\([^\n]*\)\)\n/, '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /桌面 builder 链没注册 autostart 插件/)
+})
+
+test('autostart 只挂在 android 链上判红：桌面那条没有、手机那条多余', () => {
+  const lib = libGreen
+    .replace(/    \.plugin\(tauri_plugin_autostart::init\([^\n]*\)\)\n/, '')
+    .replace(
+      '    .plugin(tauri_plugin_dialog::init())\n    .plugin(crate::platform::init());',
+      '    .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))\n    .plugin(crate::platform::init());',
+    )
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.ok(r.fails.some((f) => /桌面 builder 链没注册 autostart/.test(f)), failsText(r))
+  assert.ok(r.fails.some((f) => /android builder 链里也注册了 autostart/.test(f)), failsText(r))
+})
+
+test('自启登记不读回系统状态判红（回声）', () => {
+  // enable() 不报错≠plist 落盘了：直接回 Ok(enabled) 就是把「命令跑过」当成「系统改了」
+  const plat = platformGreen.replace(
+    '    let _ = if enabled { m.enable() } else { m.disable() };\n    crate::desktop::autostart_outcome(enabled, m.is_enabled().ok())',
+    '    if enabled { let _ = m.enable(); } else { let _ = m.disable(); };\n    Ok(enabled)',
+  )
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /is_enabled/)
+})
+
+test('Android 的自启 stub 里不许出现 autolaunch', () => {
+  // 那个 crate 在 android 依赖图上根本不存在（Cargo.toml 的 target 段），出现即编译不过或谎报
+  const plat = platformGreen.replace(
+    'pub fn autostart_enabled(_handle: &AppHandle) -> bool { false }',
+    'pub fn autostart_enabled(handle: &AppHandle) -> bool { use tauri_plugin_autostart::ManagerExt; handle.autolaunch().is_enabled().unwrap_or(false) }',
+  )
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /Android.*autolaunch/)
+})
+
+test('两条自启命令少一条判红', () => {
+  const cmd = commandsGreen.replace(/^#\[tauri::command\]\npub fn autostart_set[\s\S]*$/m, '')
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, cmd)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /autostart_set/)
+})
+
+test('命令写了但没进 generate_handler 名单判红：前端调不到', () => {
+  const lib = libGreen.replace('    app::commands::autostart_set,\n', '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /generate_handler/)
+})
+
+test('自启人话文案单源：命令实现里自己拼字符串判红', () => {
+  // 与 notify_copy 同一条纪律——发射点/命令里现拼文案就是第二张表，两处会漂移
+  const cmd = commandsGreen.replace(
+    '    crate::platform::autostart_apply(&app, enabled)',
+    '    if enabled { Err("开机自启登记失败".to_string()) } else { crate::platform::autostart_apply(&app, enabled) }',
+  )
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, cmd)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /文案单源/)
 })
 
 test('判据契约对不上判红', () => {
@@ -229,16 +340,20 @@ test('格式串里的花括号不许参与函数体配平', () => {
   assert.equal(r.fails.length, 0, failsText(r))
 })
 
-// —— 真代码：这一条才是「M4g-T3 已落地」的判据 ——
+// —— 真代码：这一条才是「M4g-T3/T4 已落地」的判据 ——
 
-test('仓库现状：桌面通知三条判据全绿', () => {
+test('仓库现状：桌面常驻面判据全绿', () => {
   const read = (n) => ({ name: n, text: fs.readFileSync(SRC + n, 'utf8') })
-  const r = judgeDesktopResidency(files(read('lib.rs'), read('platform.rs'), read('supervisor.rs')))
+  const r = judgeDesktopResidency(files(read('lib.rs'), read('platform.rs'), read('supervisor.rs'), read('commands.rs')))
   assert.equal(r.fails.length, 0, failsText(r))
-  // 不钉行号：这三份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
+  // 不钉行号：这四份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
   // 钉的是每条判据都真跑出了读数（少一条就是那条判据没执行）。
-  assert.equal(r.readings.length, 6, r.readings.join('\n'))
-  for (const want of ['notification 插件', 'Kotlin 渠道', 'notify_copy', 'notifyMessage', 'spawn_pumps', 'spawn_lan_pump']) {
+  assert.equal(r.readings.length, 12, r.readings.join('\n'))
+  for (const want of [
+    'notification 插件', 'Kotlin 渠道', 'notify_copy', 'notifyMessage',
+    'autostart 插件', 'autostart_enabled', 'autostart_apply', 'generate_handler',
+    'spawn_pumps', 'spawn_lan_pump',
+  ]) {
     assert.ok(r.readings.some((x) => x.includes(want)), `读数里没有「${want}」：\n${r.readings.join('\n')}`)
   }
 })

@@ -112,6 +112,15 @@ pub fn run() {
         // 不在前端——常驻面成立的前提就是「窗可能是隐藏的」，通知不能依赖一个用户正要关掉的载体。
         // 只挂桌面这条链：Android 已有 Kotlin 渠道（MESSAGES_CHANNEL），两边都挂就是同一条收件发两次。
         .plugin(tauri_plugin_notification::init())
+        // 开机自启（M4g spec §6）：注册就是 `autolaunch()` 的前置条件——`ManagerExt::autolaunch`
+        // 内部是 `state::<AutoLaunchManager>()`，插件没挂上时那两条命令会直接 panic。
+        // macOS 走默认的 LaunchAgent（写 ~/Library/LaunchAgents 的 plist）：SMAppService
+        // （`MacosLauncher::MacOS`）要求真实签名，dev/ad-hoc 构建用它只会登记失败。
+        // 只挂桌面这条链：tauri-plugin-autostart 本身就在 Cargo.toml 的桌面专属依赖段里。
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_dialog::init())
         // 关窗=隐藏：✕ 不退出进程，数据面继续跑。prevent_close 是**全局**钩子，所以「哪些窗适用」
         // 必须是判据而不是无条件吞掉——否则将来多开一个窗就成了关不掉的窗（desktop::hides_on_close）。
@@ -246,6 +255,8 @@ pub fn run() {
             app::commands::save_to,
             app::commands::save_to_media,
             app::commands::pending_share,
+            app::commands::autostart_state,
+            app::commands::autostart_set,
             app::commands::lan_scan,
             app::commands::lan_peers,
             app::commands::lan_interconnect,

@@ -11,7 +11,7 @@
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover, escapeTarget, POPOVER_DELAY_MS } from './state.js'
+import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover, escapeTarget, offersAutostart, POPOVER_DELAY_MS } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -267,6 +267,14 @@ async function refreshCode() {
   await store.refreshCode()
   busy.value = false
 }
+// M4g（spec §6）：开机自启这一行只在桌面出现——判据与 start() 里那一发读的是同一个 offersAutostart，
+// 界面不另建第二张平台表。位由 store 写（成功时写的是 Rust 读回来的真值），这里只管忙态。
+const canAutostart = computed(() => offersAutostart(state.circle.platform))
+async function toggleAutostart() {
+  busy.value = true
+  await store.setAutostart(!state.autostart)
+  busy.value = false
+}
 async function create() {
   busy.value = true
   await store.createCircle(state.onboardName)
@@ -432,6 +440,15 @@ watch(nodes, (list) => {
           <span class="code-row">
             <span class="code">{{ state.circle.currentCode }}</span>
             <button class="act" :disabled="busy" @click="refreshCode">刷新匹配码</button>
+          </span>
+        </div>
+        <!-- M4g（spec §6）：开机自启。显示的是系统那边的真值（start() 读回来那一发），
+             按钮文字是「点下去会做什么」——落账失败时这一位不会跟着用户点的那一下走。 -->
+        <div v-if="canAutostart" class="kv">
+          <span class="muted">开机自启</span>
+          <span class="code-row">
+            <span>{{ state.autostart ? '已开启' : '已关闭' }}</span>
+            <button class="act" :disabled="busy" @click="toggleAutostart">{{ state.autostart ? '关闭' : '开启' }}</button>
           </span>
         </div>
         <p class="muted">局域网设备不在圈子里也能直传：点外圈的设备开面板，那里有「互联」和「邀请入圈」。</p>
