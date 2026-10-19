@@ -113,6 +113,19 @@ impl MutablePeerSource {
         };
         let _ = self.tx.send((2, peers));
     }
+
+    /// 模拟又一轮 poll 拉到「这个人回来了」（重新入圈）。可以反复调：每轮都发一条新的 watch 值，
+    /// 于是「上一轮任务还没退干净」的那一刻由下一轮补上——真实轮询本来就是周期性的。
+    fn re_add(&self, hostname: &str, addr: SocketAddr, display: &str) {
+        let peers = {
+            let mut rows = self.rows.lock().unwrap();
+            if !rows.iter().any(|(h, _, _)| h == hostname) {
+                rows.push((hostname.to_string(), addr, display.to_string()));
+            }
+            rows.iter().map(|(h, a, _)| (h.clone(), *a)).collect()
+        };
+        let _ = self.tx.send((3, peers));
+    }
 }
 
 impl PeerSource for MutablePeerSource {
@@ -373,6 +386,24 @@ async fn hello_from_unknown_hostname_wakes_roster() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // 名单外的自报名对端必须仍出现在快照里（spec §8.1 的那条腿）：§7.3(h) 的摘除只认
+    // 「曾在名单、如今被收回」，把这条一并滤掉就等于「新设备拨通了我却永远看不见它」。
+    let mut seen = false;
+    let vis_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if e.peers().iter().any(|p| p.hostname == "dev-7") {
+            seen = true;
+            break;
+        }
+        if Instant::now() >= vis_deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        seen,
+        "名单外的入向对端被收回判据误伤：它从未在名单里，不该当作被踢的成员摘掉"
+    );
     e.stop();
 }
 
@@ -860,6 +891,156 @@ async fn reaped_link_emits_removed_event() {
             "摘除后 2s 内没有 PeerEvent::Removed 出界 ⇒ 界面上的幽灵节点不会消失"
         );
     }
+}
+
+/// 名单收回 = 成员资格没了，可链路还活着——这是上一条测不到的形态（M4d 真机轮 U86 第二次实测）。
+/// 手机上踢掉一台**仍在发帧**的设备：服务端 dev-2 行已删（DB 读数确认）、本机名单已收缩，
+/// 但圈环上那颗节点从 01:48:22 一直活到采样结束（≥135s），RTT 每轮照常刷新——
+/// 因为「失联 AND 不在名单」的与判据永远不成立：被踢方只要不主动拆机，链路就新鲜。
+/// 判据换成名单权威：曾出现在名单里、如今不在 ⇒ 摘链路 + 出界，**不看新鲜度**；
+/// 从未入过名单的对端（自报名、等 roster 刷新那台，spec §8.1）不受影响，仍能靠并集先露出来。
+#[tokio::test]
+async fn roster_revocation_drops_live_link() {
+    const P_A: u16 = 21060;
+    const P_B: u16 = 21061;
+    let hb = fast_hb();
+    let addr_a: SocketAddr = format!("127.0.0.1:{P_A}").parse().unwrap();
+    let addr_b: SocketAddr = format!("127.0.0.1:{P_B}").parse().unwrap();
+
+    let src_a = MutablePeerSource::new(vec![("dev-3".into(), addr_b, "Mock-Three".into())]);
+    let ea = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_a.clone(),
+        LocalInfo {
+            hostname: "dev-2".into(),
+            display_name: "Two".into(),
+        },
+        hb.clone(),
+        P_A,
+    );
+    // 对端名单里一直有 dev-2 ⇒ 它照常应答 Ping，链路始终新鲜。这正是真机那一幕：
+    // 被踢的 osctl 不会自己拆机，`eb.stop()` 一停就把「活着被收回」变成「失联」，测不到这一条。
+    let src_b = InMemoryPeerSource::new(vec![("dev-2".into(), addr_a, "Mock-Two".into())]);
+    let eb = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_b,
+        LocalInfo {
+            hostname: "dev-3".into(),
+            display_name: "Three".into(),
+        },
+        hb.clone(),
+        P_B,
+    );
+    let mut rx = ea.events();
+    ea.start();
+    eb.start();
+    wait_state(&ea, "dev-3", true).await;
+    // 出向链路确实在跑（有 RTT）：后面「快照里再也没有它」才只能是摘除的结果，不是没连上。
+    wait_state_rtt(&ea, "dev-3").await;
+
+    src_a.remove("dev-3");
+
+    let mut deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if !ea.peers().iter().any(|p| p.hostname == "dev-3") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "dev-3 已被名单收回却仍在快照里：链路新鲜就不摘 ⇒ 踢人方永远收敛不了"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+            Err(_) => {}
+            Ok(Err(RecvError::Closed)) => panic!("事件通道提前 Closed：收回的链路摘除送不到订阅者"),
+            Ok(Err(RecvError::Lagged(_))) => {}
+            Ok(Ok(PeerEvent::Removed(h))) => {
+                assert_eq!(h, "dev-3", "Removed 带错了 hostname");
+                ea.stop();
+                eb.stop();
+                return;
+            }
+            Ok(Ok(_)) => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "名单收回后 2s 内没有 PeerEvent::Removed 出界 ⇒ 界面上的幽灵节点不会消失"
+        );
+    }
+}
+
+/// M4d U86 的第二条腿：名单收回**不能把重新入圈永久挡在门外**。
+/// 摘除表项之外还要成立的是：那次正在跑的出向尝试会收尾（`wait_stale` 见表项消失/不再新鲜即 break），
+/// supervisor 查到名单已无此机就退出并清 `peer_tasks`——否则 `ensure_supervisor` 见到同名永久 return，
+/// 这台机器即使回到名单里也再没有出向 attempt，`send_on` 恒 Unreachable，踢人方看它只有「消失」没有「回来」。
+/// 判据取 ping 通达而不是 `app_online`：对端的入向帧会把表项重新插回并把 online 置真，
+/// 那半截不需要出向链路，用它做判据这条性质就白测了。
+#[tokio::test]
+async fn revoked_link_lets_a_rejoiner_dial_back() {
+    const P_A: u16 = 21062;
+    const P_B: u16 = 21063;
+    let hb = fast_hb();
+    let addr_a: SocketAddr = format!("127.0.0.1:{P_A}").parse().unwrap();
+    let addr_b: SocketAddr = format!("127.0.0.1:{P_B}").parse().unwrap();
+
+    let src_a = MutablePeerSource::new(vec![("dev-3".into(), addr_b, "Mock-Three".into())]);
+    let ea = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_a.clone(),
+        LocalInfo {
+            hostname: "dev-2".into(),
+            display_name: "Two".into(),
+        },
+        hb.clone(),
+        P_A,
+    );
+    // 对端名单里一直有 dev-2：它既照常应答 Ping，也一直在往我们这头拨（入向帧会复活表项）。
+    let src_b = InMemoryPeerSource::new(vec![("dev-2".into(), addr_a, "Mock-Two".into())]);
+    let eb = ControlEngine::new(
+        Arc::new(TcpTransport::new()),
+        src_b,
+        LocalInfo {
+            hostname: "dev-3".into(),
+            display_name: "Three".into(),
+        },
+        hb.clone(),
+        P_B,
+    );
+    ea.start();
+    eb.start();
+    wait_state(&ea, "dev-3", true).await;
+    wait_ping(&ea, "dev-3").await;
+
+    src_a.remove("dev-3");
+    // 先确证出向 attempt 已经随摘除收口（不如此，下面的「重新拨回来」无从谈起）。
+    let gone_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if ea.ping("dev-3", Duration::from_millis(300)).await.is_err() {
+            break;
+        }
+        assert!(Instant::now() < gone_deadline, "名单收回后出向链路还在被拨：ping 一个非成员");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 名单里重新出现（每 200ms 重发一次，复刻真实 roster poll 的节拍）⇒ 必须重新拨起来。
+    let back = Instant::now() + Duration::from_secs(6);
+    loop {
+        src_a.re_add("dev-3", addr_b, "Mock-Three");
+        if ea.ping("dev-3", Duration::from_millis(400)).await.is_ok() {
+            break;
+        }
+        assert!(
+            Instant::now() < back,
+            "重新入圈后 6s 内拨不回来：摘除没终止那次尝试，supervisor 卡在 run_attempt 里占着 peer_tasks"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    ea.stop();
+    eb.stop();
 }
 
 /// M4d N1：`stop()` 必须关掉 `PeerEvent` 广播通道，让每个订阅者拿到 `Closed` 而不是永远 await。

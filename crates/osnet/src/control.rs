@@ -156,6 +156,12 @@ pub struct ControlEngine {
     links: Mutex<HashMap<String, LinkState>>,
     /// supervisor 去重表。
     peer_tasks: Mutex<HashSet<String>>,
+    /// 曾在名单里出现过的主机。名单是成员资格的唯一权威（intro-svc 的 roster SQL 不按
+    /// `last_seen_at` 过滤，缺席＝不在这个圈里，不是「这一阵安静」），但**缺席本身分两种**：
+    /// 「这个人的行被收回了」（退圈/被踢）与「我还没拉到它的行」（对端先拨我，spec §8.1）。
+    /// 前者要摘链路、后者要留链路——`listed` 就是区分这两者的那一位。单调累积、从不回收：
+    /// 重新入圈的主机本来就会由名单一路再露出来，留着旧记录只会让摘除更快生效，不会误伤。
+    listed: Mutex<HashSet<String>>,
     /// `Option` 是刻意的：tokio 1.53.2 的 broadcast **没有** `Sender::close()`——`close_channel()`
     /// 是私有的，只在最后一个强引用 Sender drop 时才调（`Receiver::is_closed()` 的判据就是 `num_tx == 0`）。
     /// 而 `stop()` 只有 `&self`，动不了非锁字段。于是「让每个订阅者拿到 `Closed`」的唯一写法是
@@ -190,6 +196,7 @@ impl ControlEngine {
             port,
             links: Mutex::new(HashMap::new()),
             peer_tasks: Mutex::new(HashSet::new()),
+            listed: Mutex::new(HashSet::new()),
             events: Mutex::new(Some(events)),
             pending: Mutex::new(HashMap::new()),
             api_pings: Mutex::new(HashMap::new()),
@@ -273,6 +280,13 @@ impl ControlEngine {
                         let st = rx.borrow_and_update();
                         st.1.clone()
                     };
+                    {
+                        // 先把名单记进 `listed` 再拨号：名单收回（② 类摘除）的判据全靠这一位。
+                        let mut listed = s.listed.lock().unwrap_or_else(|e| e.into_inner());
+                        for (host, _addr) in &peers {
+                            listed.insert(host.clone());
+                        }
+                    }
                     for (host, _addr) in peers {
                         if host != s.local.hostname {
                             s.ensure_supervisor(host);
@@ -602,13 +616,15 @@ impl ControlEngine {
     fn check_staleness(&self) {
         let lim = self.hb.stale_limit();
         let mut fired = Vec::new();
-        let mut stale_hosts = Vec::new();
+        let mut stale_hosts = HashSet::new();
+        let mut link_hosts = Vec::new();
         {
             let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
             for (h, st) in l.iter_mut() {
+                link_hosts.push(h.clone());
                 let now_online = st.last_alive.is_some_and(|t| t.elapsed() < lim);
                 if !now_online {
-                    stale_hosts.push(h.clone());
+                    stale_hosts.insert(h.clone());
                 }
                 if st.online && !now_online {
                     st.online = false;
@@ -618,18 +634,35 @@ impl ControlEngine {
                 }
             }
         }
-        // §7.3(h)：失联且已不在名单的链路从 links 摘掉，否则 peers() 的并集永远留着这条幽灵。
+        // §7.3(h)：已不在名单的链路从 links 摘掉，否则 peers() 的并集永远留着这条幽灵。
         // 只在锁外查名单（source_lookup 会取 source 的锁，不能嵌在 links 锁里）。
-        // 在线的一律不摘——「对方先拨我、我还没拉到名单」那条腿靠 touch() 重新插回。
-        let gone: Vec<String> = stale_hosts
-            .into_iter()
-            .filter(|h| self.source_lookup(h).is_none())
-            .collect();
+        // 两种缺席都要摘（名单是成员资格的唯一权威，roster SQL 不按 last_seen 过滤）：
+        // ① 失联且不在名单——对端已经不说话了；
+        // ② 曾在名单、如今被收回——被踢/退圈那台**还在正常应答 Ping**，新鲜度永远不失效
+        //    （M4d 真机轮 U86 实测：踢完 135s 节点仍在、RTT 每轮刷新）。只判 ① 等于把踢人方的
+        //    收敛外包给被踢方自觉拆机，旧版 app、被格式化的 token 持有者一律收不干净。
+        // 从未入过名单的链路不摘——「对方先拨我、我还没拉到名单」那条腿（spec §8.1）要留着露出。
+        let mut gone: Vec<(String, &'static str)> = Vec::new();
+        for h in link_hosts {
+            if self.source_lookup(&h).is_some() {
+                continue;
+            }
+            if stale_hosts.contains(&h) {
+                gone.push((h, "失联且已不在名单"));
+            } else if self.listed.lock().unwrap_or_else(|e| e.into_inner()).contains(&h) {
+                gone.push((h, "名单已收回"));
+            }
+        }
         if !gone.is_empty() {
             let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
-            for h in &gone {
+            for (h, why) in &gone {
                 if l.remove(h).is_some() {
-                    tracing::debug!("链路移除 {h}：失联且已不在名单");
+                    tracing::debug!("链路移除 {h}：{why}");
+                    // 摘表项就够：那次正在跑的尝试由 `wait_stale` 自己收尾（表项没了或不再新鲜
+                    // 即 break）→ supervisor 查到名单已无此机 → 退出并清 `peer_tasks`，
+                    // 于是这台机器重新入圈时拨得回来（`revoked_link_lets_a_rejoiner_dial_back` 钉这条）。
+                    // 这里不 abort writer：`attach` 在重新拨号时已经杀过上一任 writer，摘除当场再 abort
+                    // 没有可观测的差别（实测 10/10 无 abort 也稳定拨回来），留着是无人能证的防御码。
                     // 摘除必须自己发一条：失联翻转那次事件早于这里（实测早 1.6s），
                     // 只靠它的话，消费者重取的快照里幽灵还在。
                     fired.push(PeerEvent::Removed(h.clone()));
@@ -789,7 +822,16 @@ impl ControlEngine {
             .collect();
         {
             let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
-            hosts.extend(l.keys().cloned());
+            let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
+            for h in l.keys() {
+                // 名单收回过的机器即使还留着一条链路记录（摘除与 `set_last_error` 的重插之间
+                // 有一瞬，或 stop 前那轮 check_staleness 还没跑到），也不算成员——快照先于摘除收敛。
+                // 从未入过名单的留在并集里：那是 spec §8.1 的「对端先拨我」那半截。
+                if !hosts.contains(h.as_str()) && listed.contains(h.as_str()) {
+                    continue;
+                }
+                hosts.insert(h.clone());
+            }
         }
         let mut out = Vec::with_capacity(hosts.len());
         for h in hosts {
