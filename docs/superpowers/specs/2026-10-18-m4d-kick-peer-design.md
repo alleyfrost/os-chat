@@ -98,34 +98,43 @@
 
 **新增 · supervisor**（[crates/app/src/supervisor.rs](../../../crates/app/src/supervisor.rs)）：装配成功起泵时多 spawn 一条 **revoked watch 任务**，订阅 `roster.revoked_watch()`。
 
+> **Fix 轮更正（N2/N3，落地形态与此处原稿差两处，以代码为准）**：命中 401 不等于「我被踢了」——主动退圈自己发的 DELETE 也制造 401；而拆机收尾发的 `circle:changed` 里 `joined` 若还读得到盘上凭证，前端会卡在「已入圈 + 连接中…」的死路。故任务体先问盘上真相、再标撤销、后拆机：
+
 ```rust
-// bootstrap 里：在 cfg/osnet move 进 Hub 之前取 Receiver（不取 Arc<RosterSync>——见下方 I2 不变式）
-let revoked = osnet.roster.revoked_watch();   // watch::Receiver<bool>
-let nn = cfg.network_name.clone();
-tokio::spawn(async move {
-    loop {
-        if *revoked.borrow_and_update() {
-            // 服务端不再认我＝被移出圈子（或整圈解散）——走与 leave_circle 同构的本地拆除
-            // 不调 DELETE /v1/devices/me（服务端那行已经没了，调它也是 401）
+loop {
+    if *revoked.borrow_and_update() {
+        // N3：先读「盘上还认不认这份凭证」再决定说不说被踢。主动退圈同样制造 401：
+        // leave_circle 先打 DELETE（服务端删行 + 本地删文件），拆机前那一轮 poll 若正好命中，
+        // 撞的就是自己造成的 401——那一格读出来是 Missing，误报被**构造**掉（不靠时序）。
+        if circle_joined(&load_config(&state.dir()).await) {
+            // N2：先把盘上凭证标成「服务端已撤销」，再拆机、再发事件——次序是功能的一部分。
+            // 标记若放在后面，收尾发的 circle:changed 里 joined 仍为 true，
+            // 顶栏卡在「已入圈 + 连接中…」、入圈表单被藏掉，唯一出路「退出圈子」必然 401。
+            // 只标记不删盘（401 也可能来自服务端库被误清后还原）。
+            if let Err(e) = osshare::config::mark_revoked(&state.dir()).await { tracing::warn!("…: {e}"); }
             emit_event(&handle, EV_KICKED, &nn);
-            teardown_plane_and_osnet(&state, &handle).await;
-            return;   // 拆完即退；重新入网由 bootstrap 再起一条新 watch
+        } else {
+            tracing::info!("鉴权 401 但本机凭证已不在盘上：这是主动退圈自致的 401，不发被踢横幅");
         }
-        if revoked.changed().await.is_err() { break; }  // sender 落 = osnet 已停 = 正常收摊
+        // 不调 DELETE /v1/devices/me（服务端那行已经没了，调它也是 401）；与 leave_circle 同构的本地拆除
+        teardown_plane_and_osnet(&state, &handle).await;
+        return;   // 拆完即退；重新入网由 bootstrap 再起一条新 watch
     }
-});
+    if revoked.changed().await.is_err() { break; }  // sender 落 = osnet 已停 = 正常收摊
+}
 ```
 
 **事件常量**：`pub const EV_KICKED: &str = "circle:kicked";`——专用通道，payload 是被踢的 `network_name: String`。**不复用 `EV_CIRCLE`**：`circle:changed` 的 payload 是 `CircleDto`、`errorCopy` 由 bootstrap 装配失败时写；被踢塞进 `errorCopy` 会污染重试环（`retry_needed` 在 `has_hub=false && error.is_some()` 时重试，被踢拆掉 hub 后会误触发 bootstrap 重连风暴）。**不复用 `state.notice`**：notice 是前端用户动作的失败反馈，被踢是后端主动通知。专用通道让前端区分「我被踢了」与「我装配失败了」。
 
 **关键不变式**：
 - **I2（终审新增，必须守）**：revoked watch 任务只持 `watch::Receiver<bool>`，**绝不持 `Arc<RosterSync>`**。旧写法持 Arc → sender 永不落 → `changed().is_err()` 不可达 → 每次 bootstrap 堆积一个僵尸任务（与 [osnet/lib.rs:39-41](../../../crates/osnet/src/osnet/lib.rs#L39) 已修的转发任务同款反模式）。Receiver-only：teardown `stop_osnet` 消费掉 Osnet、最后一个 `Arc<RosterSync>` 落 → sender 落 → 本任务 `changed()` 返 Err → 干净退出。
+- **N1（Fix 轮补，I2 的另一半）**：Receiver-only 只是退出链的**一半**——捏着 `Arc<RosterSync>` 不放的是 peers 泵自己，它必须真退出，sender 才会落。peers 泵的退出判据是 `PeerEvent` 通道收到 `Closed`，而钉住的 tokio 1.53.2 **没有** `broadcast::Sender::close()`（`close_channel()` 私有、只在最后一个强 Sender drop 时调），`ControlEngine::stop(&self)` 又动不了非锁字段。故 `ControlEngine` 改持 `Mutex<Option<Sender>>`，`stop()` 末尾 `take()` 并 drop → 订阅者收 `Closed` → 泵退出 → 它经 `source`（OverlayPeerSource.roster）与经 `RosterResolver`（plane.rs:174 → outbox.rs:157）捏着的两份 `Arc<RosterSync>` 才落。钉测：`control_tcp.rs::stop_closes_event_channel_for_subscribers`。
 - 初值 `false`：冷启动、尚未被踢时不触发——命中只可能来自一次真实 401。
-- 拆除后置 `circle.joined = false`，前端回未入网态（`teardown_plane_and_osnet` 清 Hub 槽后 `circle_status_of` 自然返 `joined=false`）。
+- **拆除后 `joined` 转 false 靠盘上 `revoked` 位（N2，Fix 轮更正原稿）**：原稿写「清 Hub 槽后 `circle_status_of` 自然返 `joined=false`」不够——`circle_status_of` 读的从来不是 Hub 槽，而是盘上凭证。故 `SavedConfig` 加 `revoked: bool`（**必须 `#[serde(default)]`**：必填新字段会让每一份既有 `oschat.toml` 解析失败、全设备被迫重新入圈），`circle_joined()` 判据 = `LoadOutcome::Ok(cfg) if !cfg.revoked`，`bootstrap_inner` 见 revoked 即 `return Ok(None)`（与 Missing 同一先例，装配门自然关着）。被踢那台要让它回到 `true`，只有 create/join 重签一份新配置这一条路。
 - `teardown_plane_and_osnet` 是 `leave_circle` 拆 plane + osnet 那段抽出的共用函数（§7 文件清单）。
 - `kicked_judge` 纯函数随本机制**下线删除**（prev/cur self 判据已无意义；权威信号是 401）。
 
-**人话文案**：`"你已被移出圈子 {network_name}"`——`App.vue` 顶部 banner 只读 `state.kicked` 显示（不写进 notice）；点「我知道了」清 `kicked`。
+**人话文案**：`"你已被移出圈子 {network_name}"`——只读 `state.kicked`（不写进 notice）；点「我知道了」清 `kicked`。与恢复横幅的**互斥**由纯选择器 `state.js:topBanner(s)` 给（kicked 优先，见 §2.5）。
 
 ### 2.5 前端
 
@@ -133,11 +142,11 @@ tokio::spawn(async move {
 
 **ipc.js**：加 `circleKick: (hostname) => invoke('circle_kick', { hostname })` + 导出 `EV_KICKED = 'circle:kicked'`。
 
-**state.js**：加 `kicked: null` 字段（`{ networkName } | null`）+ `setKicked(s, nn)` mutator + `removePeer(s, hostname)`（从 `s.peers` 过滤掉该 hostname，I4 乐观移除用）。
+**state.js**：加 `kicked: null` 字段（`{ networkName } | null`）+ `setKicked(s, nn)` mutator + `removePeer(s, hostname)`（从 `s.peers` 过滤掉该 hostname，I4 乐观移除用）+ **`topBanner(s)`**（N9，Fix 轮新增：把「一次只显示一条」的优先级做成**纯选择器**——`kicked` 优先于 `banner`（恢复横幅），两者皆空返 `null`。选纯函数而非模板 `v-else-if` 的理由：本仓没有 Vue 组件测试，纯模板分支的互斥无法被 `node --test` 覆盖，N9 的判据就没有证据）。另 `applyCircle` 收到 `joined === true` 时清 `kicked`（被踢横幅讲的是上一圈，重签新配置后继续挂着就是假话；`joined === false` 那一帧是拆机收尾自己发的，不许清，等用户 ack）。
 
 **store.js 事件订阅**：加 `[EV_KICKED, (nn) => S.applyKicked(state, nn)]`。**I3（终审）**：`applyKicked` 不止置 `kicked`，还要比照 `leaveCircle` 清 `peers/inbox/outbox` + `setActive(null)`（被踢 = 未入网态，不该残留旧节点环与消息；LAN directs 留着，U46 退圈后局域网仍可用）——旧写法只 `setKicked`，`Scene.vue` 从 `state.peers` 无条件画节点 → phantom 节点常驻。
 
-**App.vue**：顶部 banner 区，`v-if="state.kicked"` 显示 `"你已被移出圈子 {{ state.kicked.networkName }}"` + 「我知道了」按钮（清 `kicked`）。与 `notice` 同位置不同分支——一次只显示一条最该说的话。
+**App.vue**：顶部 banner 区只剩**一个** `.banner` 分支，读 `computed(() => topBanner(state))` 的 `{ kind, text, label }`——被踢出「你已被移出圈子 {nn}」+「我知道了」（`store.dismissKicked`），恢复出原句 +「知道了」（`store.dismissBanner`）。两条按钮文案逐字保留，不与 U 系列验收清单漂移。原稿「两条独立 `v-if`、与 `notice` 同位置不同分支」的写法作废：notice 仍是独立分支，但被踢/恢复两条横幅之间由 `topBanner` 保证互斥（N9）。
 
 **Scene.vue `onNodeMenu`**：圈子设备非本机时，在「选中对话」「复制虚 IP」后追加：
 ```javascript
@@ -162,9 +171,15 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 
 ### 3.2 app commands 测试
 
-- `circle_kick` 成功：mock `onboard::kick` 返 Ok → 命令调 `roster.poll_now()` + `engine.send_hint()` + 返 `snap(&hub)`（Vec<PeerDto>，不含被踢的 hostname）。
-- `circle_kick` 失败：mock 返 Err → 不调 `poll_now`，返 `Err(share_msg)`。
-- `circle_kick` 无 Hub：`state.hub()?` 返 `HUB_NOT_READY` 人话。
+> **Fix 轮更正（N5）**：原稿在此写「`circle_kick` 成功 / 失败 / 无 Hub 三条 mock 测试」——**本仓不存在、也不新增**这类测试。`#[tauri::command] async fn circle_kick(state: State<'_, AppState>, …)` 要 `AppHandle` 与 tauri runtime 才能构造 `State<'_, _>`，仓内既有的十几条命令**一条都没有**命令体级 Rust 单测，只有 guard 纯函数级（`onboarding_guard`、`invite_guard`、`page` 等，见 `commands.rs` 的 `#[cfg(test)]` 块）。为一条命令破例等于给后面每条命令都欠一份。
+
+实际覆盖 `circle_kick` 的三层，各测各的契约：
+
+- **服务端**（`intro-svc/tests/circles.rs`）：端点放行/拒绝面 + 被踢者原 token 处处 401（§3.1、§3.3b）。
+- **osshare 封装**（`osshare/tests/onboard.rs`）：`kick_deletes_peer_and_keeps_local_config`（**踢他机绝不删本机 oschat.toml**——命令体唯一独有的承诺）、`error_table_maps_kick_variants`（`device_not_found`/`self_kick` 两条专属人话不被折叠）。
+- **前端**（`ui/test/store.test.js`、`state.test.js`）：`kickPeer` 成功走乐观移除、失败走 notice、`EV_KICKED` 清集合（§3.4）。
+
+命令体里剩下没被 Rust 钉死的是 `state.hub()?`（返 `NET_NOT_READY`）与 `poll_now()` + `send_hint()` + `snap()` 那三步接线——由 §2.3 文档 + 真机回归（§3.5）承担，登记为已知覆盖缺口，不假装它有单测。
 
 ### 3.3 osnet 401→revoked 测试（[crates/osnet/tests/roster_http.rs](../../../crates/osnet/tests/roster_http.rs)）
 
@@ -176,6 +191,10 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 - 反向：不踢时 `revoked_watch()` 恒 `false`（401 之外不触发，网络错误不算）。
 
 **注**：`kicked_judge` 纯函数与其 `kicked_judge_only_on_self_disappearing` 单测随机制下线删除——权威信号现在是 revoked watch，不是 prev/cur self 判据。
+
+**Fix 轮补（N1，退出链的另半边）**（[crates/osnet/tests/control_tcp.rs](../../../crates/osnet/tests/control_tcp.rs)）：`stop_closes_event_channel_for_subscribers` —— `ControlEngine::stop()` 后订阅者必须收到 `Err(RecvError::Closed)`（不是 `Elapsed`）。钉的是「peers 泵能退出」这一步：它退出才会落掉经 `source` 与 `RosterResolver` 捏着的 `Arc<RosterSync>`，`revoked_tx` 的 sender 才落，被踢 watch 任务才 `changed()` 返 Err 收摊。RED 证据：落码前该测试 `Elapsed(())` 失败。
+
+**Fix 轮补（N2，盘上撤销位）**（[crates/osshare/tests/config.rs](../../../crates/osshare/tests/config.rs)）：`mark_revoked_roundtrips_and_keeps_identity`（标记只动 `revoked` 一键，其余逐字段相等）+ `config_without_revoked_key_loads_as_not_revoked`（**旧 9 键 oschat.toml 照读且读成未撤销**——`#[serde(default)]` 的硬约束，写成必填会让每台老设备解析失败被迫重新入圈）。RED 证据：字段写成必填时后者报 `missing field \`revoked\``（7 passed / 1 failed）。
 
 ### 3.3b I6 匹配码权限面测试（[crates/intro-svc/tests/circles.rs](../../../crates/intro-svc/tests/circles.rs)）
 
@@ -210,6 +229,9 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 - **不**在 roster 响应里加 `kicked: true` 字段。理由（终审更正）：被踢 = 鉴权 401 本身（token 已随行删除失效），不需要 roster 响应体多带一个标志；改 401 信号也让「整圈解散」自然复用同一路。
 - **不**动数据面控制协议（不加 ControlMsg::Kicked、不加服务端推送）。被踢感知的权威源就是 `revoked`——401 来自设备自己拉 intro-svc，不依赖踢人方在线。
 - **前端乐观移除被踢节点**（终审更正，原「不乐观移除」作废）：`circle_kick` 回包不是权威名单（I4），界面即时少一个节点改由 `removePeer` 本地移除补上，后台轮询随后覆盖为服务端真相。后端命令体仍**不**伪造「已删」返回。
+- **不对 `network_name`/`hostname` 做 percent-encode**（复评 N8，登记不修）：踢人 URL 由 `format!("{base}/v1/circles/{}/devices/{}", network_name, hostname)` 裸拼（`crates/osshare/src/onboard.rs:396`），名字里带 `/`、`?`、`#` 或空格就会拼出另一条路径。这是既有同类问题的延续——roster 路同样裸拼（`crates/osnet/src/roster.rs:209`），服务端侧 `network_name` 也只查非空、不查字符集（`crates/intro-svc/src/api.rs:135-137`）。单独给踢人这一条路加编码会掩盖另外两条同病灶的路；真要收口得连 `network_name` 的字符集门一起做，属独立一档。当前可达性：圈子名与 hostname 都由本机自建，不是攻击者可控输入。
+- **冷启动被踢不补「为什么」banner**（复评登记）：盘上 `revoked` 已让 `joined=false`，顶栏回未入网态、入圈表单可用，但重启后不再显式提示「你已被移出圈子」。把这条写进 `last_error` 会触发 `retry_needed` 重连循环（15s 一次拿着死 token 重启 bootstrap），代价大于收益。感知窗口的正解是事件当刻的 `EV_KICKED` banner。
+- **`code_now`/`invite_guard` 仍会读到 revoked 设备盘上的 `current_code`**（复评登记）：`mark_revoked` 只标记、不删码，所以 `code_now`（`commands.rs:600`）在已退圈设备上仍返回盘上那串旧码。无可达 UI 路径：退圈后 `has_hub=false`，`invite_guard` 先返 `NEED_CIRCLE_FIRST`，走不到码那半句；`circle_status_of` 也已被 `circle_joined()` 判成 `joined=false`，入圈面板不展示邀请码。故不改；若日后要在退圈态展示码，必须先清这个歧义。
 
 ## 6. 架构边界
 
@@ -238,19 +260,25 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 
 被踢设备感知（独立路径，不依赖踢人方在线）：
 ┌─────────────────────────────────────────────────────────────┐
-│ 被踢设备 supervisor roster watch 任务                         │
-│   roster.state_watch() 订阅                                  │
-│   prev_has_self && !cur_has_self                             │
-│   → handle.emit(EV_KICKED="circle:kicked", network_name)    │
-│   → teardown_plane_and_osnet()（与 leave_circle 同构）       │
+│ 被踢设备 supervisor kicked watch 任务（第四条泵）             │
+│   roster.revoked_watch() 订阅（只持 Receiver，不持 Arc——I2） │
+│   poll/seen 撞 401 → osnet 置 revoked=true                    │
+│   先 circle_joined(load_config(dir))? 否＝自退圈致 401 → 不报 │
+│   → config::mark_revoked(dir)（先标盘，N2 次序是功能的一部分）│
+│   → handle.emit(EV_KICKED="circle:kicked", network_name)     │
+│   → teardown_plane_and_osnet()（与 leave_circle 同构）        │
+│   → return（sender 落才能干净退出，需 N1：engine.stop() drop  │
+│     唯一 PeerEvent Sender → peers 泵收 Closed → 落 Arc<Roster…>）│
 └─────────────────────────────────────────────────────────────┘
                               │ Tauri event: circle:kicked
                               ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ 前端 store.js EV_KICKED 订阅                                  │
-│   S.setKicked(state, nn)                                     │
-│   → App.vue 顶部 banner: "你已被移出圈子 {nn}"              │
-│   → 用户点「我知道了」清 kicked，回到未入网态                │
+│   S.applyKicked(state, nn)（置 kicked + 清 peers/inbox/outbox │
+│   /active，I3 不留 phantom）                                  │
+│   → App.vue 顶栏 computed(topBanner(state))：kicked 优先      │
+│   → banner: "你已被移出圈子 {nn}" + 「我知道了」              │
+│   → 盘上 revoked 令 joined=false → 顶栏回未入网态、入圈表单可用│
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -267,22 +295,32 @@ items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n
 | `crates/osshare/src/onboard.rs` | 加 `kick(dir, hostname)` 封装 DELETE；**I5**：`friendly_error` 表加 `(404, device_not_found)`/`(422, self_kick)` 两行；**I6**：更正「`current_code` 是 owner 语义」的注释——组员没码是数据缺口不是权限缺口 |
 | `crates/app/src/commands.rs` | 加 `circle_kick` IPC 命令（返 `Vec<PeerDto>`，内联 `roster_refresh` 三步）；**I4**：更正 doc——回包是当下快照可能仍含被踢者，即时收敛靠前端乐观移除 |
 | `crates/app/src/lib.rs` | 注册 `circle_kick` invoke_handler |
-| `crates/app/src/supervisor.rs` | 加 `EV_KICKED` 常量 + **revoked watch 任务**（订阅 `roster.revoked_watch()`，**只持 Receiver 不持 Arc<RosterSync>**——I2；装配成功后 spawn）+ 抽出 `teardown_plane_and_osnet` 共用函数；`kicked_judge` 及其单测下线 |
+| `crates/app/src/supervisor.rs` | 加 `EV_KICKED` 常量 + **revoked watch 任务**（订阅 `roster.revoked_watch()`，**只持 Receiver 不持 Arc<RosterSync>**——I2；装配成功后 spawn）+ 抽出 `teardown_plane_and_osnet` 共用函数；`kicked_judge` 及其单测下线。**Fix 轮**：任务体加 `circle_joined(&load_config(dir))` 门（N3，自退圈自致的 401 不发被踢横幅）+ `mark_revoked` 置于拆机与发事件**之前**（N2 次序）+ 纯判据 `circle_joined(&LoadOutcome)`（`commands::circle_status_of` 与本页共读这一份）+ 模块头更正为「四条泵」（N7） |
+| `crates/osshare/src/config.rs` | **Fix 轮 N2**：`SavedConfig` 加 `revoked: bool`（`#[serde(default)]`——必填会打爆每一份既有 `oschat.toml`）+ `mark_revoked(dir)`（只在读得到的配置上标记，缺文件/坏文件不新建假配置；**只标记不删盘**） |
+| `crates/osnet/src/control.rs` | **Fix 轮 N1**：`events` 改持 `Mutex<Option<Sender<PeerEvent>>>`，`stop()` 末尾 `take()` 并 drop（钉住的 tokio 1.53.2 无 `Sender::close()`）→ 订阅者收 `Closed`；`emit()` 判 None、`events()` 已关停时返回预关闭通道 |
+| `crates/osnet/tests/control_tcp.rs` | **Fix 轮 N1**：`stop_closes_event_channel_for_subscribers`（RED：落码前 `Elapsed(())`） |
+| `crates/osshare/tests/config.rs` | **Fix 轮 N2**：`mark_revoked_roundtrips_and_keeps_identity` + `config_without_revoked_key_loads_as_not_revoked`（旧 9 键 TOML 照读成未撤销） |
+| `crates/osshare/src/onboard.rs` · `crates/osctl/src/main.rs` · `crates/app/ui/src/ipc.js` | **Fix 轮 N6/N7 文案与注释诚实性**：`require_code` 拒绝句去掉「仅创建设备」身份理由（osctl `?` 原样打印给用户）、两处 doc 同改、kick doc「下次 poll 自然感知」改 401 信号、`osctl code` 帮助行、`ipc.js` 刷新匹配码注释改「本机有没有码」门并修三行缩进；`tests/onboard.rs` 那条把老假话钉成契约的断言随之更正 |
 | `crates/app/ui/src/ipc.js` | 加 `circleKick` + 导出 `EV_KICKED` |
 | `crates/app/ui/src/store.js` | 加 `kickPeer` action（**I4**：成功后 `removePeer` 乐观移除，不再 `applyPeers`）+ `EV_KICKED` 订阅 → `applyKicked` |
-| `crates/app/ui/src/state.js` | 加 `kicked` 字段 + `setKicked` mutator + **`removePeer(s, hostname)`**（乐观移除）+ **`applyKicked(s, nn)`**（清 peers/inbox/outbox/active，回未入网态） |
+| `crates/app/ui/src/state.js` | 加 `kicked` 字段 + `setKicked` mutator + **`removePeer(s, hostname)`**（乐观移除）+ **`applyKicked(s, nn)`**（清 peers/inbox/outbox/active，回未入网态）。**Fix 轮 N9**：加纯选择器 `topBanner(s)`（kicked 优先于 recovered，皆空返 null）+ `applyCircle` 收 `joined===true` 清 `kicked`（重新入圈后过期横幅是假话；`joined===false` 那一帧不清） |
 | `crates/app/ui/src/Scene.vue` | `onNodeMenu` 圈子设备非本机追加「移出圈子」项 |
-| `crates/app/ui/src/App.vue` | 顶部 banner 加 `state.kicked` 分支 + 「我知道了」按钮 |
+| `crates/app/ui/src/App.vue` | 顶部 banner 收成**一个** `.banner` 分支读 `topBanner(state)`（N9：两条独立 `v-if` 会同时挂），按钮文案逐字保留 |
 | `crates/app/src/commands.rs` · `crates/app/src/lan/mod.rs` | **I6 文案诚实性**：两道匹配码门的拒绝句去掉「不是圈主 / 只有圈主能邀请」这种身份理由（服务端已不这么判），改说「这台设备上没有保存匹配码」；常量随机制改名 `NO_LOCAL_CODE` / `NO_LOCAL_CODE_INVITE` |
 | `crates/app/ui/src/Scene.vue` · `ipc.js` | **I4/I6 注释更正**：`circleKick` 回包是「当下」不是「踢后」快照；刷新匹配码的 `v-if` 门是「本机有没有码」，不是「圈主门」 |
 
 ## 8. 验收门
 
-- `cargo test -p intro-svc` 绿（含 kick 端点 + 被踢→401 + 非 owner refresh→200）。
-- `cargo test -p osnet` 绿（含 401→revoked 正反向）。
-- `cargo test -p app` 绿（含 circle_kick 成功/失败/无 Hub 三条；`kicked_judge` 单测随机制删除）。
-- `node --test crates/app/ui/test/*.test.js` 绿（含 kickPeer 乐观移除 + applyKicked 清集合 + EV_KICKED 订阅）。
-- **真机回归（C1 唯一验收门）**：手机踢电脑成功（电脑节点消失），电脑下次 poll/seen 撞 401 → `revoked` 置真 → 自动退圈 + 人话 banner。C1 是跨进程协议失效，**离线全绿不代表修对**。
-- `cargo test -p osshare` 绿（含 kick 的两条专属人话：`device_not_found` 单源、`self_kick` 不折叠成兜底句）。
+离线门（本档 Fix 轮复量读数，2026-10-19）：
+
+- `cargo test -p intro-svc` 绿 = **13 passed / 0 failed**（`tests/circles.rs` 12 + lib 单元 1；kick 端点 + 被踢原 token 处处 401 + 非 owner refresh→200 + **跨圈 refresh→401 且拒绝不得先改码** + **踢掉 owner 后剩余成员仍能 refresh/revoke**，N4 两条为 spec 点名而代码缺席、Fix H 补齐）。
+- `cargo test -p osnet` 绿 = **29 passed / 0 failed**（401→revoked 正反向 + N1 `stop_closes_event_channel_for_subscribers`）。
+- `cargo test -p osshare` 绿 = **99 passed / 0 failed**（kick 两条专属人话 `device_not_found`/`self_kick` 不折叠 + 踢他机绝不删本机配置 + N2 revoked 往返与旧文件兼容）。
+- `cargo test -p app --lib` 绿 = **80 passed / 0 failed**。**注意**：这里**没有** `circle_kick` 命令体的 Rust 单测——本仓不写 async command 单测（§3.2 更正，N5）；原稿「含 circle_kick 成功/失败/无 Hub 三条」是错的，已按实际覆盖层次改写。
+- `node --test crates/app/ui/test/*.test.js` 绿 = **259 passed / 0 failed**（kickPeer 乐观移除 + applyKicked 清集合 + EV_KICKED 订阅 + N9 `topBanner` 互斥与重新入圈清位）。目录形式 `test/` 在本仓不可用，必须用 glob。
+- `npx vite build` + `node scripts/m3/es_floor_judge.mjs crates/app/ui/dist` PASS（es2018 下限；`topBanner` 因此不用可选链）。
+- `cargo clippy --all-targets`：osshare lib **8** + `tests/onboard` **2**（`:376`/`:418` 的 `manual case-insensitive ASCII comparison`）+ `tests/share_tcp` **1**（`:268` 单模式 `match`）；app lib **2**；osctl **2**（`main.rs:16` / `share.rs:19` 的 `doc list item without indentation`）。intro-svc / osnet **0**。逐条对位后**全是既有告警**，本轮 0 新增——两处 `onboard.rs` 的行号不在 Fix I 改动的那三行（`:203`/`:290`/`:470`）上，`share_tcp.rs` 本轮根本没碰。
 - 跨圈与自踢拒绝按预期返 4xx（`401 unauthorized` / `422 self_kick`）；踢 owner dev-1 后剩余成员仍可 refresh/revoke。
+
+**真机回归（C1 唯一验收门，尚未执行）**：清单已成文在 [`docs/superpowers/m3-acceptance.md` §14](../m3-acceptance.md) 的 **U86–U90**（判定栏全空）。核心那条是 U87——手机踢电脑成功（电脑节点消失），电脑下次 poll/seen 撞 401 → `revoked` 置真 → 盘上标撤销 → 自动退圈 + 人话 banner + 顶栏回未入网态。C1 是跨进程协议失效，**离线全绿不代表修对**。需 debug APK 重编 + 装机 + 外网前置（家里 Wi-Fi 手机无外网需开热点），且桌面端必须跑 debug 构建（release 的默认 filter 是 `warn`，`supervisor.rs` 那两句 `info!` 取不到）——属用户设备上的动作，须授权后执行。
 - **I6 的已知残余（登记，不在本档解）**：`current_code` 只在 create/redeem 那一次落盘，组员盘上本来就没有码。放宽服务端权限面之后，「任何一台有码的设备都能刷」在 UI 上仍然只有创建那台做得到——要让组员也能刷，得把码随 roster 下发，那是 wire 契约 + VPS 重部署，独立一档。
