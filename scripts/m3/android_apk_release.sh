@@ -16,7 +16,7 @@ cd "$(dirname "$0")/../.."
 
 source "$(dirname "$0")/toolchain_check.sh"
 
-step "② vite build + 前端下限门 + 分享弹层判据（APK 内嵌 dist，先产）"
+step "② vite build + 前端下限门 + 分享弹层判据 + 搬字节线程面判据（APK 内嵌 dist，先产）"
 npm run build --prefix crates/app/ui
 # 判据单源在 scripts/m3/es_floor_judge.mjs（离线回归：crates/app/ui/test/es-floor.test.js），与 debug 门同一份。
 # 它吃三条：① JS 语法下限 es2018（判红）② CSS 写法下限（判红名单三族，单源 scripts/m3/css_floor_checks.mjs，
@@ -27,6 +27,12 @@ node scripts/m3/es_floor_judge.mjs crates/app/ui/dist \
 # 吃的是**源码** glass.css（作者的声明），不是 dist——lightningcss 重写后的形状会随构建器版本漂。
 node scripts/m3/share_sheet_checks.mjs crates/app/ui/src/glass.css \
   || { echo "② 分享弹层的 CSS 声明没过判据（上一条 node 的 stderr 就是原因）"; exit 1; }
+# 搬字节站点必须在 IO 队列后面：单源 scripts/m3/android_io_checks.mjs（离线回归：crates/app/ui/test/android-io-checks.test.js），与 debug 门同一份。
+# 判的是同一批源码 Kotlin——release 变体编译的也是它们，主线程那一发 400 MB 的拷贝不会因为换 build type 就变短。
+node scripts/m3/android_io_checks.mjs \
+  crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt \
+  crates/app/gen/android/app/src/main/java/com/oschat/app/SharePlugin.kt \
+  || { echo "② 有搬字节的调用排在主线程上（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ cargo tauri android build --apk --target aarch64（release：不带 --debug）"
 (cd crates/app && cargo tauri android build --apk --target aarch64 --features custom-protocol)
