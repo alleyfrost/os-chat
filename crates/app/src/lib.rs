@@ -268,7 +268,7 @@ pub fn run() {
             app::commands::send_text,
             app::commands::send_file,
             app::commands::inbox_list,
-            app::commands::inbox_mark_read,
+            app::commands::inbox_mark_read_by_peer,
             app::commands::inbox_delete,
             app::commands::outbox_list,
             app::commands::outbox_retry,

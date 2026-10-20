@@ -289,7 +289,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       点进 Studio-B → 期望几秒内**两处**角标都消失（气泡仍在，只是不再算未读）。
       **判定**：进会话后角标还挂着 = FAIL（Task 8 的 `watch` 没建、或 `all` 条件写反）；
       进会话后**消息也不见了** = FAIL（把 `read` 当成 `deleted` 用了，Task 5 的两条命令语义被混了）；
-      只有 Studio-B 清了、「全部设备」还挂着 = FAIL（Rust 没在 `inbox_mark_read` 后补发 `peers:changed`，
+      只有 Studio-B 清了、「全部设备」还挂着 = FAIL（Rust 没在 `inbox_mark_read_by_peer` 后补发 `peers:changed`，
       那是 Task 5 裁决 F 的活，不是前端该补的）。
 - [ ] **U23 「全部设备」视图不自动清零。** 停在「全部设备」里，让两台各发东西进来：
       ```bash
@@ -302,7 +302,8 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       **判定**：在 all 视图里角标自己归零 = FAIL（spec §7 左栏唯一的信息被抹掉，等于永久失明）。
 - [ ] **U24 后台标读失败是静默的（裁决 K 的后台半边）。** 停在「全部设备」，让 d2 发一条进来，
       再等 10s（这期间 app **一条标读都不会发**——停在「全部设备」时自动标读整条不跑，正是 U23 钉住的形状，
-      `store.js:97` 的 `state.active !== ALL` 在挡它），然后在另一终端直接删库里那条：
+      M5 之后 `store.js:198` 的 watch 条件是 `r.fromHostname === state.active`，面板关着时 `active=null`
+      匹配不到任何 hostname，所以不需要 `!== ALL` 那道显式门），然后在另一终端直接删库里那条：
       ```bash
       ID=$(env OSCHAT_DATA_DIR="$M/app" $O inbox --peer dev-2 | awk '$1=="INBOX" && $7+0==0 {print $2}' | tail -1)
       sqlite3 "$M/app/data.sqlite" "DELETE FROM inbox WHERE id='$ID';"
@@ -475,7 +476,7 @@ env OSCHAT_DATA_DIR="$M/app" cargo run -q -p app --features custom-protocol
       | 不认识的条目类型，这条要更新版本才能读。 | 未知 kind 条目 |
       | 这条记录没有可保存的文件（可能已被清理） | `save_to` |
       | 不能保存到 oschat 自己的数据目录里 | `save_to`（裁决 H） |
-      | 这条记录已经不在了 | `inbox_mark_read` / `save_to` 竞态 |
+      | 这条记录已经不在了 | `save_to` / `save_to_media` 竞态（M4l 之后逐行 `inbox_mark_read` 已退役，标读那条不再产这句话） |
       | 还没有连上圈子，正在重试；也可以先创建或加入一个圈子 | `NET_NOT_READY`（正常只出现在灰字状态位） |
       | 匹配码不存在，请核对后重试 / 匹配码已过期，请在创建设备上刷新 / 匹配码已被使用 / 圈子已满 / 尝试过于频繁，请稍后再试 / 设备凭证无效或无权操作，请在创建设备上重试 / 无法连接 intro 服务，请检查网络后重试 / 服务暂时不可用，请稍后重试 | 入网负路径（`osshare::onboard` 的表，与 osctl **同一张**）|
       | 匹配码要正好 6 位数字，请核对后重试 | 入网形态判据（M4j-T2；这一句**只在客户端**，服务端对形态错没有专属响应，只会说「不存在」；join 与盘上码的 refresh/revoke 同一句）|

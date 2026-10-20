@@ -86,11 +86,26 @@ export function upsertInbox(s, row) {
   return true
 }
 
+// M4l：进入会话改「一台设备一次 IPC」，本地按同一条规则翻转该设备的全部未读行，
+// 返回真被翻掉的条数（0 = 这一屏没有事可做）。
+// 角标不在这里动：它的权威是服务端快照（命令补发 peers:changed → applyPeers），
+// 前端自造一个 0 会先掉后弹，抖一次。
+export function markPeerRead(s, peer) {
+  let n = 0
+  for (const r of s.inbox) {
+    if (r.fromHostname === peer && !r.read) {
+      r.read = true
+      n += 1
+    }
+  }
+  return n
+}
+
 // 列表页是主源，但事件可能比正在途中的那一页更早到（发文件的当口点刷新，真机上必现）。
 // 所以整页替换时把「页里没有、本地已有」的条目按同一规则合并回来：宁可短暂多一条，
 // 不可抹掉一条——被抹掉的那条再也不会发第二次事件，用户看到的是「消息丢了」。
-// M4-1：同 id 行保留本地 read 值——markRead 刚翻过的 read 不被 pull 的旧页覆盖，
-// 否则 watch 会看到 read 回退到 false 又触发一次 markRead（时序冲突）。
+// M4-1：同 id 行保留本地 read 值——markPeerRead 刚翻过的 read 不被 pull 的旧页覆盖，
+// 否则 watch 会看到 read 回退到 false 又触发一次标读（时序冲突）。
 export function setInbox(s, rows) {
   const ids = new Set(rows.map((r) => r.id))
   const early = s.inbox.filter((r) => !ids.has(r.id))
@@ -99,7 +114,7 @@ export function setInbox(s, rows) {
   for (const r of rows) {
     const prev = prevMap.get(r.id)
     // prev 与新行同 read 态时复用旧对象：Vue 的 watch 按「对象身份」判变，
-    // 新建一个 {…r} 会让 watch 误判为「又来一条未读」，触发 markOne 再跑一次。
+    // 新建一个 {…r} 会让 watch 误判为「又来一条未读」，触发 markPeer 再跑一次。
     // M4-1：select→pull→setInbox 在同一个 tick 里，marked 已 delete 的那条会被二次拉起。
     upsertInbox(s, prev && prev.read === r.read ? prev : (prev ? { ...r, read: prev.read } : r))
   }

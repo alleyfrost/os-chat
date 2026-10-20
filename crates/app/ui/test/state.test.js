@@ -7,7 +7,7 @@ import {
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
   popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked, topBanner, floatBox,
-  offersAutostart, offersShareIntake,
+  offersAutostart, offersShareIntake, markPeerRead,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -76,6 +76,26 @@ test('setInbox 与先到事件竞态时既不抹条目也不造重复', () => {
   assert.deepEqual(s.inbox.map((r) => r.id), ['a', 'b', 'z'])
   setInbox(s, [IN('a', 'dev-2', 100), IN('b', 'dev-2', 200), IN('z', 'dev-3', 900)])
   assert.equal(s.inbox.length, 3, '页里补上同一条之后不许变两份')
+})
+
+// M4l：进入会话改「一次 IPC 翻掉整台设备的未读」，本地翻转也要同一条规则——
+// 返回值是真被翻掉的条数，0 意味着没有事可做（调用方据此不必再动别的视图）。
+test('markPeerRead 只翻该设备的未读行，幂等且不动别人的行', () => {
+  const s = initialState()
+  upsertInbox(s, IN('a', 'dev-2', 100))
+  upsertInbox(s, IN('b', 'dev-2', 200, { read: true }))
+  upsertInbox(s, IN('c', 'dev-3', 300))
+  assert.equal(markPeerRead(s, 'dev-2'), 1, '已读的那条不计入翻写数')
+  assert.equal(s.inbox[0].read, true)
+  assert.equal(s.inbox[2].read, false, '别的设备的行不受影响')
+  assert.equal(markPeerRead(s, 'dev-2'), 0, '幂等：第二次没有未读可翻')
+  assert.equal(markPeerRead(s, 'nobody'), 0, '没有这台设备不是错误')
+  // 角标不是这条函数的职责：它的权威是服务端快照（命令补发 EV_PEERS 后由 applyPeers 收敛）。
+  // 这里翻过一行后 peers.unread 仍是 2，若有人改成前端自造 0，这一行会红——那是「角标先掉、
+  // 服务端快照后到又弹回去」的抖动来源。
+  applyPeers(s, [PEER('dev-2', { unread: 2 })])
+  markPeerRead(s, 'dev-2')
+  assert.equal(peerUnread(s, 'dev-2'), 2, '本地翻转不改写 peers 快照')
 })
 
 test('applyOutEvent 只合并已有卡片，绝不凭空造行（裁决 J）', () => {

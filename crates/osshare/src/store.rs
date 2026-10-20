@@ -309,10 +309,15 @@ impl Store {
             .map_err(|e| ShareError::storage(e.to_string()))
     }
 
-    pub async fn inbox_mark_read(&self, id: &str) -> Result<(), ShareError> {
-        sqlx::query("UPDATE inbox SET read=1 WHERE id=?").bind(id).execute(&self.pool).await
+    /// M4l：一次翻掉某设备的全部未读行，返回**真被翻写的行数**。
+    /// `deleted=0` 与 `inbox_unread_counts` 同口径——返回值要等于角标的减少量，把软删行一起翻会虚高。
+    pub async fn inbox_mark_read_by_peer(&self, peer: &str) -> Result<u64, ShareError> {
+        let r = sqlx::query("UPDATE inbox SET read=1 WHERE from_hostname=? AND read=0 AND deleted=0")
+            .bind(peer)
+            .execute(&self.pool)
+            .await
             .map_err(|e| ShareError::storage(e.to_string()))?;
-        Ok(())
+        Ok(r.rows_affected())
     }
 
     /// 软删：行保留、blob 保留（「另存后删」不丢原文件，spec §5.3）。

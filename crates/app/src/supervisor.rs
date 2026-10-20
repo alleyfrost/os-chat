@@ -284,7 +284,7 @@ pub(crate) fn emit_event<S: serde::Serialize + Clone>(h: &AppHandle, name: &str,
 }
 
 /// 「名单 + 未读计数」的一次快照读法。泵的每一条 `peers:changed`、bootstrap 的首帧、
-/// Task 5 的 `peers`/`roster_refresh`/`inbox_mark_read` 补发，全都走这一个函数——
+/// Task 5 的 `peers`/`roster_refresh`/`inbox_mark_read_by_peer` 补发，全都走这一个函数——
 /// 入参是两个**内层** Arc（裁决 A：不许出现 `Arc<Hub>` 或 `Arc<Osnet>`，否则收尾 try_unwrap 失败）。
 pub async fn peers_snapshot(
     engine: &Arc<osnet::ControlEngine>,

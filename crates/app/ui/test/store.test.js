@@ -20,7 +20,7 @@ function fakeIpc(over = {}) {
     sendText: () => Promise.resolve([OUT('o1', 'dev-2', { kind: 'text', text: 'hi', fileName: null, totalSize: 2 })]),
     sendFile: () => Promise.resolve([OUT('o2', 'dev-2')]),
     inboxList: () => Promise.resolve([IN('i1', 'dev-2', 100)]),
-    inboxMarkRead: () => Promise.resolve(IN('i1', 'dev-2', 100, { read: true })),
+    inboxMarkReadByPeer: () => Promise.resolve(0),
     inboxDelete: () => Promise.resolve(null),
     outboxList: () => Promise.resolve([OUT('o9', 'dev-9')]),
     outboxRetry: () => Promise.resolve(null),
@@ -220,7 +220,7 @@ test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在
   assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的九条不许出现第二次')
 })
 
-test('send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新', async () => {
+test('send 的两条路径把返回的行并进列表，remove 就地摘掉', async () => {
   const { ipc } = fakeIpc({ outboxList: () => Promise.resolve([]) })
   const s = createStore(ipc)
   await s.start()
@@ -228,9 +228,7 @@ test('send 的两条路径把返回的行并进列表，markRead/remove 各自�
   await s.sendFile('dev-2', '/tmp/a.bin')
   assert.deepEqual(s.state.outbox.map((r) => r.id), ['o1', 'o2'])
   assert.equal(s.state.outbox[0].text, 'hi', '自己发的文本要能在会话流里画出自己的气泡')
-  assert.equal(s.state.inbox[0].read, false)
-  await s.markRead('i1')
-  assert.equal(s.state.inbox[0].read, true)
+  assert.equal(s.state.inbox[0].read, false, '面板关着时自动标读不许动它')
   await s.remove('i1')
   assert.equal(s.state.inbox.length, 0)
 })
@@ -334,32 +332,35 @@ test('closePanel 回 null：会话流不是「全部设备视图」，是关掉�
 
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
-test('进入会话即读完它：面板关着不翻已读，重播不重发', async () => {
-  const ids = []
+// M4l：进入会话的自动标读从「每行一发 IPC」改成「每台设备一发」。
+// 省的不止 IPC 往返——Rust 侧每次标读都补发一条 peers:changed 全量快照，N 行等于 N 次重算与广播。
+test('进入会话 = 该设备一次标读 IPC；面板关着不发，重播不重发', async () => {
+  const peers = []
   const { ipc, handlers } = fakeIpc({
-    inboxMarkRead: (id) => { ids.push(id); return Promise.resolve(IN(id, 'dev-2', 100, { read: true })) },
+    inboxMarkReadByPeer: (peer) => { peers.push(peer); return Promise.resolve(2) },
   })
   const s = createStore(ipc)
   await s.start()                       // inbox 里有一条未读的 i1（dev-2）；面板关着（active=null）
   handlers[EV_INBOX](IN('n1', 'dev-2', 500))
   await tick()
-  assert.deepEqual(ids, [], '面板关着时不自动标读——角标是给用户看的')
+  assert.deepEqual(peers, [], '面板关着时不自动标读——角标是给用户看的')
   s.selectPeer('dev-2', 'circle')
   await tick()
-  assert.deepEqual(ids, ['i1', 'n1'], '进会话把它的未读一次性标掉')
-  ids.length = 0
+  assert.deepEqual(peers, ['dev-2'], '两条未读只发一次 IPC')
+  assert.deepEqual(s.state.inbox.map((r) => r.read), [true, true], '本地行跟着翻，不等下一次 pull')
+  peers.length = 0
   handlers[EV_INBOX](IN('n1', 'dev-2', 500))
   await tick()
-  assert.deepEqual(ids, [], '同一条重播不再发第二次 markRead')
+  assert.deepEqual(peers, [], '同一条重播不再发第二次标读')
   handlers[EV_INBOX](IN('n2', 'dev-2', 600))
   await tick()
-  assert.deepEqual(ids, ['n2'], '正看着会话时新到的一条也会被标掉')
+  assert.deepEqual(peers, ['dev-2'], '正看着会话时新到的一条也要标掉')
 })
 
-test('后台标读失败：静默吞掉并把这条退回「已试集合」，下次状态变化再试', async () => {
+test('后台标读失败：静默吞掉、本地不翻，切走再切回允许重试', async () => {
   let calls = 0
   const { ipc } = fakeIpc({
-    inboxMarkRead: () => { calls++; return Promise.reject('条目已经不在了') },
+    inboxMarkReadByPeer: () => { calls++; return Promise.reject('条目已经不在了') },
     // M4-1：select 触发 pull()，inboxList 返回的行状态要与数据库一致
     inboxList: () => Promise.resolve([IN('i1', 'dev-2', 100, { read: false })]),
   })
@@ -369,20 +370,20 @@ test('后台标读失败：静默吞掉并把这条退回「已试集合」，�
   await tick()
   assert.equal(calls, 1)
   assert.equal(s.state.notice, null, '用户什么都没做，不该被一条后台失败糊一脸（同裁决 K 的口径）')
-  assert.equal(s.state.inbox[0].read, false)
+  assert.equal(s.state.inbox[0].read, false, '失败不许在前端发明一个已读')
   s.closePanel()
   s.selectPeer('dev-2', 'circle')
   // M4-1：select 现在触发 pull()——需要等它的 Promise.all 落地后再看 watch
   await tick()
   await tick()
-  assert.equal(calls, 2, '失败的那条允许重试，而不是永远标不上')
+  assert.equal(calls, 2, '重试的出口是 select：清掉已试集合，而不是永远标不上')
 })
 
-test('标读的回包就地翻转，角标由 Rust 补发的 peers:changed 收敛（裁决 F）', async () => {
+test('标读就地翻转，角标由 Rust 补发的 peers:changed 收敛（裁决 F）', async () => {
   const { ipc, handlers } = fakeIpc({
     peers: () => Promise.resolve([PEER('dev-2', { unread: 1 })]),
-    inboxMarkRead: (id) => Promise.resolve(IN(id, 'dev-2', 100, { read: true })),
-    // M4-1：select 触发 pull()——inboxList 返回的 read 状态要与 markRead 之后一致
+    inboxMarkReadByPeer: () => Promise.resolve(1),
+    // M4-1：select 触发 pull()——inboxList 返回的 read 状态要与标读之后一致
     inboxList: () => Promise.resolve([IN('i1', 'dev-2', 100, { read: true })]),
   })
   const s = createStore(ipc)

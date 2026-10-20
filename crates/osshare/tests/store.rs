@@ -95,13 +95,29 @@ async fn inbox_list_filters_peer_and_paging_and_skips_deleted() {
 }
 
 #[tokio::test]
-async fn mark_read_and_unread_counts() {
-    let (s, d, _) = open("unread").await;
-    s.inbox_insert(&inbox("u1", "dev-2")).await.unwrap();
-    s.inbox_insert(&inbox("u2", "dev-2")).await.unwrap();
-    s.inbox_mark_read("u1").await.unwrap();
-    let counts = s.inbox_unread_counts().await.unwrap();
-    assert_eq!(counts, vec![("dev-2".to_string(), 1i64)]);
+async fn mark_read_by_peer_flips_only_live_unread_rows() {
+    let (s, d, _) = open("peer_read").await;
+    s.inbox_insert(&inbox("p1", "dev-2")).await.unwrap();
+    s.inbox_insert(&inbox("p2", "dev-2")).await.unwrap();
+    s.inbox_insert(&inbox("p3", "dev-3")).await.unwrap();
+    s.inbox_insert(&inbox("p4", "dev-2")).await.unwrap();
+    s.inbox_soft_delete("p4").await.unwrap();
+
+    assert_eq!(
+        s.inbox_mark_read_by_peer("dev-2").await.unwrap(),
+        2,
+        "只翻 dev-2 的未读行：p3 属于别的设备、p4 已软删"
+    );
+    assert_eq!(s.inbox_unread_counts().await.unwrap(), vec![("dev-3".to_string(), 1i64)]);
+    assert!(!s.inbox_get("p4").await.unwrap().unwrap().read, "软删行不得被翻写");
+    assert_eq!(s.inbox_mark_read_by_peer("dev-2").await.unwrap(), 0, "幂等：第二次没有可翻的行");
+    assert_eq!(s.inbox_mark_read_by_peer("nobody").await.unwrap(), 0, "没有该设备时返回 0，不是错误");
+    // 逐行 mark_read 退役后，「部分未读」的角标语义由这里接手：翻完之后新到一条，计数只算新那条。
+    s.inbox_insert(&inbox("p5", "dev-2")).await.unwrap();
+    let mut counts = s.inbox_unread_counts().await.unwrap();
+    counts.sort();
+    assert_eq!(counts, vec![("dev-2".to_string(), 1i64), ("dev-3".to_string(), 1i64)]);
+    assert_eq!(s.inbox_mark_read_by_peer("dev-2").await.unwrap(), 1, "再来一次只翻新到的那条");
     std::fs::remove_dir_all(&d).ok();
 }
 

@@ -371,27 +371,23 @@ pub async fn inbox_list(
     Ok(rows.iter().map(entry).collect())
 }
 
-/// 标记已读：回更新后的那条（前端就地翻转气泡），并**补发** `peers:changed`（裁决 F：左栏角标是另一个视图）。
+/// M4l：进入一个会话 = **一次**翻掉该设备的全部未读行，返回被翻掉的行数（前端不拿它算角标）。
+/// 照裁决 F 仍要补发 `peers:changed`：左栏角标是另一个视图，不补发就得等下一次轮询——
+/// 逐行标读时这里是 N 次重算加 N 次广播，现在一次。
 #[tauri::command]
-pub async fn inbox_mark_read(
+pub async fn inbox_mark_read_by_peer(
     state: State<'_, AppState>,
     handle: AppHandle,
-    id: String,
-) -> Result<InboxDto, String> {
+    peer: String,
+) -> Result<u64, String> {
     let hub = state.hub()?;
-    hub.store
-        .inbox_mark_read(&id)
-        .await
-        .map_err(|e| share_msg("inbox_mark_read", &e))?;
-    let row = hub
+    let n = hub
         .store
-        .inbox_get(&id)
+        .inbox_mark_read_by_peer(&peer)
         .await
-        .map_err(|e| share_msg("inbox_get", &e))?
-        .ok_or_else(|| ENTRY_GONE.to_string())?;
-    let dto = entry(&row);
+        .map_err(|e| share_msg("inbox_mark_read_by_peer", &e))?;
     let _ = handle.emit(crate::supervisor::EV_PEERS, snap(&hub).await);
-    Ok(dto)
+    Ok(n)
 }
 
 /// 软删（`deleted=1`，blob 文件保留——「另存后删」不丢原文件，spec §5.3）。同样补发角标快照。

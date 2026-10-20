@@ -23,7 +23,7 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
   await ipc.sendFile('dev-2', '/tmp/a.bin')
   await ipc.inboxList()
   await ipc.inboxList('dev-2', 50, 200)
-  await ipc.inboxMarkRead('b1')
+  await ipc.inboxMarkReadByPeer('dev-2')
   await ipc.inboxDelete('b1')
   await ipc.outboxList()
   await ipc.outboxRetry('b1', 'dev-2')
@@ -37,7 +37,7 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
     calls.map(([cmd]) => cmd),
     [
       'circle_status', 'create_circle', 'join_circle', 'roster_refresh', 'peers',
-      'send_text', 'send_file', 'inbox_list', 'inbox_list', 'inbox_mark_read',
+      'send_text', 'send_file', 'inbox_list', 'inbox_list', 'inbox_mark_read_by_peer',
       'inbox_delete', 'outbox_list', 'outbox_retry', 'save_to', 'save_to_media',
       'pending_share', 'autostart_state', 'autostart_set',
     ],
@@ -51,7 +51,7 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
     { target: 'dev-2', path: '/tmp/a.bin' },
     { peer: null, limit: PAGE, offset: 0 },
     { peer: 'dev-2', limit: 50, offset: 200 },
-    { id: 'b1' },
+    { peer: 'dev-2' },
     { id: 'b1' },
     {},
     { id: 'b1', target: 'dev-2' },

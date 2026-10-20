@@ -43,7 +43,7 @@ export function makeIpc({ invoke, listen }) {
     sendText: (target, body) => invoke('send_text', { target, body }),
     sendFile: (target, path) => invoke('send_file', { target, path }),
     inboxList: (peer = null, limit = PAGE, offset = 0) => invoke('inbox_list', { peer, limit, offset }),
-    inboxMarkRead: (id) => invoke('inbox_mark_read', { id }),
+    inboxMarkReadByPeer: (peer) => invoke('inbox_mark_read_by_peer', { peer }),
     inboxDelete: (id) => invoke('inbox_delete', { id }),
     outboxList: () => invoke('outbox_list', {}),
     outboxRetry: (id, target) => invoke('outbox_retry', { id, target }),

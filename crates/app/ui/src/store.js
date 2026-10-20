@@ -176,20 +176,23 @@ export function createStore(ipc) {
   }
 
   // spec §7 的未读角标要能自己收掉：进入某个会话 = 读完它。
-  // 三条口径：
+  // 四条口径：
   // 1. 面板关着（active=null，M5 起态）不翻已读——角标是「哪个会话有新鲜事」的汇总，自动清零等于抹掉它。
   //    ALL 视图已随径向场景废除：null 不等于任何 hostname，条件天然把「关着」筛掉。
   // 2. 后台动作，失败静默（用户什么都没做，红字是噪音）。
-  // 3. marked 防同一会话内的重复请求；失败不退回——退回后 M4-1 的 select→pull→setInbox
-  //    会在同一个 tick 里再触发一次 watch，等于立刻重试，不是测试意图的「下次状态变化再试」。
-  //    重试的出口是 select：切走再切回清掉 marked，给失败的那条第二次机会。
+  // 3. M4l：一台设备**一次** IPC。marked 只记「这一行已经请求过」，同一 tick 里几行未读合成一发；
+  //    失败不退回 marked——退回后 M4-1 的 select→pull→setInbox 会在同一个 tick 里再触发一次 watch，
+  //    等于立刻重试，不是设计意图。重试的出口是 select：切走再切回清掉 marked，给它们第二次机会。
+  // 4. M2 Task 8 注意 4 说「行的 read 永远以库的回包为准，前端不许自己置 true」——合批之后那条换了形：
+  //    一条 UPDATE 翻 N 行，库不可能再回 N 个 DTO，所以权威换成**那一发 IPC 的成功回执**：
+  //    resolve 之后才翻，reject 一行都不翻。它禁的是「没有确认就谎报已读」，不是「必须拿到行」。
   const marked = new Set()
-  async function markOne(id) {
+  async function markPeer(peer) {
     try {
-      const row = await ipc.inboxMarkRead(id)
-      if (row) S.upsertInbox(state, row)
+      await ipc.inboxMarkReadByPeer(peer)
+      S.markPeerRead(state, peer)
     } catch {
-      // 不退回 marked：重试由下一次 select 清掉 marked 后自然发生。
+      // 不翻本地行：后端没成事时前端不许发明一个已读。
     }
   }
 
@@ -198,11 +201,11 @@ export function createStore(ipc) {
   watch(
     () => state.inbox.filter((r) => !r.read && r.fromHostname === state.active),
     (rows) => {
-      for (const r of rows) {
-        if (marked.has(r.id)) continue
-        marked.add(r.id)
-        void markOne(r.id)
-      }
+      const fresh = rows.filter((r) => !marked.has(r.id))
+      if (fresh.length === 0) return
+      for (const r of fresh) marked.add(r.id)
+      // rows 非空本身就意味着 active 是那台设备（null 匹配不到任何 hostname）。
+      void markPeer(state.active)
     },
   )
 
@@ -301,10 +304,10 @@ export function createStore(ipc) {
     selectPeer: (host, source) => {
       S.setActivePeer(state, host, source)
       // M4-1：切会话时重取列表——事件泵丢一帧（Lagged）后没有别的纠正出口。
-      // setTimeout(0) 延后到宏任务：让 markRead 的 watch 先在同一 tick 跑完，
-      // pull 的 setInbox 不会与它抢着触发 watch（时序冲突会让 markRead 多调一次）。
+      // setTimeout(0) 延后到宏任务：让自动标读的 watch 先在同一 tick 跑完，
+      // pull 的 setInbox 不会与它抢着触发 watch（时序冲突会让标读多调一次）。
       // pull() 静默吞错（裁决 K），不阻塞 UI。
-      // marked.clear() 给失败的那条第二次机会——markOne 失败不再退回 marked（同 tick 立刻重试不是设计意图）。
+      // marked.clear() 给失败的那一发第二次机会——失败不退回 marked（同 tick 立刻重试不是设计意图）。
       marked.clear()
       setTimeout(() => void pull(), 0)
     },
@@ -325,10 +328,6 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.sendFile(target, path))
       if (r.ok && r.value) S.upsertOutbox(state, r.value)
       return r.ok
-    },
-    async markRead(id) {
-      const r = await attempt(() => ipc.inboxMarkRead(id))
-      if (r.ok && r.value) S.upsertInbox(state, r.value)
     },
     async remove(id) {
       const r = await attempt(() => ipc.inboxDelete(id))
