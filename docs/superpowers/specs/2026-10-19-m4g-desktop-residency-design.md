@@ -118,23 +118,41 @@ macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autost
    - `tauri.conf.json` 的 `bundle.active == true`、`targets` 含 `app`、`category`/`shortDescription` 非空、`icon` 含 `icons/icon.icns`；
    - `lib.rs` 的桌面 builder 链上四条注册都在（single-instance / autostart / notification / tray），且**发射通知的调用点数 ≥ 2**（圈子面 + LAN 面，M4e 那条漏平面的教训钉成字节判据）；
    - `capabilities/default.json` 的 permissions 一字未增（防「顺手加个 plugin:default」把权限面放宽）。
-2. **构建门** `scripts/m4/desktop_bundle.sh`：①`cargo test -p app --lib` ②node 离线判据 + 既有四判据复量 ③`npm run build` + `ui_budget.sh` ④`cargo tauri build --features custom-protocol` ⑤产物结构断言（`Contents/MacOS/oschat` 存在且可执行、`Info.plist` 的 `CFBundleIdentifier == com.oschat.app`、`CFBundleIconFile` 指到真实 icns、`Resources` 里内嵌前端产物命中 `/index.html`）⑥读数格（.app 体积、dmg 体积——只抄不判红，照 M3c release 门那三格的口径）。
+2. **构建门** `scripts/m4/desktop_bundle.sh`：①`cargo test -p app --lib` ②node 离线判据 + 既有四判据复量 ③`npm run build` + `ui_budget.sh` ④`cargo tauri build --features custom-protocol` ⑤产物结构断言（`Contents/MacOS/oschat` 存在且可执行、`Info.plist` 的 `CFBundleIdentifier == com.oschat.app`、`CFBundleIconFile` 指到真实 icns、内嵌前端产物命中 `/index.html`——**T6 实测更正：这一发不在 `Resources` 里**，`custom-protocol` 的资源是编进 Mach-O 的，`Contents/Resources/` 只有 `icon.icns`；真实判据是 `strings -a Contents/MacOS/oschat | grep -cF '/index.html'`，首跑命中 6）⑥读数格（.app 体积、dmg 体积——只抄不判红，照 M3c release 门那三格的口径）。
 3. **单测**：`desktop.rs` 四个纯判据 + 文案表 + tray id 表；`commands.rs` 两条自启命令的形态走 `cargo test -p app --lib`。
-4. **肉眼门 U100–U107**（成文于本档 §9，跑真 .app）：✕ 后进程还在且托盘在 / 点 Dock 或托盘唤回原窗不重建 / 二次启动只唤窗不起第二进程 / 两台机互发消息桌面出通知且归属 oschat / 自启开关打开后 `~/Library/LaunchAgents/com.oschat.app.plist` 出现、关掉后消失 / 托盘退出后数据面干净收尾（日志里有 shutdown 那一发，无 panic）。
+4. **肉眼门 U100–U107**（成文于本档 §9，跑真 .app）：✕ 后进程还在且托盘在 / 点 Dock 或托盘唤回原窗不重建 / 二次启动只唤窗不起第二进程 / 两台机互发消息桌面出通知且归属 oschat / 自启开关打开后 `~/Library/LaunchAgents/oschat.plist` 出现、关掉后消失 / 托盘退出后数据面干净收尾（进程消失 + 两口释放 + 无 panic 无收尾失败行；T6 更正：**不看「日志里有 shutdown 那一发」**，`supervisor::shutdown` 成功时不打日志）。
 
 ## 9. 真机/肉眼清单（U 段续号）
 
 - U100 关窗=隐藏：点 ✕，主窗消失但进程仍在（`pgrep -x oschat`——dev 直跑的二进制叫 `app`，这条只在打包产物上判）、Dock 图标**仍在**、托盘在。
+  （T6 判据更正：这张窗的「在不在」**不能用 System Events 的 `count of windows`**——`transparent: true` +
+   `titleBarStyle: "Overlay"` + `macOSPrivateApi: true` 之下它会报 0 而窗口服务器仍报窗在场；且对它做一次
+   `entire contents` 遍历会永久中毒那条 AX 会话（`killall "System Events"` 也不恢复）。
+   可信的取法：`CGWindowListCopyWindowInfo([.optionOnScreenOnly])` 按 pid 过滤 = 窗，
+   `NSRunningApplication.activationPolicy == .regular` = Dock 图标，裸 AX `AXExtrasMenuBar → AXChildren` = 托盘。
+   交通灯按钮的 `name` 是 missing value，只能按 `subrole is "AXCloseButton"` 取。）
   （T2 接线时更正：本档初稿写「Dock 图标消失」是错的。`window.hide()` 只隐藏窗，Dock 图标归 `NSApplication.activationPolicy` 管，
   而这一档不调 `App::set_activation_policy`——留着 regular 才有「点 Dock 唤回」这一条路，也就是 U101 的前提。）
 - U101 唤窗：托盘左键与 Dock 图标各一次，窗口回到前台且**不是**重新加载（会话滚动位置保持）。
+  （T6 读数：两个入口都回到**同一个合成窗编号**，且隐藏前开着的设置浮层在唤回后仍在 DOM 里
+   （`AXButton title='收起'`）——这是「不是重新加载」的自动化等价判据；滚动位置仍是肉眼格。
+   要读到 webview 的 DOM，得先对 App 元素设 `AXManualAccessibility`/`AXEnhancedUserInterface`，
+   WebKit 才把 `AXWebArea` 及以下 vend 出来。）
 - U102 单实例：终端第二次拉起 `open -n oschat.app`，不出现第二个进程，已开窗口被唤到前台。
   （自动半截已在 T2 跑过：第二进程立即退出、没抢走 7444/7445，第一进程日志出现「单实例：第二实例已交出控制权，唤回主窗」。
    置顶与滚动位置仍是肉眼格。）
 - U103 通知（圈子面）：对端发一条文本，桌面收到系统通知，标题=对端显示名、正文=「发来了一条消息」。
 - U104 通知（LAN 面）：同网段设备发来一个文件，通知正文带文件名——这一格专门钉 M4e 那类「只改了一个平面」。
-- U105 自启：设置里打开→`ls ~/Library/LaunchAgents/com.oschat.app.plist` 命中；关掉→文件消失。
-- U106 干净退出：托盘「退出 oschat」→ 日志尾部有收尾那一发、无 panic、plane 端口释放。
+- U105 自启：设置里打开→`ls ~/Library/LaunchAgents/oschat.plist` 命中；关掉→文件消失。
+  （T6 两处更正：①文件名实测是 `oschat.plist`、`Label=oschat`，取自 App 名而不是 bundle identifier；
+   ②这一行只画在**已入圈**分支里（`Scene.vue` 设置浮层 `v-else`），未入圈的机器上根本没有可点的那一下——
+   跑这格要先建/进一个圈子。`ProgramArguments` 抄的是 `.app/Contents/MacOS/oschat`，即登记指向打包产物。）
+- U106 干净退出：托盘「退出 oschat」→ 进程消失、plane 两口释放、日志里没有收尾失败行也没有 panic。
+  （T6 更正：初稿写「日志尾部有收尾那一发」是过强断言——`supervisor::shutdown` 与 `reveal_main_window`、
+   `RunEvent::Reopen` 一样**只在失败时打日志**，成功无行，「日志里没有」不是反证。
+   另一条口径：`kill <pid>`（SIGTERM）绕过 `RunEvent::Exit`，走不到收尾，**不能**当这一格的证据。
+   托盘菜单要**右键**才弹（`show_menu_on_left_click(false)`），且 `AXPress` 在 `AXMenuBarItem` 上不触发
+   `on_tray_icon_event`——要合成真实鼠标事件。）
 - U107 产物可双击：Finder 里双击 `oschat.app` 起来的是内嵌前端（断 devUrl：把 1420 端口空着也能出画面）。
 
 ## 10. 风险与登记
@@ -144,5 +162,9 @@ macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autost
 | target 门失效导致插件泄漏进 Android manifest | §2 的源码依据 + `manifest_checks.mjs` 白名单双保险；本档不重编 APK，若下一档重编，门的红就是这一格的答案 |
 | dev 构建通知归属终端 | §5 写明「归属只在 .app 上判」，U103 必须在打包产物上跑 |
 | 未签名 .app 被 Gatekeeper 拦 | 本机自产自用不受 quarantined 影响；从别处下载才会拦。分发面出界（§1） |
-| 自启登记指向 dev 路径 | 默认关 + 只在 .app 里由用户点头；U105 的 plist 内容要抄 `ProgramArguments` 一格 |
+| 自启登记指向 dev 路径 | 默认关 + 只在 .app 里由用户点头；U105 的 plist 内容要抄 `ProgramArguments` 一格（T6 已抄：指的就是 `.app/Contents/MacOS/oschat`） |
+| 首次 `show()` 自带系统授权框 | 这枚 adhoc 产物从没请求过通知权限，U103/U104 首跑时那一下要点「允许」，否则读到的是「没通知」这个假红。本轮没有第二台设备，这一格未证 |
+| 「下次登录真自启」未证 | T6 只判到 plist 落盘/消失（`Label=oschat`、`RunAtLoad=true`），没注销登录复启 |
 | 大文件 `Range` 续传（spec §7） | 仍是未实现的旧账，与本档无关，继续登记 |
+
+T6 首跑（构建门 + U100–U107 读数 + 判定工具口径）见 `docs/superpowers/m4-desktop-acceptance.md`（2026-10-20）。

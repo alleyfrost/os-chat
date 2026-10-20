@@ -3,6 +3,7 @@
   "productName": "oschat",
   "version": "0.2.0",
   "identifier": "com.oschat.app",
+  "mainBinaryName": "oschat",
   "build": {
     "beforeDevCommand": { "script": "npm run dev", "cwd": "./ui" },
     "devUrl": "http://127.0.0.1:1420",
