@@ -1,0 +1,186 @@
+================================================================
+M4u 现网回归归档 · 2026-10-20（UTC）· 真实公网 hub 双实例
+================================================================
+
+采集器：本轮实跑的是 /tmp/m4u-vps/run_vps_e2e.sh（一次性）；同形态已收进仓
+         scripts/m2/vps_e2e.sh（含本轮查出的三条口径更正，见文末「采集器更正」）。
+         仓内脚本**不是**本轮读数的产生者——文末 RTT 切片那几条命令是我对它产出的
+         serve_a.log 手工跑的，逐条附在原命令位上，可复跑。
+载体：   一台 macOS（arm64）上 OSCHAT_DATA_DIR 隔离的两实例，A=dev-1（圈主 create）、
+         B=dev-2（join），中转走现网 VPS 上的官方 easytier-core，入网走编译期默认的
+         DEFAULT_INTRO_URL（crates/osshare/src/onboard.rs:28），未注入任何 URL 环境变量。
+二进制： target/release/osctl，osctl 0.2.0，构建自 HEAD 19d062a（cargo build --release -p osctl）
+服务侧： ssh root@<VPS> systemctl is-active oschat-hub oschat-intro → active active
+         /usr/local/bin/easytier-core --version → easytier-core 2.7.0-8b7f1f01
+         （与两处钉版一致：crates/osnet/Cargo.toml tag="v2.7.0"、scripts/m1/deploy_vps.sh 派生）
+
+采集纪律（本轮实际做法）：
+  - 匹配码只落 /tmp/m4u-vps/raw/create.out（目录 0700、文件本轮补成 0600），**不进 run.log、不进本档**；
+  - oschat.toml 全程没 cat 过，只按单键 grep（network_name 一行、tcp:// 与 wss:// 各计数）；
+  - 本档里所有 id 是真 uuid（可对照 /tmp 日志），文本正文只在 /tmp 的两实例目录里，未归档；
+  - 两侧数据目录 0700、盘上配置 0600，本轮 ls 复量到。
+
+----------------------------------------------------------------
+0) 前置
+----------------------------------------------------------------
+[14:30:44Z] osctl --version: osctl 0.2.0
+[14:30:44Z] HEAD: 19d062a
+[14:30:45Z] VPS: active active easytier-core 2.7.0-8b7f1f01
+[14:30:45Z] intro 401 探针：HTTP 401（期望 401，未授权且不耗配额）
+
+$ curl -s -o /dev/null -w '%{http_code}' https://oschat.alleyfrost.cn/intro/v1/circles/anyname/roster
+401
+
+----------------------------------------------------------------
+1) 入网：create(dev-1) → join(dev-2)
+----------------------------------------------------------------
+[14:30:45Z] create OK：network_name = "oschat-0caf6db1"（只取这一键）、code: <六位>（已掩码，expires 2026-10-21T14:30:45Z）
+[14:30:45Z] bootstrap_peers 自检：tcp 出口行=1、wss 出口行=1（M1 §6 双出口，443 那条是给 TUN 代理留的活路）
+[14:30:45Z] join OK: joined as dev-2 10.77.0.3
+
+契约行核对：`circle created` / `joined as dev-N <ipv4>` 两条形状都在。
+
+----------------------------------------------------------------
+2) 双 serve --share + 冷启动首拨（生产默认心跳，未注入 OSNET_HB_TICK_MS）
+----------------------------------------------------------------
+[14:30:46Z] 双侧 SHARE ready，耗时 1s
+[14:30:46Z] 冷启动读数：serve 起→A 见 dev-2 online = 1s；→B 见 dev-1 online = 1s
+EVENT 1 dev-2 online
+EVENT 1 dev-1 online
+
+对照 2026-10-11 同形态：1s/1s（同值）。M1 那轮 90s 量级是**冷 NAT 首拨**，两侧已互知后不该复现；
+本轮 1s 是因为 create/join 两步已经把双方的 seen 报给 intro，serve 起来即从 roster 拿到对端。
+
+----------------------------------------------------------------
+3) G1 公网文本互发（双向）
+----------------------------------------------------------------
+[14:30:47Z] G1 A→B delivered 11B，耗时 1s
+[14:30:48Z] G1 B→A delivered 14B，耗时 1s
+
+$ cat g1a.log
+QUEUED 01a159b8-cece-7084-b2fc-c4dd17606a58 text dev-2
+RESULT 01a159b8-cece-7084-b2fc-c4dd17606a58 dev-2 delivered 0 - 11
+$ cat g1b.log
+QUEUED 01a159b8-d2ec-769b-bdea-db4634f0cbbf text dev-1
+RESULT 01a159b8-d2ec-769b-bdea-db4634f0cbbf dev-1 delivered 0 - 14
+$ grep '^RECV' serve_b.log serve_b2.log
+serve_b.log:RECV 1 01a159b8-cece-7084-b2fc-c4dd17606a58 text dev-1 11 -
+serve_b.log:RECV 2 01a159b8-dce1-7693-9f22-64803176f1f1 file dev-1 268435456 src.bin
+serve_b2.log:RECV 1 01a159b8-…（G5 那条，见 §5）
+$ grep '^RECV' serve_a.log
+RECV 1 01a159b8-d2ec-769b-bdea-db4634f0cbbf text dev-2 14 -
+
+长度判据用的是 ${#TXT} 实算（11 / 14 / 10），不是手数字符——上一版采集器手数的 12/16/12 是错的。
+
+----------------------------------------------------------------
+4) G2 公网 256MiB 文件（首拨已热，--wait 1200）
+----------------------------------------------------------------
+[14:30:48Z → 14:43:22Z] delivered 268435456B，耗时 753s ⇒ 356488 B/s ≈ 348.1 KiB/s ≈ 0.34 MiB/s
+（脚本原样把这条打成「0MB/s」：整除截断，见文末「采集器更正」①）
+
+id = 01a159b8-dce1-7693-9f22-64803176f1f1
+sha256 两侧一致：6aafb661fd0ff1a1b27…（截断；全文只在 /tmp 与两实例目录）
+存储布局：blobs/<id>/src.bin（`inbox --path` 的 BLOB 行第 3 列取到的绝对路径，落在 B 侧 0700 目录内）
+OUT sending 进度行数 = 1024（每 256KiB 一条，256MiB ⇒ 恰 1024，与 M2 §5 的进度行判据同形）
+B 侧 RECV 行：RECV 2 <该 id> file dev-1 268435456 src.bin
+
+与 2026-10-11 对照：**同一形态 163s≈1.6 MiB/s → 本轮 753s≈0.34 MiB/s，慢 4.6 倍**。
+这条不是门红（公网耗时无窗口断言，口径同 m2-share-acceptance.md §5），但它必须被分辨成
+「链路」还是「数据面」——见下一条 RTT 切片。
+
+----------------------------------------------------------------
+4b) 传输窗口内的叠加态 RTT（本轮新取证，用来分辨上面那条慢）
+----------------------------------------------------------------
+机制：osnet 的 tick 心跳由字典序小者单侧发起（crates/osnet/src/control.rs:324 is_pinger），
+所以只有 A=dev-1 的 STATE 快照带数值 RTT；B 侧 153 条全是 rtt=-，那是**设计内**而非坏
+（非 pinger 侧要数值走 API ping，control.rs:875；app 面的抽屉 RTT 就是这么拿的）。
+STATE 快照 5s 一打，与 OUT sending 行同序落进同一份 serve_a.log ⇒ 按该 id 首末进度行切段
+就是「传输期间」的采样。
+
+$ grep -n "^OUT 01a159b8-dce1… dev-2 sending " serve_a.log | head -1 / tail -1
+7: / 1180:            ← 窗口 = 第 7..1180 行
+$ sed -n '7,1180p' serve_a.log | grep -oE 'rtt=[0-9]+ms' | … | sort -n
+传输窗口内：样本=150 min=19 p50=83 p90=170 max=1091
+$ sed -n '1180,$p' serve_a.log | … （传输结束后）
+传输结束后：样本=3   min=21 p50=21 max=27
+$ grep -oE 'rtt=[0-9]+ms' serve_a.log | … （全量）
+全量：      样本=153 min=19 p50=82 p90=168 max=1091
+
+读数结论：150 个采样 ≈ 753s ÷ 5s，切片取到了整个传输期间；传输一停，RTT 立刻回到 21–27ms。
+即 **256MiB 这一路把公网叠加态 RTT 抬到 p50=83ms、尾部 1.09s**，0.34 MiB/s 与这个抬升同向。
+本轮据此判「家宽晚峰/VPS 出口拥塞」比「数据面回归」证据更足，但**这是推断不是证明**：
+这一台 Mac 上两实例共用同一物理出口，没有并排的基线（非 easytier 的同链路对比、或第二台机器），
+所以「数据面回归」没被排除，登记进台账边界。
+
+----------------------------------------------------------------
+5) G5 公网补达（本轮把起点做出来，第一次在公网路径上量 online→delivered）
+----------------------------------------------------------------
+2026-10-11 那轮这一步是退化的：B 在 A 判离线（15s）之前回归 ⇒ A 侧既无 offline、也无第二次
+online EVENT ⇒ 「online→delivered」的起点根本不存在，只能打 `0s` + `FATAL: 300s 未见 online(增量)`。
+本轮顺序改成：先 kill B → 等到 A 的 offline EVENT → 再 --wait 0 排队 → 再重启 B。
+
+[14:43:32Z] kill B → A 判 dev-2 offline，耗时 0s
+[14:43:33Z] G5 排队（离线期间 delivered 计数=0，已断言）
+[14:43:36Z] 第二次 dev-2 online 到手（该模式累计 2 条），开始量 online→delivered
+[14:43:37Z] G5 公网读数：online→delivered ≤ 1s（轮询粒度 0.5s，只会低估不会虚高）
+
+$ grep "^OUT <G5 id> dev-2 " serve_a.log
+OUT 01a159b8-… dev-2 queued 1 no-overlay-route -
+OUT 01a159b8-… dev-2 sending 0 - 10
+OUT 01a159b8-… dev-2 delivered 1 - 10
+
+$ cat serve_b2.log
+SHARE ready port=7443
+EVENT 1 dev-1 online
+RECV 1 01a159b8-…（G5 那条） text dev-1 10 -
+EVENT 2 dev-1 offline
+
+⇒ 事件驱动补达（M4-4：路由恢复即冲刷，不等心跳轮询）在**公网路径上**第一次拿到正向读数。
+   ≤5s 那条门仍然只由本地脚本 scripts/m2/integration_local.sh 判定。
+
+----------------------------------------------------------------
+6) 全量计数与清扫
+----------------------------------------------------------------
+$ grep -E '^EVENT' serve_a.log
+EVENT 1 dev-2 online
+EVENT 2 dev-2 offline
+EVENT 3 dev-2 online
+dev-2 online 计数=2；offline 计数=1
+
+$ grep '^STATE dev-2 ' serve_a.log | awk '{print $4}' | sort | uniq -c
+   1 offline
+ 153 online
+
+STORE recovered 负断言（全新目录不该有恢复）：serve_a.log=0、serve_b.log=0、serve_b2.log=0
+A 侧非契约行数=0（1189 行全是 OUT/STATE/EVENT/RESULT/QUEUED/SHARE/RECV；M4n 静默预算在公网长传上守住）
+B 侧非契约行数=0（159 行）
+$ pgrep -f target/release/osctl → 空 ⇒ CLEANUP OK，无残留进程
+[14:43:38Z] M4U VPS E2E PASS
+
+----------------------------------------------------------------
+采集器更正（本轮查出三条口径缺陷，三条已在仓内脚本改掉）
+----------------------------------------------------------------
+① 吞吐整除截断：`$(( 268435456 / 1048576 / G2S ))MB/s` 在 753s 上打成 **0MB/s**。
+   本轮读数没被它骗（用 awk 浮点复算成 348.1 KiB/s），但一个会自己说 0 的采集器不可信；
+   仓内 scripts/m2/vps_e2e.sh 改打 `B/s + KiB/s + MiB/s` 三档。
+② 「暂无数值 RTT 的 STATE 行」是**假阴性**：那条 INFO 在 t=1s 打，而快照 5s 一打，
+   当时必然还没有 STATE 行——它把「还没到采样点」说成了「没有数值 RTT」。
+   仓内脚本改成第 6 步 wait_grep 一条带数值的 STATE 行（找不到才 fail），并顺手把
+   非 pinger 侧的 rtt=- 写成设计内读数而不是缺失。
+③ 附带一条同类坑（改脚本时实测到，已进仓内注释）：`grep -n … | head -1` 在 pipefail 下
+   会让上游 grep 收到 SIGPIPE、退出码 141，把一条本来成立的读数打成假红；
+   仓内抽成 first_line_no/last_line_no 两个逐条兜 `|| true` 的小函数。
+
+----------------------------------------------------------------
+本档证明了什么、没证明什么
+----------------------------------------------------------------
+证明（osctl CLI 载体 · 真实公网 hub 与真实 intro）：
+  入网两契约行、双出口落盘、双侧 SHARE ready、冷启动首拨 1s、G1 双向文本、
+  G2 256MiB 端到端 sha 一致 + 存储布局 + 1024 条进度行、G5 离线期间不送达 +
+  上线后 ≤1s 补达、EVENT 三段全序、STATE 快照 154 条、全新目录无 STORE recovered、
+  清扫无残留。
+没证明：
+  - **.app 与 APK 两个载体**上同一条公网路径（本轮跑的是 osctl CLI，不是打包态）；
+  - Android 侧公网回归（手机本轮仍不可用：adb 0 台、Mac 锁屏）；
+  - 0.34 MiB/s 慢的那半截到底是链路还是数据面——没有并排基线；
+  - 断流续传（G3/G4 那两档不在本采集器里，仍只在本地脚本证明过）。
