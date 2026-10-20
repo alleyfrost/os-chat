@@ -1,10 +1,12 @@
-# M4g — 桌面发布与常驻面 · 验收记录
+# M4g–M4h — 桌面发布、常驻与分享接入面 · 验收记录
 
-日期：2026-10-20 · 分支 `main` · 依据 `specs/2026-10-19-m4g-desktop-residency-design.md`
+日期：2026-10-20 · 分支 `main` · 依据 `specs/2026-10-19-m4g-desktop-residency-design.md`（§0–§5）
+与 `specs/2026-10-20-m4h-macos-share-intake-design.md`（§6 续段）
 
 这一档收的是 **M4g-T6**：`scripts/m4/desktop_bundle.sh` 构建门 + 首次打包产物 + 肉眼门 U100–U107 的实跑读数。
 判据层（`desktop.rs` 四条纯判据 + 文案表 + tray id 表）、接线（关窗即隐藏 / Reopen / 单实例 / 托盘 / 两平面通知发射 /
 自启两条命令）与 bundle 配置在 T1–T5 已提交，由本档的 ①② 两步复量，不在这里重述。
+§6 是 **M4h-T7** 的续段：分享接入面（`oschat://` / `file://` / 托盘剪贴板）的离线门 + U113–U120 实跑读数。
 
 **跑的是打包产物**，不是 `cargo tauri dev`：`open ./oschat.app`（LaunchServices 拉起），日志用
 `open --env RUST_LOG=debug --stdout/--stderr` 收进 `/tmp/m4g-app2.log`。release 默认 filter 是裸 `warn`，
@@ -190,3 +192,122 @@ Info.plist=not bound
 | U105 半截：下次登录真自启 | 没注销登录复验 | 打开自启 → 注销/重启 → 桌面出 `oschat` 进程且 `lsof` 两口在它名下；验完关掉 |
 | 分发签名 | 只 adhoc，`Info.plist=not bound` | Developer ID + notarize 一档（spec 已声明不在范围内） |
 | Android 门复量 | `mainBinaryName` 改动后没重跑 Android 侧门 | 该字段只在桌面路径被读；仍应在下次接手机时随门复量一次 |
+
+---
+
+## 6. M4h 续段（macOS 分享接入面）· 离线门 + U113–U120 实跑
+
+spec：`docs/superpowers/specs/2026-10-20-m4h-macos-share-intake-design.md`（§7 是这一段的清单）。
+
+### 6.0 载体与提交前复量
+
+同一枚打包实例：`target/release/bundle/macos/oschat.app`，`Contents/MacOS/oschat` **49,895,168 B**、
+`Contents/Info.plist` **1,821 B**，两者 mtime 都是 `Oct 20 11:35:32`——构建门
+`bash scripts/m4/desktop_bundle.sh` 在这一版源码上打过 `M4g DESKTOP BUNDLE GATE PASS`。
+
+两份载体日志（都是 `open -a "$APP" --stderr <文件>` 接住的）：
+
+| 日志 | 实例 | 用途 |
+| --- | --- | --- |
+| `/tmp/m4h-plain2.log` | pid **47590**（热启动段） | U113 / U115 / U116 / U117 / U119 / U120 |
+| `/tmp/m4h-run3.log` | pid **59493**（U114 冷启动那一发） | 冷启动 + 载体复量 |
+
+「stderr 真的接到了文件」这条不必靠推断：`lsof -p 47590` 里那一行是 `2u /private/tmp/m4h-plain2.log`。
+
+提交前同轮重跑的三门：`node --test test/*.test.js` **339/339**；`cargo test -p app --lib`
+**125 passed / 0 failed**；十文件离线判据 **26 条读数、rc=0**（比 M4g 那档多一条，多的正是 ⑰）。
+
+### 6.1 判据 ⑰：桌面日志的载体——实跑读出来的两条缺陷
+
+U117 那一发在修之前**读不到**，顺着这条往下挖出两格，都落了码、都各有红测：
+
+| 缺陷 | 根因（读实的，不是猜的） | 修法 | 在产物上的证据 |
+| --- | --- | --- | --- |
+| 桌面 subscriber 的 writer 是 stdout | `tracing_subscriber::fmt()` 默认 `make_writer: io::stdout`；GUI 启动路径（Finder 双击 / `open` / 自启）下这个进程的 fd1 就是 `/dev/null` ⇒ 一条日志都不落，而「拒绝面没留痕」与「深链根本没进来」在日志里同形 | `.with_writer(std::io::stderr)`（判形状不判 filter：级别是用户可覆盖的面，writer 不是） | 修后 `lsof` 那行 `2u → 文件`；两份日志 1,028 / 395 行；⑯ 那枚固定事件名在文件里命中 3 次（U117 三条腿各一条） |
+| 每一行裹着 ANSI 转义码 | 载体修好才看得见。`with_ansi` 的默认只看 cargo feature 与 `NO_COLOR`、**不看 writer 是不是终端**（tracing-subscriber 0.3.23 `impl Default for Layer`），而这一档的载体就是给人读的文件 | `.with_ansi(false)`（Android 那一支早就有，桌面补齐） | 修前 356 行里 **344 行**带转义码；修后两份日志 **0 行**（`grep -cF` 打 `ESC[` 计数） |
+
+两条都走 TDD：先加红测（writer 不是 stderr 判红、`with_ansi(false)` 缺席判红、整块缺席判红），
+观察到 `actual: 0 / expected: 1` 那种失败，再落判据与生产码。门里读数目本身也是判据——25→26。
+
+### 6.2 环境阻塞：屏锁把界面那一半整段挡在外面
+
+`ioreg` 的 `IOConsoleUsers` 里 **`CGSSessionScreenIsLocked=Yes`**（`CGSSessionScreenLockedTime=1792467526`）。
+同场四条症状一起出现：
+
+- oschat 的 DOM：`AXWindows count=1`，那一格 `role=**AXApplication**`（不是 `AXWindow`），遍历命中 **0** 个元素；
+- 对 App 元素写 `AXManualAccessibility` 返回 **-25205**（attributeUnsupported）、`AXEnhancedUserInterface` 返回 **-25208**（notImplemented）；
+- 托盘项本身读得到（`AXExtrasMenuBar` 那项 frame=`(909.0,4.5)+(36.0x24.0)`、中心 `(927,16.5)`），但合成右键后仍弹不开：children 里没有 `AXMenu`；
+- `screencapture -x` 与 `screencapture -l<win>` 分别报 `could not create image from display` / `could not create image from window`。
+
+「是屏锁还是这枚产物坏了」这条不能靠说，用同一支探针、同一场会话跑了第三方 App——形状一模一样：
+Finder `AXWindows count=2`、那一格 `role=AXApplication`；Google Chrome `count=1`、同样 `role=AXApplication`。
+⇒ 界面那一半（弹层、文件名与大小、菜单三项、剪贴板两发）本轮一律记 **环境阻塞（≠ PASS ≠ FAIL）**，
+不拿「进程起来了、日志没报错」冒充它过了。对照：同一条判据链在 §1/§2（09:0x，未锁屏）是能读到
+`AX窗口 role=AXWindow` 与 `AXWebArea 'oschat'` 的。
+
+### 6.3 U113–U120 · 实跑读数（每条写明读到了哪半截）
+
+sentinel 用 `M4HV2SENT9k3`；下面所有「命中」都是 `grep -cF` 的**固定事件名/哨兵计数**，不是新增行数
+（release 的 warn 噪音约 2 行/s，行数不能当命中数用）。
+
+- **U113 深链文本** `open "oschat://send?text=M4HV2SENT9k3"` — **交付门半截 PASS / 弹层半截 环境阻塞**
+  读数：pid 47590 存活；这一段新增 5 行，`接入面没收下这一发` 命中 **0**、哨兵命中 **0**。
+  口径：接受与拒绝在日志里就靠那枚固定事件名区分（拒绝必发一条，接受一个字都不打，§3.1）。
+  所以 0 命中读作「这一发没走 Ignore 一支」，**不等于**「弹层出现了」。
+- **U115 打开方式** `open -a "$APP" /tmp/m4h-u115.txt`（该文件 **73 B**）— 同上：新增 5 行、忽略名 0、哨兵 0；弹层里的文件名与大小 环境阻塞。
+- **U116 `oschat://open`** — 新增 5 行、忽略名 **0**（这一支本就不该产生接入面痕迹，确实没产生）；
+  「只唤窗、不弹层」两半都 环境阻塞：隐藏态的窗仍被窗口服务器列出（`oschat` 合成窗 count 恒 1，区分不了）。
+- **U117 拒绝面** — **三条形状各产一条固定事件名**：
+
+  | 腿 | 命令 | 新增行 | `接入面没收下这一发` |
+  | --- | --- | --- | --- |
+  | U117a | `open "oschat://nosuch?text=M4HV2SENT9k3"` | 6 | 1 |
+  | U117b | `open "oschat://send?path=/tmp"`（目录） | 6 | 1 |
+  | U117c | `open "oschat://send"`（空） | 6 | 1 |
+
+  每条比接受腿多出的正好 1 行就是那一发 warn；U117a 把哨兵带进了 URL，日志里哨兵仍 0 命中
+  ⇒ 拒绝面也没把 URL 的任何片段抄进日志。「界面无变化」半截 环境阻塞。
+- **U118 托盘剪贴板** — **整条 环境阻塞**（屏锁下菜单弹不开，见 §6.2）。它同时是 U119 第二个正对照的来源。
+- **U119 隐私实测** — `bash scripts/m4/intake_privacy_probe.sh /tmp/m4h-plain2.log M4HV2SENT9k3 接入面没收下这一发`：
+  `① sentinel 命中 0 次（日志 989 行）` + `② 固定事件名「接入面没收下这一发」命中 3 次` +
+  `M4h PRIVACY PROBE PASS`，rc=0。（989 行是跑探针那一刻的量，同一份文件后来涨到 1,028 行——载体一直在长。）
+  另取三条活凭证做同源复量，先断言取到值再用（`secret`=20、`device_token`=32、`network_name`=15，只报计数）：
+  plain2（1,028 行）与 run3（395 行）各 **0 / 0 / 0**。
+  缺的半截：第二个正对照 `桌面剪贴板是空的` 命中 **0**——它只能由 U118 那一发产生。这一格读作
+  **正对照缺席（环境阻塞）**，不读作 PASS：探针脚本对 0 命中本来就判红，本轮是靠只传一条名字才过的。
+- **U120 不自动发** — **PASS**（这一条不需要屏）：`sqlite3 -readonly` 数 `data.sqlite`，
+  跑序列前 `outbox=15 inbox=7`，六条腿 + 冷启动全跑完后仍 `outbox=15 inbox=7`
+  ⇒ 没有哪条接入面自己调了 `sendText`。
+- **U114 深链冷启动**（先 `kill -TERM 47590` 退出，再 `open -a "$APP" --stderr /tmp/m4h-run3.log "oschat://send?text=M4HV2SENT9k3"`）
+  — **交付门半截 PASS / 弹层半截 环境阻塞**：新 pid **59493** 由这一发 URL 生出（进程起来这一条成立），
+  run3 里忽略名 **0**、哨兵 **0**、ANSI **0**、`ERROR` **0**、`panic` **0**，`7445` LISTEN=1、`7444`=1。
+  注：TERM 是探针路径，不是用户路径（用户路径是托盘「退出 oschat」，屏锁下弹不开）。
+
+### 6.4 本档带回的 spec 更正
+
+1. **§3.2 判据 ⑯ 那句「Ignore 那一发是接入面在日志里唯一的痕迹」需要一个载体才成立**：writer 若还是 stdout，
+   这条痕迹与「深链根本没进来」同形。⑰ 就是为此而立的格（已在 `desktop_residency_checks.mjs` 头写全）。
+2. **U113–U116 的「弹层出现」这一半，取证前提是「会话解锁」**，不是「app 在跑」：屏锁会话里
+   **所有** App 的窗在 AX 上都退化成 `role=AXApplication`（§6.2 跑了 Finder/Chrome 做对照）。清单该把这一条写进依赖，
+   免得下一轮把它读成缺陷。
+3. **U116「只唤窗、不弹层」不能靠 `CGWindowList` 的 count 判**：M4g-T2 关窗即隐藏之后，隐藏态的窗仍被列出
+   （实测 count 恒 1）。要么读 DOM，要么承认这一格是肉眼格。
+
+### 6.5 一条裁决：不给「接受面」加固定事件名
+
+屏锁把弹层六格全挡住之后，本轮考虑过在 `deliver_intake` 的接受那一支也补一枚内容无关的 warn
+（那样冷启动那一发就能在日志里拿到正对照）。**裁决：不加。** 理由三条，都记在这儿免得下次再议：
+① §3.1 第一条纪律的落点正是「接受的那一支什么都不留」，加一行是把设计改成取证工具；
+② 它换不来弹层——只换来得知「交付门收下了」，而那一格已有离线判据（`platform.rs:332` 两发都在）与红测；
+③ 界面读不到是硬件会话状态（屏幕锁着，探针不能代解），不是代码缺口。
+若下一档仍受屏锁阻塞，再单开一档判这件事。
+
+### 6.6 未证边界（M4h，登记不在本档修）
+
+| 项 | 缺什么 | 下一档怎么跑 |
+| --- | --- | --- |
+| 弹层六格（U113/U115/U116/U117 的界面半截 + U118 整条 + U114 的弹层半截） | **会话解锁**（本机屏幕锁着；`AXManualAccessibility` 写不进去，托盘菜单弹不开） | 屏解后按 §6.3 同一批腿重跑 `/tmp/m4h_sheet.swift`：接受腿读 `needle 命中节点≥1`、U115 读文件名+大小、U118 读菜单第三项与空剪贴板那一发，再跑 U119 补上 `桌面剪贴板是空的` 那个正对照 |
+| U114 挂起槽的下游 | 「进程被这一发生出 + 没走 Ignore」已读；「槽里的 payload 被 `take_pending_share` 取走并渲染成弹层」没读 | 同上；这一格专钉 spec §7 表里「`Opened` 早于 `setup`」那行排序不确定 |
+| U116 的「不弹层」 | 隐藏态与可见态在窗口服务器里同形（count 恒 1） | 屏解后读 DOM：`oschat://open` 之后 `取消按钮=0 发送给按钮=0`，而 `oschat://send?text=` 之后各 1 |
+| 接受面在日志里没有正对照 | 不是缺陷，是 §3.1 的设计（见 §6.5 裁决） | 需要时单开一档判「要不要留一枚固定事件名」 |
+| release 的 warn 噪音 | 载体修好后才看得见量：约 2 行/s（61 行/11 s；六条腿各 18 s 里新增 5–6 行），全是 easytier 的 warn | 不是缺陷；但归档口径要留一句：**新增行数不是命中数** |
