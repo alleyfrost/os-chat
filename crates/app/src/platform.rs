@@ -353,7 +353,7 @@ pub fn deliver_intake(handle: &AppHandle, intake: crate::desktop::Intake) {
 /// `NSPasteboard` 的类方法按 AppKit 文档也是主线程面。
 #[cfg(target_os = "macos")]
 pub fn clipboard_text() -> Option<String> {
-    // 这两个方法在 objc2 的 `extern_methods!` 里（`NSPasteboard.rs:322-326`、`:468-470`），
+    // 这两个方法在 objc2-app-kit 的 `extern_methods!` 里（`NSPasteboard.rs`），
     // 是 `unsafe fn`：唯一的实际约束就是上面那句主线程。`MainThreadMarker` 这一版 API 不要。
     unsafe {
         let board = objc2_app_kit::NSPasteboard::generalPasteboard();

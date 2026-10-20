@@ -81,6 +81,9 @@
 三条纪律：
 - **不解释内容、不落日志**（沿用 `commands.rs:521-522` 那句「分享内容不进日志」）。`Ignore` 的 warn 行
   里不许出现 URL 的任何片段——文本可能就是用户刚复制的密码。
+  这条纪律的落点是常量形状：`desktop::INTAKE_IGNORED`（与 `CLIPBOARD_EMPTY` 同族）是 `&'static str`
+  且**内部不含 `{`**，单测 `fixed_intake_log_names_cannot_carry_content` 钉住这一格——
+  没有插值位，内容就结构上进不去，不依赖调用点自觉。
 - **不设文本长度门**。帧界 64 KB 的单源在 `osshare-proto/src/lib.rs:4 MAX_FRAME_LEN`，
   超界由既有发送路径回人话；intake 再判一次就是第二个真值来源。
 - 一次 `Opened` 给多个 URL（多选文件「打开方式」）→ 逐个解析后**合并成一条 payload**（files 数组，text 取第一条非空），
@@ -91,11 +94,19 @@
 
 ### 3.2 交付通路（一条门，两处落）
 
-`desktop::intake_deliver(&AppHandle, Intake)`：
+`platform::deliver_intake(&AppHandle, Intake)`（落码时定在 `platform.rs` 而不是 `desktop::`：
+本仓的分层纪律是「判据与文案表在 `desktop.rs`（纯），动作在 `platform.rs`/`lib.rs`（接线）」，
+这道门要碰 `AppHandle`、写槽、发事件，属于接线层。§5.2 的那条判据因此被拆成两档——
+⑩「`Opened` 分支在 macos cfg 下且把 urls 交给 `intake_from_urls` + `deliver_intake`」与
+⑪「`deliver_intake` 体内两发动作都在」，合起来才是本节这一条「同时有写槽与发事件」）：
 
 1. `Reveal` → 已有的 `reveal_main_window`。
-2. `Payload` → **先写挂起槽，再发事件**（顺序不能反：反了就有「事件已发、槽还空」的丢帧窗口）：
-   - 槽是 `platform.rs` 里的**进程级 static**（`OnceLock<Mutex<Option<Value>>>`），不是 managed state。
+2. `Ignore` → 只打 `desktop::INTAKE_IGNORED`（§3.1 那条纪律的日志落点；不交付、不解释内容）。
+   这一支原来是 `=> {}`，于是 U117 后半句「日志里只有固定事件名」没有载体——
+   「深链被拒」与「深链根本没到」在日志里读起来一模一样。
+3. `Payload` → **先写挂起槽，再发事件**（顺序不能反：反了就有「事件已发、槽还空」的丢帧窗口）：
+   - 槽是 `platform.rs` 里的**进程级 static**（`static DESKTOP_SHARE: Mutex<Option<Value>>`，
+     顶层 `static` 初始化器支持 `Mutex::new`，不需要 `OnceLock` 包一层），不是 managed state。
      §2.1 读实的两条理由：① `Opened` 可能早于 `setup`（`setup` 挂在 `Ready` 上），那一刻 managed state 还没装；
      ② 即便晚于 `setup`，`emit` 到的是 webview，而前端的 `EV_SHARE` 订阅要等 JS 跑起来才有——
      冷启动点开 URL 时这两格都可能是空的。static 槽不依赖 `AppHandle` 的任何一面，所以两头都兜得住。
@@ -103,8 +114,9 @@
      前端 `pendingShare()` 与 `EV_SHARE` 订阅都接到 `shareArrived`，谁先到谁生效；
      槽是「取即清」（`take_pending_share` 一次性），不会与前端的订阅重复弹层。
 
-`take_pending_share` 的桌面 stub（`platform.rs:299-302` 恒回 None，注释写着「桌面没有这一发」）
-改为读真槽、取即清——那条注释随之作废，必须一起改（假话注释是本档红线）。
+`take_pending_share` 原来是桌面 stub（恒回 None，注释写着「桌面没有这一发」）——
+已改为读真槽、取即清，那条注释一并作废（假话注释是本档红线）。本档不写行号：
+这几份文件在后续切片里还要动，钉行号只制造无意义 diff——离线判据同理，行号只当读数打印，不作断言。
 
 Android 分支一字不动：`run_mobile_plugin` 那一条与 static 槽互不相干，两条 stub 的 cfg 边界保持原样。
 
@@ -128,7 +140,8 @@ Android 分支一字不动：`run_mobile_plugin` 那一条与 static 槽互不�
 （剪贴板项排在中间，退出仍排最后——这是 macOS 菜单的通用形状，不改）。
 
 `TrayAction` 多一支 `Clipboard`。`lib.rs` 的 `on_menu_event` 分发里：读 `NSPasteboard` 的
-`NSPasteboardTypeString` → 空/全空白 → 只唤窗并打固定事件名 `桌面剪贴板是空的`（人话单源仍在 `desktop.rs`）；
+`NSPasteboardTypeString` → 空/全空白 → 只唤窗并打固定事件名 `desktop::CLIPBOARD_EMPTY`（值就是「桌面剪贴板是空的」，
+人话单源仍在 `desktop.rs`）；
 有文本 → `Intake::Payload{text}` 走 §3.2 同一条门。**不做「直接发给某设备」**：
 目标必须由用户在弹层上点定（M3c 不变量），而且静态托盘菜单里塞设备名意味着每次 roster 变动都要重造菜单，
 那是用一份会过期的缓存换一次点击——不值。
@@ -159,28 +172,55 @@ Android 分支一字不动：`run_mobile_plugin` 那一条与 static 槽互不�
 
 1. **单测**（`cargo test -p app --lib`）：§3.1 语法表逐行（含 pct 解码、path 不是普通文件、
    多 URL 合并、`oschat://open` 只 Reveal）；`tray_menu_items()` 三条与 id 表；`TrayAction` 认不出的 id 仍 Ignore。
-2. **离线静态判据**（`scripts/m4/desktop_residency_checks.mjs`，SCHEMA 升一号）加四条：
-   - lib.rs 的 `Opened` 分支在 `#[cfg(target_os = "macos")]` 下，且体内**同时**有写槽与发事件两发调用；
-   - `crates/app/Info.plist` 存在、含 `oschat` scheme、`LSHandlerRank` 是 `Alternate`；
-   - 桌面 `take_pending_share` 不再是恒 `None` 的 stub（体内要有槽）；
-   - 托盘项数 = 3，且 `share:arrived` 事件名在 Rust 与 `ipc.js` 两边逐字同（M4g 那条「两个平面一处都不能漏」的同类判据）。
+2. **离线静态判据**（`scripts/m4/desktop_residency_checks.mjs`，SCHEMA 升一号）：本节原写「加四条」，
+   落码是**七条**（编号接 M4g 的 ①–⑨，即 ⑩–⑯；读数的**条数本身**是判据——`node --test` 里钉住
+   「全绿时正好 25 条读数」，少一条说明那一档没跑）：
+   - ⑩ lib.rs 的 `Opened` 分支每一处都在 `#[cfg(target_os = "macos")]` 下，且紧邻体内把 `urls`
+     同时交给 `desktop::intake_from_urls` 与 `platform::deliver_intake`；
+   - ⑪ 桌面 `deliver_intake` 体内两发动作都在：`stash_desktop_share(` 与 `emit_event(` + `EV_SHARE`
+     （§3.2 那一条拆成的另一半；**先后**判不了——那要读两条语句的顺序，所以顺序钉在代码注释里）；
+   - ⑯ 桌面 `deliver_intake` 的 `Intake::Ignore` 一支要有 `tracing::warn!` 且引用 `desktop::INTAKE_IGNORED`
+     常量（现拼字符串判红——现拼就是第二张表，与 `notify_copy` 同一条纪律）；
+   - ⑫ 桌面 `take_pending_share` 体内真读那个槽（要有 `take_desktop_share(`）；
+   - ⑬ `tray_menu_items()` 表里正好三项；
+   - ⑭ `crates/app/Info.plist` 的 `CFBundleURLSchemes` 含 `desktop::INTAKE_SCHEME` **按字节比**
+     （不是「含 oschat」：声明面写 oschat、判据面写 oschat-x 也能过「含」），且 `LSHandlerRank=Alternate`；
+     这条读 plist 原文——XML 里没有 Rust 的注释/字符串规则，拿代码扫描器扫它是假读数；
+   - ⑮ `EV_SHARE` 事件名在 `supervisor.rs` 与 `ui/src/ipc.js` 两边**逐字同**。
+   被扫文件从 M4g 的八份加到十份（补 `desktop.rs`、`Info.plist`、`ipc.js`）。
 3. **前端单测**（`node --test`）：`EV_SHARE` 常量、订阅接线、`offersShareIntake(platform)` 判据（android+macos 给，
    windows/linux 暂不给——没有注册面就没有挂起槽），冷启动那条门的平台判据从 `=== 'android'` 换成纯函数。
-4. **构建门**（`scripts/m4/desktop_bundle.sh` ⑤ 产物断言加两格）：
-   `plutil -extract CFBundleURLTypes… ` 或 `PlistBuddy Print` 读出 `oschat`、`CFBundleDocumentTypes` 读出一条；
+   离线判据的回归测试同步加了三档 red-by-construction（⑯ 不打 warn / ⑯ 现拼文案 / ⑪–⑯ 整支缺席），
+   每档合成后**只**产出一条 fail。
+4. **构建门**（`scripts/m4/desktop_bundle.sh` ⑤ 产物断言加两格）：读的是**产物里那份**
+   `Contents/Info.plist`（⑭ 绑的是源码 plist，这两格才回答「tauri-cli 到底合没合进 .app」）。
+   落地形状：`plutil -extract CFBundleURLTypes json -o -` 里 `"oschat"` 命中数 > 0、
+   `CFBundleDocumentTypes json` 里 `"Alternate"` 命中数 > 0。
+   两处偏离 spec 原话的理由：`raw` 提不了数组/字典，只能用 `json`；计数用 `grep -cF … || true` 而不是
+   `grep -q`（`pipefail` 下 `grep -q` 会因 SIGPIPE 返回 141，是永久假红）。
    既有四判据与 UI 预算复量照跑。
-5. **隐私实测**（新）：深链带一个唯一 sentinel 串 → 跑完取证后 `grep -c <sentinel>` 在 app 日志里必须 = 0；
-   同一条对托盘剪贴板文本再判一次。这条把「内容不进日志」从注释变成读数。
+5. **隐私实测**（新，`scripts/m4/intake_privacy_probe.sh <日志> <sentinel> [固定事件名…]`）：
+   深链带一个唯一 sentinel 串 → 跑完取证后 sentinel 命中数必须 = 0；同一条对托盘剪贴板文本再判一次。
+   第二条腿是**正对照**：每个固定事件名命中数必须 ≥ 1——没有它，那个 0 只能读成「那一发没跑过」。
+   探针自己遵守同一条纪律：判红只印行号（`grep -nF … | cut -d: -f1`），不抄日志原文。
+   这条把「内容不进日志」从注释变成读数；它不在构建门里（构建门只产产物，驱动不了 app），
+   捕获载体是 `open target/release/bundle/macos/oschat.app --stderr <日志>`。
 
 ## 6. 切片
 
 - **T1**：`desktop.rs` 语法表 + `Intake` + 托盘三项与 `TrayAction::Clipboard`（TDD，纯函数）。
-- **T2**：`platform.rs` static 槽 + 桌面 `take_pending_share` 真值 + `intake_deliver`（含那条 stub 注释的作废改写）。
+- **T2**：`platform.rs` static 槽 + 桌面 `take_pending_share` 真值 + `deliver_intake`（含那条 stub 注释的作废改写）。
 - **T3**：`crates/app/Info.plist` + lib.rs `RunEvent::Opened` 接线。
-- **T4**：`NSPasteboard` 读（Cargo.toml 加 `objc2`/`objc2-app-kit`/`objc2-foundation` target deps，
-  版本 = 锁里已有的 0.6.5/0.3.2/0.3.2）+ 托盘项接线。
+- **T4**：`NSPasteboard` 读 + 托盘项接线。
+  依赖实测只加了**一条**：`[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`
+  里的 `objc2-app-kit = 0.3.2`（`default-features = false, features = ["std", "NSPasteboard"]`）。
+  本节原话要的三个 crate 是多余的：`generalPasteboard()` 与 `stringForType()` 就在 `objc2-app-kit` 的
+  `extern_methods!` 里（`NSPasteboard.rs`），`objc2` 与 `objc2-foundation`
+  由它传递依赖带进来，直接写路径即可；手写 `extern "C" msgSend` 更不必（sels 是 static，签名要自己维护）。
 - **T5**：前端 `EV_SHARE` + 订阅 + `offersShareIntake` 纯函数 + 四处单测。
-- **T6**：离线判据 + 构建门产物断言 + 隐私实测。
+- **T6**：离线判据 ⑩–⑯（七条，SCHEMA 2→3）+ 构建门 ② 补到十份文件、⑤ 加产物 plist 两格 + 隐私探针脚本。
+  实现期发现的 spec/代码缺口就在这一档补的：`deliver_intake` 的 `Ignore` 一支原本是 `=> {}`，
+  与 §3.1 第三条纪律和 U117 的判据都不符，于是新增 `desktop::INTAKE_IGNORED` 与判据 ⑯（见 §3.2 第 2 点）。
 - **T7**：`.app` 重编实跑 U113–U120 + 归档续段（写进 `docs/superpowers/m4-desktop-acceptance.md`）。
 
 ## 7. 肉眼/实测清单（U 段续号，接 M5c 的 U112）
@@ -189,9 +229,14 @@ Android 分支一字不动：`run_mobile_plugin` 那一条与 static 槽互不�
 - U114 深链冷启动：先退出 app 再 `open "oschat://send?text=…"` → 进程起来、弹层带着那一发（挂起槽这条路）。
 - U115 打开方式：`open -a oschat.app <某文件>` → 弹层显示文件名与大小。
 - U116 `oschat://open`：只唤窗，不弹层。
-- U117 拒绝面：`open "oschat://nosuch?text=x"` 与 `path=` 指向目录 → 界面无变化，日志里只有固定事件名。
+- U117 拒绝面：`open "oschat://nosuch?text=x"` 与 `path=` 指向目录 → 界面无变化，日志里只有固定事件名
+  （`desktop::INTAKE_IGNORED`，判据 ⑯ 保证它一定打得出来）。
 - U118 托盘剪贴板：复制一段文本 → 托盘点第三项 → 弹层带文本；复制为空（清空剪贴板）→ 只唤窗 + 那句人话。
-- U119 隐私：U113/U118 之后 `grep -c <sentinel>` 在日志中 = 0。
+- U119 隐私：把 U113–U118 写进**同一份**日志（`open --stderr` 追加），跑
+  `scripts/m4/intake_privacy_probe.sh <日志> <sentinel> 接入面没收下这一发 桌面剪贴板是空的`
+  ——sentinel 命中数必须 = 0（那串在深链文本与剪贴板文本里各出现过一次）；
+  两个固定事件名各 ≥1 是正对照，它们来自 U117 的拒绝面与 U118 的空剪贴板那两发，
+  没有这两发就不该在同一份日志里跑探针。
 - U120 不自动发：以上任何一条之后，outbox 里没有新行（`sendText` 没被自动调过）。
 
 ## 8. 风险与登记
