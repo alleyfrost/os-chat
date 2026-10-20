@@ -461,3 +461,46 @@ sha 前 16 `eecbc8cd11c689b3`；Gradle 今天没重跑合并，这枚 manifest �
 **为什么这发 APK 早于 `cb1a806` 仍然算数**：那条修复整块在 `#[cfg(not(target_os = "android"))]` 的
 `deliver_intake` 里，Android 字节面一行没变——上面那五个「Android=0」的计数就是这件事的读数，
 不必为本档破一次「只重编一次桌面产物」的规矩去重编 APK。
+
+### 7.6 装机载体换成 13:06 那发（带 M4j）+ §7.5 的两处口径更正
+
+M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动的是 `osshare::onboard`，这条编译面
+**两端共用**，所以 M4i-C 装机改用其后重编的那发产物：
+
+- `app-universal-debug.apk` **1,290,473,292 B** / mtime `Oct 20 13:06:37` /
+  sha256 `a4dad3b3d90707d5e52b6556afcaf339699146dec59d07e86a6de5b609fdbc70`；
+- 包内 `lib/arm64-v8a/libapp.so` **652,401,864 B** / sha256 `7b7a78809578dbaa184560dc949ede6a51679c404371bc4ff1b663ef6b2ece8f`，
+  与 `target/aarch64-linux-android/debug/libapp.so`（mtime `13:06:28`）**逐字同** ⇒ 读的还是产物里那份；
+- `bash scripts/m3/android_apk.sh` 五步全绿（同一发日志尾：`M3 APK GATE PASS`）。
+
+§7.5 那批发 12:07 的读数就此只作为「Android 字节面没被桌面改动带跑」的历史对照，**不是要装上去的那件**。
+
+新载体上重跑同一把尺子（UTF-8 字节计数，非 `strings`）：
+
+| 字面量 | 桌面 `.app`（12:20 那发） | Android `libapp.so`（13:06 这发） |
+| --- | --- | --- |
+| `接入面没收下这一发` / `桌面剪贴板是空的` / `发送剪贴板文本到 oschat` | 1 / 1 / 1 | **0 / 0 / 0** |
+| `oschat-tray` / `oschat-tray-clipboard` | 4 / 1 | **0 / 0** |
+| `匹配码要正好 6 位数字，请核对后重试`（M4j-T2） | 0 | **2** |
+| `设备名不能是空的或只有空格与不可见字符，请换一个名字再试`（M4k，`e14c48a` 在 13:06 之后） | 0 | **0** |
+
+最后两行是这发载体的**新鲜度判据**：M4j 那句在里面、M4k 那句不在 ⇒ 「13:06 = 带 M4j、不带 M4k」
+不是叙述，是数出来的。装机那一轮因此验得到 U8-③ 的新文案，验不到 M4k 那句（它要下一次重编才上机）。
+
+两处口径更正（§7.5 自己写的）：
+
+1. **`开机自启` Android=1 与「两端共用的文案表」无关**。那一枚来自 `desktop.rs:115` 的
+   `AUTOSTART_DESKTOP_ONLY`，只在 `platform.rs:191` 的 `#[cfg(target_os = "android")]` 分支里用；
+   桌面侧的自启文案是 `desktop.rs:102` 那一族（说「自启」不说「开机自启」）。四个计数把这件事钉死：
+   `自启` 桌面 4 / Android 1，`开机自启` 桌面 **0** / Android 1，`这台设备不提供开机自启` 桌面 **0** / Android 1，
+   `没有落账` 桌面 1 / Android **0**——Android 那一枚 `自启` 就是那句 Android-only 文案本身，不多不少。
+   旧括注把这条说成了共用，读数和结论都对，解释错了。
+2. **字节计数只看得见 Rust 侧字面量，看不见 UI 文案**：dist 资源在产物里不是原文。实测
+   `__oschatShare` 在 `crates/app/ui/dist/assets/index-B_hxUXrp.js` 里 1 次、在桌面二进制里 **0 次**，
+   而 asset 键 `/index.html` 在同一二进制里 6 次——键名可读、内容不可读。所以这张表**不能**用来判
+   「某句界面话在不在包里」；界面文案的上机证据只能来自真机读数（U 序列），不是来自这里。
+   本节上面那两行用的是 Rust 常量（`onboard.rs` 的 `BAD_CODE_COPY` 与 `friendly_error` 那一行），恰好可读。
+
+装机状态（13:18 复量）：`dumpsys trust` 仍 `deviceLocked=1`、`dumpsys window policy` 仍
+`screenState=SCREEN_STATE_ON` ⇒ §7.4 第一行的环境阻塞照旧，等人工解锁后
+`adb install -r -t -g` 这发 13:06 的产物。
