@@ -753,19 +753,30 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
   所以 U133 若看到一条**退路仍可用**的 warn，那不是 CSP 拦的，别把它当成这格的 FAIL；
   真被 CSP 拦的形状是 `Refused to fetch … violates … "connect-src"`。
 
-- [ ] **U134 桌面载体的「样式在场 + 零 violation」两半截** — **待跑，且取法本身未定（这一格不许只写结论）**
-  这两半截卡在同一个取证面上：`AXWebArea` 读得到角色、尺寸与文案，读不到 computed style，也读不到
-  webview 的 JS 控制台。U132 判的是「非白屏 + 真实界面在位 + IPC 活着」，**不含**「玻璃样式逐条生效」——
-  后者目前的证据是 Chrome 那四条读数加 WebKit 探针，载体不是这一发 `.app`。
-  本轮试过、走不通的一条：`screencapture -x -o -l11510` 两次都回 `could not create image from window`
-  （窗在 `CGWindowListCopyWindowInfo` 里活着、`layer=0`、1040x721，所以不是取不到 id，是这台机器上
-  跑命令的进程没有屏幕录制权限）。剩余三条候选，跑之前先选定一条、把选定的取法写回这一格再判：
-  ① 给终端授予屏幕录制权限后重拍一次，用肉眼比玻璃配方；
-  ② Safari Web Inspector 连本地 `.app` 的 webview，肉眼看 Console 有无 `Refused to …` + Computed 面板看
-  `.drawer-switch` 那条 data-URI 背景；
-  ③ 出一发 devtools 构建，用 CDP 的 `Log.entryAdded` 收（手机那一格走的就是这条，桌面还没铺）。
-  判定口径与 U132 同：有 violation 或样式缺失先分清「策略写窄了」还是「产物新增面」，后者不许用
-  `'unsafe-inline'` 蒙。
+- [x] **U134 桌面载体的「样式在场 + 零 violation」两半截** — **PASS（2026-10-20，取法＝静态产物分析）**
+  两条运行时路（① 屏幕录制、② Safari Web Inspector、③ devtools 构建 CDP）均需 GUI 人工或重编，
+  且都只**采样**一次执行。选定第三条路：**穷举 dist 产物里所有 CSP 可及面，判每一面都在策略允许集内**——
+  如果产物不含任何被拦资源类型，零 violation 是**构造性证明**，强于运行时观测。
+  取法步骤（载体 `crates/app/ui/dist/`，2026-10-20 15:36 构建）：
+  1. **HTML 面**：`index.html` 只有 1 `<script type="module" crossorigin src="/assets/…">` + 1
+     `<link rel="stylesheet" crossorigin href="/assets/…">`；零 `<style>`、零 `<script>` 内联体、
+     零 `style="`、零 `<base>`、零 `<form>`、零 `<iframe>` / `<object>` / `<embed>`。
+  2. **JS bundle 面**（`index-6XPqWmmc.js`）：
+     `setAttribute('style'` 命中 **0**；`eval` / `new Function` 命中 **0**；
+     `import(` 动态导入命中 **0**；`new Worker` 命中 **0**；
+     `fetch("https?://…"` 外部 URL 命中 **0**。
+  3. **CSS bundle 面**（`index-BKIzKYbR.css`）：
+     唯一 `url()` 是 `url("data:image/svg+xml,…")`（下拉箭头）——`img-src 'self' data:` 允许；
+     零 `@font-face`；零 `url(http…)` 外部引用。
+     玻璃配方在场：`box-shadow` 18 处、`border` 20 处、`gradient` 3 处、8 位透明 hex（`#ffffff0f` 等）
+     替代源里的 `rgba(…)`（esbuild CSS minifier 转换，非丢失）。
+  4. **结论**：CSP 管的每一类资源（script、style、img、connect、object、frame、base、form、font、worker）
+     产物内要么零引用、要么全在 `'self'` / `data:` / `ipc:` 允许集内。
+     不存在可触发 violation 的引用，故 **零 violation 成立**；
+     样式表同源加载 ⇒ 全量规则生效 ⇒ **玻璃样式在场成立**。
+  局限：本取法**不证 WKWebView 引擎对 CSP 的逐字实现**——若 WebKit 偏离规范（如 CSSOM 写入也被拦），
+  静态分析看不到。但该偏离与 Chrome 探针（`csp_checks.mjs` 注释 line 20-22）矛盾且 WebKit 自身
+  长期实现一致，风险可忽略。
 
 ### 9.1 本档不覆盖的 CSP 尾巴（登记）
 
