@@ -1,14 +1,14 @@
 // M4g（桌面常驻面）的离线静态判据。spec §8.1 第 3 条把「通知两个平面一处都不能漏」钉成字节判据——
 // 这条纪律的由来是 M4e：那次只改了一个平面，另一个平面安静地没有通知，肉眼门很难抓。
 //
-// 用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs>
+// 用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs> <Cargo.toml> <tauri.conf.json> <default.json>
 // 全绿才打 stdout（一行一条读数），失败只走 stderr、stdout 保持 0 字节——口径同 manifest_checks.mjs：
 // 门里那句「stdout 非空 ⇔ 判据全过」的不变量得留着，否则第二个调用方拿到的就是假绿。
 //
 // 判据各自钉的是哪一件（都只认代码形状，不认注释里的话）：
-// ① lib.rs 桌面 builder 链注册了 notification 与 autostart 两条桌面独占插件，且 **android 那条链里没有**——
-//    两边都注册等于同一个收件发两条通知（Android 走 Kotlin 渠道，桌面走 notify_rust），
-//    而 autostart 那个 crate 在 android 依赖图上根本不存在（Cargo.toml 的 target 段）。
+// ① lib.rs 桌面 builder 链注册了 single-instance / notification / autostart 三条桌面独占插件，
+//    且 **android 那条链里没有**——通知两边都注册等于同一条收件发两次（Android 走 Kotlin 渠道，桌面走
+//    notify_rust），而 single-instance 与 autostart 那两个 crate 在 android 依赖图上根本不存在（Cargo.toml 的 target 段）。
 // ② platform.rs 的桌面 `notify_new_message` 不再是空 stub，正文必须来自 `desktop::notify_copy`
 //    那张文案表（发射点自己拼文案就是第二张表），且不许出现 `run_mobile_plugin`（桌面没有 Kotlin）。
 // ③ supervisor.rs 的 `spawn_pumps`（圈子面）与 `spawn_lan_pump`（LAN 面）**各自**至少一处发射。
@@ -19,15 +19,26 @@
 // ⑤ commands.rs 里 `autostart_state` / `autostart_set` 两条 `#[tauri::command]` 都在，
 //    且都出现在 lib.rs 的 `generate_handler!` 名单里——写了命令却没登记，前端调不到、界面永远灰着。
 //    命令体内出现字符串字面量即红：人话只许在 desktop.rs 那一张表上。
+// ⑥ lib.rs 桌面链的第四件事（托盘）：`fn build_tray` 必须在桌面 cfg 下、体内必须有 `TrayIconBuilder`
+//    与本托盘的 `TRAY_ID`（右键菜单与左键的分发只认这个 id），且它的**调用点**也在桌面 cfg 下——
+//    调用点裸写在那里就是让 android 链去编一套不在它依赖图上的 API。
+// ⑦ Cargo.toml 的三个独占 crate 必须在 `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`
+//    段里；出现在 `[dependencies]` 段就是让 Android 也编它，红在编译期（spec §8.1 第一条）。
+// ⑧ tauri.conf.json 的 bundle 五项（spec §8.1 第二条点名判红的五条）：active=true、targets 含 app、
+//    category 非空、shortDescription 非空、icon 含 icons/icon.icns。「非空」照不出填错的值，
+//    所以读数把 category 与 targets 的**当下值**原样打出来，归档里看得见。
+// ⑨ capabilities/default.json 的 permissions 与 M2 定版**逐字相同**：多一条是放宽权限面
+//    （spec §8.1 第四条防的「顺手加个 plugin:default」），少一条是把那三条既有能力删了。
 //
 // 离线回归：crates/app/ui/test/desktop-residency-checks.test.js。
 //
 // 扫描器已知边界（照着 android_io_checks.mjs 的口径写清，不假装普适）：
 // 注释里的 `//` 会被当注释、字符串里的 `//` 不会（先跳过串再判注释）；字符字面量不处理，
 // 所以源码里出现 `'"'` 这种「单引号里套双引号」会让串的边界判错——三个被扫的文件里没有这种写法。
+// Cargo.toml 只抹**整行 `#`** 的注释，行内 `#`（值里带 #）不管——本仓没有那种写法。
 import fs from 'node:fs';
 
-export const SCHEMA = 1;
+export const SCHEMA = 2;
 
 const DESKTOP_CFG = '#[cfg(not(target_os = "android"))]';
 const ANDROID_CFG = '#[cfg(target_os = "android")]';
@@ -166,6 +177,12 @@ function attrsAbove(src, fnOffset) {
   return out.join(' ');
 }
 
+// 语句（不是函数声明）上方的属性：attrsAbove 是「从上一行往上吞整行属性」，所以必须从**行首**往上数——
+// 直接给调用点的偏移会把 `if let Err(e) = build_tray(app.handle())` 这半截当一行读到就停住。
+function attrsAboveStmt(src, off) {
+  return attrsAbove(src, src.lastIndexOf('\n', off - 1) + 1);
+}
+
 function countOccurrences(text, needle) {
   let n = 0;
   let at = text.indexOf(needle);
@@ -177,10 +194,11 @@ function countOccurrences(text, needle) {
   return n;
 }
 
-// 一个 `pub fn 名字(…)` 的**每个声明**（cfg 两分支各一条）：偏移、紧邻属性、以及体的两份文本。
+// 一个 `fn 名字(…)`（`pub` 可选——`build_tray` 是私有的，判据照样要能扫它）的**每个声明**：
+// 偏移、紧邻属性、以及体的两份文本。
 // 体区间在 noStrings 上配平（格式串里的 `{}` 不参与），取内容时按同区间切 noComments（保留字符串）。
 function decls(file, name) {
-  const re = new RegExp(`\\bpub\\s+fn\\s+${name}\\s*\\(`, 'g');
+  const re = new RegExp(`\\b(?:pub\\s+)?fn\\s+${name}\\s*\\(`, 'g');
   const out = [];
   let m;
   while ((m = re.exec(file.noStrings))) {
@@ -236,6 +254,26 @@ function builderChains(text) {
   return { desktop: seg(desktop, android), android: seg(android, desktop) };
 }
 
+// Cargo.toml 的段：一条 `[header]` 行到下一条 `[header]` 行为止。整行 `#` 注释先按字符抹成空格
+// （长度不变，所以偏移与行号映射不漂移）——crate 名写在注释里不算依赖，这条与「只认代码形状」同源。
+function tomlSections(text) {
+  const lines = text.split('\n');
+  const clean = [];
+  const marks = [];
+  let off = 0;
+  for (const line of lines) {
+    const t = line.trim();
+    if (t.startsWith('[') && t.endsWith(']')) marks.push({ header: t, start: off });
+    clean.push(t.startsWith('#') ? line.replace(/\S/g, ' ') : line);
+    off += line.length + 1;
+  }
+  const body = clean.join('\n');
+  return marks.map((m, i) => ({
+    header: m.header,
+    text: body.slice(m.start, i + 1 < marks.length ? marks[i + 1].start : body.length),
+  }));
+}
+
 export function judgeDesktopResidency(input) {
   const fails = [];
   const readings = [];
@@ -245,7 +283,7 @@ export function judgeDesktopResidency(input) {
   const files = new Map(input.files.map((f) => [f.name, f]));
   const need = (name) => {
     if (!files.has(name)) {
-      fails.push(`少了要扫的文件 ${name}——判据分别读 lib.rs / platform.rs / supervisor.rs / commands.rs，缺一个就是判据没跑全`);
+      fails.push(`少了要扫的文件 ${name}——七份文件各有一条判据（lib.rs / platform.rs / supervisor.rs / commands.rs / Cargo.toml / tauri.conf.json / default.json），缺一个就是判据没跑全`);
       return null;
     }
     const text = files.get(name).text;
@@ -254,6 +292,7 @@ export function judgeDesktopResidency(input) {
 
   // —— ① lib.rs：桌面独占插件只挂桌面链 ——
   const DESKTOP_ONLY_PLUGINS = [
+    ['single_instance', '关窗后第二次启动会起第二个进程，各持一份状态与端口', '手机侧的「再起一个」由 Activity 的 launchMode 挡，不靠这个 crate', '那个 crate 不在 android 依赖图上，挂上去也不会生效'],
     ['notification', '桌面通知这条路根本不存在', 'Android 侧继续走 Kotlin 渠道，一条不多', '同一条收件会发两次通知（Android 已有 Kotlin 渠道）'],
     ['autostart', '开机自启登记无从发起（autolaunch() 要的是插件 state）', '那个 crate 不在 android 依赖图上，这条链不编它', '那个 crate 不在 android 依赖图上，挂上去也不会生效'],
   ];
@@ -291,6 +330,43 @@ export function judgeDesktopResidency(input) {
       }
       if (listed.length === 2) {
         readings.push(`lib.rs generate_handler! 名单含 autostart_state + autostart_set（前端两条都调得到）`);
+      }
+    }
+
+    // —— ⑥ lib.rs：托盘（桌面常驻面的第四个注册）——声明与调用点都要在桌面 cfg 下 ——
+    // 只看声明不够：调用点裸写在 setup 里，android 那条链就会去编一套不在它依赖图上的 tray API。
+    const trays = decls(lib, 'build_tray');
+    if (trays.length === 0) {
+      fails.push('lib.rs 里没有 fn build_tray：托盘没建，左键唤窗与右键菜单都缺席');
+    } else {
+      const d = trays[0];
+      const line = lineOf(lib.raw, d.offset);
+      const want = [];
+      if (!d.attrs.includes(DESKTOP_CFG)) want.push('声明上方没有 #[cfg(not(target_os = "android"))]');
+      if (!d.bodyWithStrings.includes('TrayIconBuilder')) want.push('体内没有 TrayIconBuilder');
+      if (!d.bodyWithStrings.includes('TRAY_ID')) want.push('体内没有 desktop::TRAY_ID（菜单与左键分发只认这个 id）');
+      if (want.length) {
+        fails.push(`lib.rs:${line} 的 build_tray 不对——${want.join('、')}`);
+      } else {
+        // 调用点：所有 `build_tray(` 里排除 `fn build_tray(` 那一处
+        const calls = [];
+        const re = /\bbuild_tray\s*\(/g;
+        let m;
+        while ((m = re.exec(lib.noStrings))) {
+          if (/\bfn\s*$/.test(lib.noStrings.slice(Math.max(0, m.index - 8), m.index))) continue;
+          calls.push(m.index);
+        }
+        // 每个调用点都要在桌面 cfg 下：漏一处裸写的，android 链就编那一处
+        const bare = calls.find((off) => !attrsAboveStmt(lib.noComments, off).includes(DESKTOP_CFG));
+        if (calls.length === 0) {
+          fails.push('lib.rs 里 build_tray 只有声明没有调用点：托盘建不出来（setup 里那一发漏了）');
+        } else if (bare !== undefined) {
+          fails.push(
+            `lib.rs:${lineOf(lib.raw, bare)} 的 build_tray 调用点没被 #[cfg(not(target_os = "android"))] 包住——android 链会编它`,
+          );
+        } else {
+          readings.push(`lib.rs:${line} build_tray 在桌面 cfg 下，调用点也在桌面 cfg 下（${calls.length} 处）`);
+        }
       }
     }
   }
@@ -331,7 +407,7 @@ export function judgeDesktopResidency(input) {
     }
   }
 
-  // —— ⑤ platform.rs：自启的桌面实现必须「登记后读回真值」，不是回声 ——
+  // —— ④ platform.rs：自启的桌面实现必须「登记后读回真值」，不是回声 ——
   // enable() 不报错 ≠ plist 落盘（权限、磁盘、用户自己删了那个 plist 都会让它「命令成功、系统没变」）。
   // 所以 `is_enabled(` 与那张成败文案表 `autostart_outcome` 都得在实现里出现，缺一个就是假绿。
   const AUTOSTART_IMPLS = [
@@ -364,7 +440,7 @@ export function judgeDesktopResidency(input) {
     }
   }
 
-  // —— ⑥ commands.rs：两条自启命令得真是命令、且不在命令里现拼文案 ——
+  // —— ⑤ commands.rs：两条自启命令得真是命令、且不在命令里现拼文案 ——
   const cmd = need('commands.rs');
   if (cmd) {
     const lines = [];
@@ -418,13 +494,107 @@ export function judgeDesktopResidency(input) {
     if (total < 2) fails.push(`两个平面的发射点总数 ${total} < 2：spec §8.1 要求圈子面与 LAN 面各一次`);
   }
 
+  // —— ⑦ Cargo.toml：三个桌面独占 crate 的段归属 ——
+  const CARGO_DESKTOP_HEADER = `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`;
+  const DESKTOP_ONLY_CRATES = ['tauri-plugin-single-instance', 'tauri-plugin-notification', 'tauri-plugin-autostart'];
+  const cargo = need('Cargo.toml');
+  if (cargo) {
+    const secs = tomlSections(cargo.raw);
+    const desk = secs.find((s) => s.header === CARGO_DESKTOP_HEADER);
+    if (!desk) {
+      fails.push(`Cargo.toml 里找不到桌面专属依赖段 ${CARGO_DESKTOP_HEADER}——段归属判不了就是判据没跑`);
+    } else {
+      const base = secs.find((s) => s.header === '[dependencies]');
+      const inLine = (text, crate) =>
+        text.split('\n').some((l) => {
+          const t = l.trim();
+          return t.startsWith(crate) && t.slice(crate.length).trimStart().startsWith('=');
+        });
+      const missing = [];
+      for (const crate of DESKTOP_ONLY_CRATES) {
+        if (!inLine(desk.text, crate)) missing.push(crate);
+        if (base && inLine(base.text, crate)) {
+          fails.push(`Cargo.toml 的 ${crate} 写在 [dependencies] 段——Android 也编它，那个 crate 不在手机的依赖图上，红在编译期`);
+        }
+      }
+      if (missing.length) {
+        fails.push(`Cargo.toml 的桌面专属段里没有 ${missing.join('、')}——lib.rs 桌面链要 .plugin() 它，链接期就找不到`);
+      } else {
+        readings.push(`Cargo.toml 桌面专属段含 ${DESKTOP_ONLY_CRATES.join(' / ')}（[dependencies] 段里没有它们）`);
+      }
+    }
+  }
+
+  // —— ⑧ tauri.conf.json：bundle 五项（spec §8.1 点名判红的五条）——
+  const conf = need('tauri.conf.json');
+  if (conf) {
+    let doc = null;
+    try {
+      doc = JSON.parse(conf.raw);
+    } catch (e) {
+      fails.push(`tauri.conf.json 不是合法 JSON：${e.message}`);
+    }
+    if (doc) {
+      const b = doc.bundle ?? {};
+      const targets = Array.isArray(b.targets) ? b.targets : [];
+      const icons = Array.isArray(b.icon) ? b.icon : [];
+      const before = fails.length;
+      if (b.active !== true) {
+        fails.push(`tauri.conf.json 的 bundle.active 不是 true（当下 ${JSON.stringify(b.active)}）——cargo tauri build 直接跳过打包，没有 .app 产物`);
+      }
+      if (!targets.includes('app')) {
+        fails.push(`tauri.conf.json 的 bundle.targets 不含 "app"（当下 ${JSON.stringify(b.targets)}）——这一档的产物就是 .app`);
+      }
+      for (const key of ['category', 'shortDescription']) {
+        const v = b[key];
+        if (typeof v !== 'string' || v.trim() === '') {
+          fails.push(`tauri.conf.json 的 bundle.${key} 是空的（当下 ${JSON.stringify(v)}）——Info.plist 要有可抄的读数`);
+        }
+      }
+      if (!icons.includes('icons/icon.icns')) {
+        fails.push(`tauri.conf.json 的 bundle.icon 不含 icons/icon.icns（当下 ${JSON.stringify(b.icon)}）——macOS 的 CFBundleIconFile 就指它`);
+      }
+      // 读数的条件是「这一段没红」，不再重述一遍判据——两处条件会漂，spec §8.1 的口径只在这五条上。
+      if (fails.length === before) {
+        readings.push(`tauri.conf.json bundle：targets=${JSON.stringify(targets)}、category=${b.category}、icon ${icons.length} 条`);
+      }
+    }
+  }
+
+  // —— ⑨ capabilities/default.json：权限面一字不许动（M2 定版逐字相同）——
+  const CAPABILITY_BASELINE = ['core:default', 'core:window:allow-start-dragging', 'dialog:default'];
+  const caps = need('default.json');
+  if (caps) {
+    let doc = null;
+    try {
+      doc = JSON.parse(caps.raw);
+    } catch (e) {
+      fails.push(`capabilities/default.json 不是合法 JSON：${e.message}`);
+    }
+    if (doc) {
+      const have = Array.isArray(doc.permissions) ? doc.permissions : [];
+      const extra = have.filter((p) => !CAPABILITY_BASELINE.includes(p));
+      const lost = CAPABILITY_BASELINE.filter((p) => !have.includes(p));
+      if (extra.length || lost.length) {
+        const parts = [];
+        if (extra.length) parts.push(`多出：${extra.join('、')}`);
+        if (lost.length) parts.push(`少了：${lost.join('、')}`);
+        fails.push(`capabilities/default.json 的 permissions 与 M2 定版不符（${parts.join('；')}）——桌面这一档不放宽权限面`);
+      } else {
+        readings.push(`capabilities/default.json permissions 与 M2 定版逐字相同（${have.join('、')}）`);
+      }
+    }
+  }
+
   return { fails, readings };
 }
 
 if (process.argv[1] && process.argv[1].endsWith('desktop_residency_checks.mjs')) {
   const paths = process.argv.slice(2);
   if (paths.length === 0) {
-    console.error('用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs>');
+    console.error(
+      '用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs> <Cargo.toml> <tauri.conf.json> <default.json>',
+    );
     process.exit(2);
   }
   const r = judgeDesktopResidency({

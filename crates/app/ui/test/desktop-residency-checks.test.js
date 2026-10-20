@@ -1,4 +1,4 @@
-// M4g 桌面通知的判据回归（离线静态）。
+// M4g 桌面常驻与打包面的判据回归（离线静态）。
 //
 // 这一发为什么要存在：M4e 那次是「只改了一个平面」——LAN 面漏了 content:// 分支。桌面通知是同一个坑的
 // 第二种形状（只在圈子泵发，局域网收件永远静默），而且它看不见摸不着：窗是隐藏的，dev 构建的通知
@@ -25,6 +25,7 @@ const files = (...f) => ({ schema: SCHEMA, files: f })
 const libGreen = [
   `${DESKTOP_CFG}`,
   'let builder = tauri::Builder::default()',
+  '    .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| { let _ = app; }))',
   '    .plugin(tauri_plugin_notification::init())',
   '    .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))',
   '    .plugin(tauri_plugin_dialog::init())',
@@ -37,8 +38,53 @@ const libGreen = [
   '    app::commands::autostart_state,',
   '    app::commands::autostart_set,',
   '])',
+  `${DESKTOP_CFG}`,
+  'if let Err(e) = build_tray(app.handle()) { tracing::warn!("{e}"); }',
+  '',
+  `${DESKTOP_CFG}`,
+  'fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {',
+  '    TrayIconBuilder::with_id(app::desktop::TRAY_ID).build(app)?;',
+  '    Ok(())',
+  '}',
   '',
 ].join('\n')
+
+// 桌面独占依赖的**段归属**（spec §8.1 第一条）：写在 [dependencies] 里就是让 Android 也编它，
+// 那三个 crate 不在手机的依赖图上，红在编译期；判据要能在字节层面区分「哪一段」。
+const CARGO_DESKTOP_HEADER = "[target.'cfg(not(any(target_os = \"android\", target_os = \"ios\")))'.dependencies]"
+const cargoGreen = [
+  '[dependencies]',
+  'tauri = { version = "2.12", features = ["tray-icon"] }',
+  'tokio = "1"',
+  '',
+  CARGO_DESKTOP_HEADER,
+  'tauri-plugin-autostart = "2.7.0"',
+  'tauri-plugin-notification = "2.7.0"',
+  'tauri-plugin-single-instance = "2.5.4"',
+  '',
+].join('\n')
+
+// bundle 段（spec §7 那七条里，§8.1 点名判红的是这五条；其余只上屏不判）。
+const confGreen = JSON.stringify(
+  {
+    bundle: {
+      active: true,
+      targets: ['app', 'dmg'],
+      category: 'SocialNetworking',
+      shortDescription: '局域网与 P2P 设备间的点对点分享',
+      icon: ['icons/icon.png', 'icons/icon.icns'],
+    },
+  },
+  null,
+  2,
+)
+
+// capabilities 那三条权限是 M2 定版，本档一条都不许加（spec §8.1 第四条）。
+const capsGreen = JSON.stringify(
+  { identifier: 'default', windows: ['main'], permissions: ['core:default', 'core:window:allow-start-dragging', 'dialog:default'] },
+  null,
+  2,
+)
 
 const platformDesktopBody = [
   `${DESKTOP_CFG}`,
@@ -117,24 +163,28 @@ const supervisorGreen = [
   '',
 ].join('\n')
 
-const judgeAll = (lib, plat, sup, cmd = commandsGreen) =>
+const judgeAll = (lib, plat, sup, cmd = commandsGreen, cargo = cargoGreen, conf = confGreen, caps = capsGreen) =>
   judgeDesktopResidency(files(
     { name: 'lib.rs', text: lib },
     { name: 'platform.rs', text: plat },
     { name: 'supervisor.rs', text: sup },
     { name: 'commands.rs', text: cmd },
+    { name: 'Cargo.toml', text: cargo },
+    { name: 'tauri.conf.json', text: conf },
+    { name: 'default.json', text: caps },
   ))
 
 const failsText = (r) => r.fails.join('\n')
 
 // —— 先钉「判据自己会红」 ——
 
-test('三条判据全绿时不报错，且每条都产出读数', () => {
+test('九档判据全绿时不报错，且每条都产出读数', () => {
   const r = judgeAll(libGreen, platformGreen, supervisorGreen)
   assert.equal(r.fails.length, 0, failsText(r))
-  // 12 条读数：桌面/android 两条链各两次（notification + autostart）+ 命令名单一条 + 桌面发射
-  // + Kotlin 通道 + 桌面自启两个实现 + 命令登记 + 两个泵各一处
-  assert.equal(r.readings.length, 12, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+  // 18 条读数：桌面/android 两条链各三次（single-instance + notification + autostart）+ 命令名单一条
+  // + 托盘一条 + 桌面发射 + Kotlin 通道 + 桌面自启两个实现 + 命令登记 + 两个泵各一处
+  // + Cargo 段归属 / bundle 字段 / capabilities 各一条
+  assert.equal(r.readings.length, 18, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
 })
 
 test('桌面链没注册 notification 插件判红', () => {
@@ -243,13 +293,13 @@ test('泵函数改名判红：判据不猜「换了个名字也没关系」', ()
   assert.ok(r.fails.some((f) => /找不到 spawn_lan_pump/.test(f)), failsText(r))
 })
 
-test('少一个文件判红（四条判据分别读四份文件）', () => {
+test('少一个文件判红（七条判据分别读七份文件）', () => {
   const r = judgeDesktopResidency({ schema: SCHEMA, files: [{ name: 'lib.rs', text: libGreen }] })
-  assert.equal(r.fails.length, 3, failsText(r))
+  assert.equal(r.fails.length, 6, failsText(r))
   assert.ok(r.fails.every((f) => /少了要扫的文件/.test(f)), failsText(r))
 })
 
-// —— ④⑤⑥ 自启（M4g-T4）——
+// —— ④⑤ 自启（M4g-T4）——
 
 test('桌面链没注册 autostart 插件判红', () => {
   const lib = libGreen.replace(/    \.plugin\(tauri_plugin_autostart::init\([^\n]*\)\)\n/, '')
@@ -317,6 +367,118 @@ test('自启人话文案单源：命令实现里自己拼字符串判红', () =>
   assert.match(r.fails[0], /文案单源/)
 })
 
+// —— ⑥⑦⑧⑨ 打包面（M4g-T5）：托盘、Cargo 段归属、bundle 字段、capabilities 未放宽 ——
+// （single-instance 的注册判红算 ① 那一档：它与其他两条独占插件走同一条链分段。）
+
+test('桌面链没注册 single-instance 插件判红（常驻面第二条腿）', () => {
+  const lib = libGreen.replace(/    \.plugin\(tauri_plugin_single_instance::init\([^\n]*\)\)\n/, '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /桌面 builder 链没注册 single_instance 插件/)
+})
+
+test('独占依赖写进 [dependencies] 段判红：Android 也编它，红在编译期', () => {
+  const cargo = cargoGreen
+    .replace('tauri-plugin-notification = "2.7.0"\n', '')
+    .replace('tokio = "1"', 'tokio = "1"\ntauri-plugin-notification = "2.7.0"')
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargo)
+  assert.ok(r.fails.some((f) => /\[dependencies\] 段/.test(f)), failsText(r))
+})
+
+test('独占依赖整条没有判红：判据不认「链接期再说」', () => {
+  const cargo = cargoGreen.replace('tauri-plugin-autostart = "2.7.0"\n', '')
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargo)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /tauri-plugin-autostart/)
+})
+
+test('Cargo.toml 里找不到桌面专属段判红：段归属判不了就是判据没跑', () => {
+  const cargo = cargoGreen.replace(CARGO_DESKTOP_HEADER, '[target."cfg(all())".dependencies]')
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargo)
+  assert.ok(r.fails.some((f) => /找不到桌面专属依赖段/.test(f)), failsText(r))
+})
+
+test('bundle.active=false 判红：cargo tauri build 会直接跳过打包', () => {
+  const conf = JSON.stringify({ ...JSON.parse(confGreen), bundle: { ...JSON.parse(confGreen).bundle, active: false } }, null, 2)
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, conf)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /bundle\.active/)
+})
+
+test('bundle.targets 不含 app 判红：.app 是这一档的产物', () => {
+  const conf = JSON.stringify({ ...JSON.parse(confGreen), bundle: { ...JSON.parse(confGreen).bundle, targets: ['dmg'] } }, null, 2)
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, conf)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /targets/)
+})
+
+test('bundle 缺分类或短描述判红：Info.plist 要有可抄的读数', () => {
+  const b = JSON.parse(confGreen).bundle
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen,
+    JSON.stringify({ bundle: { ...b, category: '', shortDescription: '   ' } }, null, 2))
+  assert.equal(r.fails.length, 2, failsText(r))
+  assert.match(failsText(r), /category/)
+  assert.match(failsText(r), /shortDescription/)
+})
+
+test('bundle.icon 不含 icons/icon.icns 判红：macOS 那个 CFBundleIconFile 就指它', () => {
+  const conf = JSON.stringify({ ...JSON.parse(confGreen), bundle: { ...JSON.parse(confGreen).bundle, icon: ['icons/icon.png'] } }, null, 2)
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, conf)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /icon\.icns/)
+})
+
+test('tauri.conf.json 不是合法 JSON 判红，且不许抛异常', () => {
+  let r
+  assert.doesNotThrow(() => { r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, '{ bundle: ') })
+  assert.ok(r.fails.some((f) => /不是合法 JSON/.test(f)), failsText(r))
+})
+
+test('托盘没建判红：lib.rs 里没有 build_tray', () => {
+  const lib = libGreen.replace(/#\[cfg\(not\(target_os = "android"\)\)\]\nif let Err\(e\) = build_tray\(app\.handle\(\)\)[\s\S]*$/, '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.ok(r.fails.some((f) => /build_tray/.test(f)), failsText(r))
+})
+
+test('托盘调用点没被桌面 cfg 包住判红：android 链会编不过', () => {
+  const lib = libGreen.replace(
+    '#[cfg(not(target_os = "android"))]\nif let Err(e) = build_tray(app.handle())',
+    'if let Err(e) = build_tray(app.handle())',
+  )
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /调用点/)
+})
+
+test('托盘没用自己的 id 判红：菜单与左键分发只认 desktop::TRAY_ID', () => {
+  const lib = libGreen.replace('TrayIconBuilder::with_id(app::desktop::TRAY_ID)', 'TrayIconBuilder::new()')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /TRAY_ID/)
+})
+
+test('两处调用点里有一处裸写判红：漏的那处照样被 android 链编进去', () => {
+  // 「有一个调用点在 cfg 下」不等于「都在」——判据得按 every 数，否则第二发裸写的就照过去了
+  const lib = libGreen.replace('.manage(state.clone());', '.manage(state.clone());\nbuild_tray(app.handle());')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /调用点/)
+})
+
+test('capabilities 多加一条权限判红：顺手加个 plugin:default 就是放宽权限面', () => {
+  const caps = JSON.stringify({ ...JSON.parse(capsGreen), permissions: [...JSON.parse(capsGreen).permissions, 'notification:default'] }, null, 2)
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, confGreen, caps)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /notification:default/)
+})
+
+test('capabilities 少一条也判红：口径是与 M2 定版逐字相同', () => {
+  const caps = JSON.stringify({ ...JSON.parse(capsGreen), permissions: ['core:default', 'dialog:default'] }, null, 2)
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, confGreen, caps)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /core:window:allow-start-dragging/)
+})
+
 test('判据契约对不上判红', () => {
   const r = judgeDesktopResidency({ schema: 99, files: [] })
   assert.equal(r.fails.length, 1)
@@ -344,15 +506,25 @@ test('格式串里的花括号不许参与函数体配平', () => {
 
 test('仓库现状：桌面常驻面判据全绿', () => {
   const read = (n) => ({ name: n, text: fs.readFileSync(SRC + n, 'utf8') })
-  const r = judgeDesktopResidency(files(read('lib.rs'), read('platform.rs'), read('supervisor.rs'), read('commands.rs')))
+  const APP = new URL('../../../../crates/app/', import.meta.url).pathname
+  const r = judgeDesktopResidency(files(
+    read('lib.rs'),
+    read('platform.rs'),
+    read('supervisor.rs'),
+    read('commands.rs'),
+    { name: 'Cargo.toml', text: fs.readFileSync(APP + 'Cargo.toml', 'utf8') },
+    { name: 'tauri.conf.json', text: fs.readFileSync(APP + 'tauri.conf.json', 'utf8') },
+    { name: 'default.json', text: fs.readFileSync(APP + 'capabilities/default.json', 'utf8') },
+  ))
   assert.equal(r.fails.length, 0, failsText(r))
-  // 不钉行号：这四份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
+  // 不钉行号：这几份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
   // 钉的是每条判据都真跑出了读数（少一条就是那条判据没执行）。
-  assert.equal(r.readings.length, 12, r.readings.join('\n'))
+  assert.equal(r.readings.length, 18, r.readings.join('\n'))
   for (const want of [
     'notification 插件', 'Kotlin 渠道', 'notify_copy', 'notifyMessage',
     'autostart 插件', 'autostart_enabled', 'autostart_apply', 'generate_handler',
     'spawn_pumps', 'spawn_lan_pump',
+    'single_instance 插件', 'build_tray', 'bundle', 'capabilities', 'Cargo.toml',
   ]) {
     assert.ok(r.readings.some((x) => x.includes(want)), `读数里没有「${want}」：\n${r.readings.join('\n')}`)
   }

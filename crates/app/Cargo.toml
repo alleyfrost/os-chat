@@ -3,10 +3,10 @@ name = "app"
 version = "0.1.0"
 edition = "2021"
 
-# icons/icon.png（171B 的 64x64 占位）是编译期必需品，不是发布资产：
+# icons/icon.png 是编译期必需品，不是发布资产：
 # tauri-codegen 对非 Windows 目标无条件 find_icon("icons/icon.png") 再内嵌，
 # 路径相对 tauri.conf.json 所在目录（crates/app），缺文件 = generate_context! 编译失败。
-# 真图标与 .app/.dmg 归 M4（spec §1 出界），所以 bundle.active 仍是 false。
+# M4g 起 bundle.active=true（spec §7）：真图标七条已在 icons/，产物是 .app 与 .dmg。
 
 [lib]
 name = "app"
