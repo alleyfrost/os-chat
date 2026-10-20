@@ -661,11 +661,11 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
 
 ---
 
-## 9. M4m 续段：打包态 CSP（离线门已过，真机两格登记在这里）
+## 9. M4m 续段：打包态 CSP（离线门已过、桌面载体已判；手机面与桌面取证面各欠一格）
 
 日期：2026-10-20 · 没有自己的 spec，收的是 `m2-app-acceptance.md` §5 那张欠账表里 CSP 那一行的尾巴。
 
-**这一档在仓库里做到的半截（全部有读数，不需要再验）**：
+**已经量到的半截（每条都有读数；判据与门都在仓里，只有那发 WKWebView 探针是一次性的、不入仓）**：
 
 - `crates/app/tauri.conf.json` 的 `app.security.csp` 从 `null` 换成一条收紧的全局字符串；
   那一串逐字发出去（`set_csp` 只在有内联 hash/nonce 时才补 `'self'`，dist/index.html 两者皆无）。
@@ -681,21 +681,45 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
   （⇒ `style-src 'self'` 够用，`'unsafe-inline'` 是不必要的放权）、CSS 里唯一那条 data-URI 背景
   （`.drawer-switch`，实测宽 186.515625px）照常生效、一张远程 `https://…png` 被 `img-src` 拦下。
   控制台**只有那一条被拦的探针**，真实界面零 violation。
+- 上面那四条在 WebKit 上的复量（一次性探针，不入仓：起一个 `WKURLSchemeHandler`，
+  给 `probe://localhost/index.html` 的响应挂上**逐字取自 `tauri.conf.json` 的那一串**头，
+  导航完成后 `evaluateJavaScript` 读四条）：
+  `{inlineRan:"undefined", cssom:"123px", attrViaSetAttribute:"584px", cssTextSetter:"444px", untouched:"584px"}`。
+  读法：内联 `<script>` 没跑（`script-src 'self'` 在这一引擎上**真被执行**）、
+  `el.style.setProperty` 生效（CSSOM 不受管，这是承重那条假设第一次在 WebKit 上量到）、
+  `setAttribute('style', …)` 被拦（`584px` = 那条没写过样式的对照 div 的自然块宽，两值相等就是没生效）。
+  **这条头不是「写了但没人执行」的装饰**，桌面引擎认它。
 
-**没做到的半截**：以上全在浏览器与离线门里。CSP 是贴在打包产物上的响应头，两面的真机载体各要一格。
+  顺带把「界面里的样式到底从哪条路写进来」读了一遍源码，不留悬念：
+  `grep -n 'style="|:style=|\.style\s*=|cssText' crates/app/ui/src` 命中六处 `:style`，**全是对象绑定**
+  （Scene.vue 四处：轨道、节点臂、反相层、悬停浮层；ContextMenu.vue 一处；Conversation.vue 进度条一处），
+  零静态 `style="` 属性；
+  而 `@vue/runtime-dom` 的 `patchStyle` 只有拿到**字符串**时才写 `style.cssText`，对象路径逐个 `setProperty`。
+  所以产物里没有任何一条样式写路落在被拦的那一侧。探针里 `cssTextSetter:"444px"`（生效）说明 WebKit 也不拦这条路，
+  这一条留着当**读数**用：将来若有人写 `:style="'width:10px'"`，桌面不会坏，但 Chrome 那一侧没人量过。
 
-- [ ] **U132 桌面 `.app` 的 CSP 不白屏、零 violation** — **待跑**（下一次 `.app` 重编才是载体；当前树上的产物编于本档之前）
-  操作（「不白屏」半截，判据沿用本档 §1 那一套）：`open ./oschat.app`，用
-  `CGWindowListCopyWindowInfo([.optionOnScreenOnly])` 按 pid 过滤确认合成窗在场，
-  再按 §1 备注 1 点名（`AXManualAccessibility`）取 `AXWebArea`，看三栏布局、径向场景在转、抽屉能开。
-  期望：**不白屏**；玻璃样式（含 `.drawer-switch` 那条 data-URI 背景）在场；
-  `open --env RUST_LOG=debug --stdout/--stderr` 收下来的日志里没有新的加载失败。
-  **诚实登记一处取法未定**：「零 violation」那一半要靠 WKWebView 的 JS 控制台，本仓还没有一条自动化路径能读到它
-  （桌面档此前的读数都走 Rust 侧日志，不进 webview 控制台）。可选两条：Safari 的 Web Inspector 手工看一次 Console，
-  或在 devtools 构建里读。跑之前先把取法定下来、把定下的取法写回这一格，别只写个结论。
-  判定：窗在 + 界面正常 = 这半截 PASS；白屏或样式缺失 = FAIL，且要先分清是「策略写窄了」还是
-  「产物里新增了一份内联脚本/远程源」——前者改策略，后者是新增面必须显式登记，不能靠放开 `'unsafe-inline'` 蒙过去。
-  这一格还顺带读一条以前没证的事：桌面 WKWebView 对这条头的**实际执行**（此前的读数全来自 Chrome）。
+**真机载体那一侧**：CSP 是贴在打包产物上的响应头，两面的载体各要一格。桌面这一格已判（下面 U132），
+手机那一格仍欠（U133，与 U121–U126 同一发载体）。
+
+- [x] **U132 桌面 `.app` 的 CSP 下不白屏、界面在位** — **PASS（2026-10-20，载体 `target/release/bundle/macos/oschat.app`，② 内含 CSP 判据的那道门跑完后重产的）**
+  取法：`bash scripts/m4/desktop_bundle.sh` 全绿跑完 → `open` 这一发 `.app` → 按本档 §1 那一套取证
+  （`CGWindowListCopyWindowInfo([.optionOnScreenOnly])` 按 pid 过滤拿窗，`AXManualAccessibility` +
+  `AXEnhancedUserInterface` 点名后取 `AXWebArea`；**不要用 System Events**，它会毒化这台机器的 AX 会话）。
+  读数（pid 77883、window 11510，四条都是这一轮现跑的）：
+  · 产物二进制里那条头在位：`strings -a Contents/MacOS/oschat | grep -cF "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"` = **1**
+  · 合成窗：`window 11510 layer=0 bounds=1040x721`
+  · DOM 在：`AXWindow 1040x721 → AXGroup → AXGroup → AXScrollArea → AXWebArea 1040x721 kids=8`，
+    这 8 个孩子是 4 条静态文本 + 4 个按钮（其中一枚 373x359、一枚 32x32——都是被 CSS 定过尺寸的盒，
+    默认控件不会长这样）
+  · 界面读到的文案：`BUTTON[mac-host 圈子在线]`、`oschat`、`oschat-53d0f11e`、`在线 0/0`、
+    `BUTTON[刷新名单]`、`BUTTON[扫描局域网]`、`BUTTON[设置]`，另有一行 6 位数字
+    （**当时活的匹配码，按本档口径不落档**）。
+    这一条顺带证了本切片最容易坏的那件事：**IPC 在这条头下是活的**——
+    这些串没有一个是编译进前端的常量，全都得经一次 `invoke` 才拿得到；
+    若 `script-src 'self'` 拦掉了 tauri 注入的 IPC 脚本，顶栏只会剩骨架。
+  判定沿用写下时的口径：**窗在 + 真实界面在位 = PASS**；白屏或界面只剩骨架 = FAIL，
+  且要先分清是「策略写窄了」还是「产物里新增了一份内联脚本/远程源」——前者改策略，
+  后者是新增面必须显式登记，不能靠放开 `'unsafe-inline'` 蒙过去。
 
 - [ ] **U133 Android WebView 的 CSP 不白屏、零 violation** — **待跑**（与 U121–U126 同一发载体，解锁后一起跑）
   前置：这一格要**新编**的 APK——当前在装的那份（2026-10-19 17:20）编于 M4m 之前，机上那份根本没有这条头。
@@ -714,9 +738,27 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
   所以 U133 若看到一条**退路仍可用**的 warn，那不是 CSP 拦的，别把它当成这格的 FAIL；
   真被 CSP 拦的形状是 `Refused to fetch … violates … "connect-src"`。
 
+- [ ] **U134 桌面载体的「样式在场 + 零 violation」两半截** — **待跑，且取法本身未定（这一格不许只写结论）**
+  这两半截卡在同一个取证面上：`AXWebArea` 读得到角色、尺寸与文案，读不到 computed style，也读不到
+  webview 的 JS 控制台。U132 判的是「非白屏 + 真实界面在位 + IPC 活着」，**不含**「玻璃样式逐条生效」——
+  后者目前的证据是 Chrome 那四条读数加 WebKit 探针，载体不是这一发 `.app`。
+  本轮试过、走不通的一条：`screencapture -x -o -l11510` 两次都回 `could not create image from window`
+  （窗在 `CGWindowListCopyWindowInfo` 里活着、`layer=0`、1040x721，所以不是取不到 id，是这台机器上
+  跑命令的进程没有屏幕录制权限）。剩余三条候选，跑之前先选定一条、把选定的取法写回这一格再判：
+  ① 给终端授予屏幕录制权限后重拍一次，用肉眼比玻璃配方；
+  ② Safari Web Inspector 连本地 `.app` 的 webview，肉眼看 Console 有无 `Refused to …` + Computed 面板看
+  `.drawer-switch` 那条 data-URI 背景；
+  ③ 出一发 devtools 构建，用 CDP 的 `Log.entryAdded` 收（手机那一格走的就是这条，桌面还没铺）。
+  判定口径与 U132 同：有 violation 或样式缺失先分清「策略写窄了」还是「产物新增面」，后者不许用
+  `'unsafe-inline'` 蒙。
+
 ### 9.1 本档不覆盖的 CSP 尾巴（登记）
 
 - **dev 面（`cargo tauri dev`）没有 CSP**，这是上游的定义而非缺陷（`is_dev()` = 没开 `custom-protocol`）。
-  所以「dev 一切正常」永远证不了 CSP，U132/U133 不能被 dev 轮代替。
+  所以「dev 一切正常」永远证不了 CSP，U132/U133/U134 不能被 dev 轮代替。
 - CSP 只管 HTML 资产的响应头，**不管 Rust 侧命令面**：`capabilities/default.json` 那套权限面另有门
   （`desktop_residency_checks.mjs`），两者不互相覆盖。
+- **判据管不到「产物里写了什么样式」**：`csp_checks.mjs` 判的是 conf 那一串字符，界面新长出一条
+  静态 `style="`、内联 `<script>` 或远程源，它不会变红——那些面由 U132/U133 的载体读数兜。
+  本轮读源码登记的现状是：`:style` 六处全走对象（⇒ `setProperty`，不受 `style-src` 管）、零静态 `style="`。
+  这句话本身没有门，下次改界面时要重新读一遍。
