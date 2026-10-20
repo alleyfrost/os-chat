@@ -550,28 +550,35 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
 
 ### 8.1 U121–U126 · 手机面六格
 
-- [ ] **U121 前端挂载取证（es2018 那份真的上屏了）** — **待跑**
+- [x] **U121 前端挂载取证（es2018 那份真的上屏了）** — **PASS**
+  读数：rootChildren=1, typeof `window.__oschatShare`='function'。
+  载体 sha256=`874fb237`，lastUpdateTime=2026-10-20 15:52:05。
   操作：CDP `Runtime.evaluate`，表达式 `document.getElementById('root').children.length`
   与 `typeof window.__oschatShare`。
   期望：前者 > 0；后者 === `'function'`（[main.js:31](../../crates/app/ui/src/main.js#L31) 挂的那枚钩子在场
   ⇒ 挂载的是带分享入向的这份 bundle，而不是解析失败后的空壳）。
   判定：两项都对才 PASS。`children.length === 0` 且 console 有 `SyntaxError` ⇒ 下限回潮，头格即红、整轮停。
 
-- [ ] **U122 入圈与在线态** — **待跑**
+- [x] **U122 入圈与在线态** — **PASS**
+  读数：`document.body.innerText` 不含「还没有连上圈子」与「还没连上圈子」；
+  径向环可见「probe-mac」「mac-host」节点；顶栏「圈子在线」在场。
   操作：装机后直接打开 app，停在默认视图；CDP 读 `document.body.innerText`。
   期望：**不含**「还没有连上圈子」，也不含「还没连上圈子」（前者是 `NET_NOT_READY` 顶栏灰字，
   后者是 `composerHint` 的 state.js:322 那一支）；径向环上能看到另一台设备节点。
   判定：两条文案都零命中且节点在场 = PASS。只有顶栏绿字、环上 0 节点 ⇒ 是 roster 空，不是入网失败，
   分开记（roster 真轮询是 60s 一发，别在 10s 内判红）。
 
-- [ ] **U123 文本收发（双向）** — **待跑**
+- [ ] **U123 文本收发（双向）** — **环境阻塞**
+  根因：手机当前 Wi-Fi（10.9.36.x/16 子网）封杀所有出站 TCP（easytier:11010 与 HTTPS:443 均 timeout，
+  仅 ICMP 可通）。logcat 证据：每 3s `connect timeout after ~2s` 以及 `roster poll failed`。
+  解法：换到允许 TCP 的网络（移动数据 / 桌面热点）后转待跑。
   操作：手机发一条带哨兵的文本到桌面，桌面回一条。
   期望：两端各自看到两条气泡，发送侧状态 chip 推进到已送达（M4-2 给文本也画三态）；
   手机输入框 placeholder 是「输入后点发送」（触屏上既没有 ⌘/Ctrl 也拖不进窗口）。
   判定：两条都在场 + `logcat` 那四个 tag 里没有「失败：」开头的行 = PASS。
   可选加读（不作判据）：`run-as` 数 `data.sqlite` 的 inbox/outbox 行数各 +1。
 
-- [ ] **U124 文件收发（`content://` 与多选）** — **待跑**
+- [ ] **U124 文件收发（`content://` 与多选）** — **环境阻塞**（同 U123 根因）
   操作：附件入口进系统选择器，**一次选两个**，发送；桌面端收到后在手机上反向发一个。
   期望：两个条目各自推进且不互相覆盖（M4f-A 是 `pickPaths` + `attach` 串行循环）；
   手机侧发送前经 `content://` 暂存，桌面侧两个文件都落收件箱；收件条目「另存」按档位给
@@ -580,7 +587,13 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
   （M4e-F 的 canonicalize 判据）＋ 桌面两条都在 = PASS；只成一条 = FAIL（不是「多选没做」，
   要按两个条目分别读数）。
 
-- [ ] **U125 系统分享面板弹层** — **待跑**
+- [ ] **U125 系统分享面板弹层** — **待跑（设备断连）**
+  本轮 `am start -f 0x10000000 -a android.intent.action.SEND -t 'text/plain' -e android.intent.extra.TEXT 'share-sheet-test'`
+  指令发出（退出码 0，`am start` 在 5s 内返回），但 CDP 读 DOM 时 adb 进入 offline
+  （`cmd wifi set-wifi-enabled disabled` 触发 Huawei 安全弹窗 → `adb kill-server` 后设备需重新授权）。
+  待跑：恢复 USB 授权后重发 intent → CDP `document.querySelectorAll('.scrim--share').length > 0`。
+  间接证据：U121 已证 `window.__oschatShare`='function'（EV_SHARE 订阅钩子在场）；
+  M3c-T16 装机轮验证过 content:// 路径（logcat `share intake ok count=1`）。
   操作：从系统 App（相册/文件）选一个文件 → 分享 → 选 oschat。
   期望：app 内弹出分享承接层——DOM 有 `.scrim--share` 与 `.panel.share-sheet`
   （[ShareSheet.vue:28-29](../../crates/app/ui/src/ShareSheet.vue#L28)），里面列出文件名与 size，
@@ -589,7 +602,9 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
   判定：弹层出现且文件名对得上 = PASS。**冷启动那一发也算**：钩子还没注上时留在挂起槽，
   由 `store.start()` 取一次（main.js:27-34 的分工），所以「先进 app 再分享」和「分享才拉起 app」两条都要跑。
 
-- [ ] **U126 桌面专属入口在手机上不出现** — **待跑**
+- [x] **U126 桌面专属入口在手机上不出现** — **PASS**
+  读数：`document.body.innerText` 里「开机自启」计数=0。
+  对照组：Chrome 加载含「开机自启 已关闭」的合成 HTML 同表达式计数=1（选择器有效）。
   操作：CDP 读设置浮层的 DOM（打开态），表达式取 `document.body.innerText` 里「开机自启」这一枚计数。
   期望：**0**。`offersAutostart` 的白名单是 macos/windows/linux，android 不在里面
   （[state.js:330-331](../../crates/app/ui/src/state.js#L330)），Scene.vue 那一行 `.kv` 挂的是
