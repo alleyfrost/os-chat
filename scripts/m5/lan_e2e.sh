@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # M5 集成门：五步串行，任何一步红即非零退出（顺序即口径，先测试后构建、先 debug 后 release）。
-#   ① cargo test --workspace      —— Rust 全仓（LAN 协议回环在 lan:: 的 17 条里已覆盖）
-#   ② npm test --prefix crates/app/ui —— node --test 纯状态层（71 条）
+#   ① cargo test --workspace      —— Rust 全仓（LAN 协议回环在 lan:: 的 32 条里已覆盖；
+#                                    M4s 起还含钉版漂移门 tests/dep_pin.rs 的 7 条——六处 easytier 书写点必须同数）
+#   ② npm test --prefix crates/app/ui —— node --test 纯状态层（361 条）
 #   ③ npm run build               —— Vite 产物落 dist/
 #   ④ bash scripts/m2/ui_budget.sh —— gzip 体积门复量（<200KB，M2 同口径同脚本，不另立预算）
 #   ⑤ cargo build --release -p app --features custom-protocol —— 发布形态编译

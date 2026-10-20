@@ -100,7 +100,7 @@ no_tun = true
 EOF
 cat > /etc/systemd/system/oschat-hub.service <<'EOF'
 [Unit]
-Description=oschat M1 hub (easytier-core v2.7.0, listener-only, no identity)
+Description=oschat M1 hub (easytier-core v${EASYTIER_VERSION}, listener-only, no identity)
 After=network-online.target
 
 [Service]
