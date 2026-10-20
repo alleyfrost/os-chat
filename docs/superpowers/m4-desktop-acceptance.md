@@ -166,8 +166,19 @@ Info.plist=not bound
 ## 3. 归档口径
 
 - 本档只抄读数，不贴日志原文：那轮 `RUST_LOG=debug` 的输出里含上游 easytier Debug-print 的
-  `NetworkIdentity`（内有 circle secret 明文），**一行都不抄进仓**。
-- 匹配码不落档（它是活的凭证）。虚 IP、`network_name`、主机名按 M5 同口径允许出现。
+  `NetworkIdentity`。**这一条当初给的理由是错的**——原文写「内有 circle secret 明文」。
+  M4t 实测（读数见 §12）：上游把 secret 本身打成掩码——docs 里 `network_secret` 的取值只出现过
+  `None` 一档，共 12 次（9 行、5 个档）；打原值的写法在 docs 里一处都没有，全仓唯一一处是
+  `crates/app/src/lib.rs:31` 那条**注释里对形态的描述**，不是读数。真正跟着走的是
+  `network_secret_digest: Some([…])`——32 字节摘要。所以明文从未进过仓，
+  但结论仍不改（不抄原文），只是拦的东西要说准：进仓的是**摘要取值**，
+  那是凭证的派生值，抄进去就永久留着，且抄的那一刻没有任何东西报错。
+- 摘要与活凭证的取值都不落档：`network_secret_digest` 的方括号写成**不含数字**的占位串
+  `Some([摘要已脱敏])`（判据吃「方括号里有数字」，所以「只留首字节」那种半截抄法一样判红）；
+  匹配码整值换成 `<匹配码已脱敏>`。虚 IP、`network_name`、主机名按 M5 同口径允许出现。
+  这一条现在有门：`crates/osnet/tests/archive_hygiene.rs`，随 `cargo test --workspace` 跑。
+- 已归档的摘要**不需要轮换圈子凭证**：`gen_secret()` 是 20 位 CSPRNG alphanumeric（≈119 bit），
+  SHA-256 摘要不能离线反推原值；轮换的代价是两台设备重新入圈，收益是零。理由与读数在 §12。
 - 探针脚本（`/tmp/m4g_*.swift`、`*.applescript`）是一次性取证工具，留在 `/tmp`，不入仓；
   要复用就照 §1 那张表重写。
 
@@ -1037,3 +1048,177 @@ exit=1
 | 根 lock 的 tag 断言 | 由 M3 负读数定性为「cargo 保证、判据只是把保证写进文件」——不是漏洞，但别把它当防线 | — |
 | `probe/Cargo.lock` 缺席 | gitignored（`probe/.gitignore:2`），按「存在才比」处理；CI 上如果从没构建过 probe，这一格恒不判 | 若哪天要让 probe lock 进版本控制，改这条判据并同步本节 |
 | 主 spec §10 那个括号（portal+intro-svc「容器化」） | 实际交付是 systemd 单元，非容器；已把分歧写进 `m1-deploy-vps.md` §8 末段与 spec §10 盘点行，**不为此重构活部署** | 若真要容器化，先改 spec 口径再动 VPS |
+
+---
+
+## 12. M4t 续段：归档凭证卫生门（纯离线面，不花合法重编）
+
+载体状态：手机侧仍不可用（`adb devices` 0 台），Mac 屏幕锁定。所以这一档只有两件事——
+**一条离线扫描门**（§12.1）与**按门改档**（§12.3），外加一句口径更正（§12.4）。没有产品代码改动，
+因此本档**不触发合法重编**；欠的仍是 §8/§9 那几格（U121–U126、U135–U137），没有新开 U 序列——
+新开的前提是有真机判格可判。
+
+### 12.1 门：`crates/osnet/tests/archive_hygiene.rs`（新增，5 条判据）
+
+| 判据（测试名） | 扫的面 | 判红条件 | 反恒真的锚点断言 |
+| --- | --- | --- | --- |
+| `no_archive_carries_a_number_in_the_secret_digest_brackets` | `docs/` 递归，扩展名白名单 `md`/`log`/`txt` | 行含 `secret_digest` 且某个 `digest` 之后 16 字符内第一个方括号里有数字段 | `docs/` 在位、至少扫到一个文本档 |
+| `the_digest_anchor_still_exists_so_this_gate_is_not_vacuous` | 同上 | 全 `docs/` 里 `network_secret_digest` 一行都不提了 | — |
+| `capture_archives_hold_no_live_credential_values` | `docs/superpowers/capture/` | 三条形台任一命中：20 位混合字母数字（`gen_secret`）、恰 32 位 hex（`gen_token`）、行含 `code`/`码` 且有独立 6 位数字（`gen_code`） | `capture/` 在位且至少一个归档 |
+| `digest_detector_counts_only_the_numbers_inside_the_brackets` | 判据自身的钉测 | Some 形态、裸形态、缩写形态各按段数命中；掩码占位串与 `easytier-core[1800667]` 这类前缀不误吃 | — |
+| `value_detectors_ignore_the_shapes_actually_in_the_archives` | 判据自身的钉测 | 44-hex、40-hex、带横线 uuid、8-hex 后缀、20 位纯字母、23 位主机名一律 0 | — |
+
+**两条腿为什么不吃同一个面**（这是本轮唯一一次为「覆盖面」付实测代价）：digest 腿吃整个 `docs/`，
+活凭证三条形台只吃 `capture/`。实测非 capture 的 md 面共 28 个档，本轮手工脱敏**前**有 **14 行**同时带
+`code`/`码` marker 与独立 6 位数字（脱敏**后**复量余 12 行）——按档分布：`plans/2026-10-10-m2-app.md` 8 行、
+`plans/2026-10-10-m1-onboarding.md` 2 行、`m1-deploy-vps.md` 2 行、`m2-ui-checklist.md` 1 行、
+`plans/2026-10-10-m2-osshare.md` 1 行。这 14 行里只有 `m1-deploy-vps.md` 那 2 行是真抄录（本轮已脱敏，
+见 §12.3），其余 12 行全是**计划文档与手测清单里编造的夹具**（`"123456"` / `"222222"` / 手测指引里的
+`000000`），不是抄来的凭证。
+门无法自动区分「编造的示例值」和「终端上抄下来的真值」——能区分的那条判据是「这一行是从终端输出的
+形态抄来的」，不可自动化。所以活凭证腿收在 `capture/`（归档面全是抄录，没有夹具），
+`m1-deploy-vps.md` 那 2 行真值本轮手工脱敏，其余 12 行按原样留着，边界登记在 §12.5。
+
+**为什么在 Rust 里按文件系统扫，而不是写一条 shell 正则门**：当场量到两条会造出假绿的东西——
+
+```
+git grep -InE '\b[0-9]{6}\b' -- docs                                     → 0 行
+git grep -InE '(^|[^0-9A-Za-z])[0-9]{6}([^0-9A-Za-z]|$)' -- docs          → 86 行 / 19 个档
+```
+
+`git grep` 的 `-E` 不吃 `\b`：匹不上时**不报错**，只给你 0 行。一条恒绿的门比没有门更坏，
+因为它会被当成证据引用。判红口径沿用 `dep_pin.rs`：**锚点找不到就判红，不当跳过**——
+`docs/` 里一处 digest 书写点都没有、或 `capture/` 一个文本档都没有，说明被扫的面变了，这条门就该停止作证。
+
+接线读数（2026-10-20 本机，在**本轮最终交付的那棵树**上复量）：`cargo test -p osnet --test archive_hygiene`
+→ **5 passed; 0 failed**；`cargo test --workspace` → **327 passed; 0 failed**；
+`cargo clippy --workspace --all-targets -- -D warnings` →
+**Finished，无告警**。第三条不是走过场：`scripts/m4/desktop_bundle.sh:57` 跑的就是 `--all-targets`，
+测试目标不干净就进不了构建门（M4p 已经为此把四处测试目标清零过）。
+
+格式这一格要说准，因为它先假过一次。新档自己：`rustfmt --check --edition 2021 crates/osnet/tests/archive_hygiene.rs`
+→ **exit 0**。但**别为这个跑 `cargo fmt --all`**——HEAD 基线本来就不对齐：**525 处 `Diff in`、53 个档**
+（可复现读法：`git worktree add /tmp/x HEAD`，在那份树里 `cargo fmt --all -- --check | grep -c "^Diff in"`）。
+本轮就踩了：`cargo fmt --all` 把整个 workspace 重排，未提交改动一度涨到 **61 个档 / 3138 插入 / 968 删除**
+——其中 53 个档纯粹是格式化，M4t 真正的面积只有 1 个新档 + 8 个 doc 档。
+判「这堆 churn 是不是纯格式」不能用「看着像」：在 HEAD 的临时 worktree 里同样跑一遍 `cargo fmt --all`，
+再逐字节比对两棵树同路径的文件 ⇒ **53/53 全等**，证明没混进任何真改动，才回收 `git checkout -- crates`。
+仓里没有任何脚本跑 `cargo fmt`（`grep -rn "cargo fmt" scripts/` → **0 处**），所以基线不对齐不阻塞构建门；
+要不要一次性把全仓对齐是一个**单独的、有 blame 面积**的裁决，不塞进这一档。
+这条坑不止脏 diff：**在对齐过的树上量到的行号不是仓里的行号**——`gen_secret()` 那处先量到 168，
+被 reflow 顶成 169，我按 169 写进 §12.4，回收 churn 之后复量才回到 168。
+凡引用 `档:行` 的读数，落笔前要确认量的是**交付那一棵树**。
+
+### 12.2 RED 四轮：每一轮红的都是门自己
+
+判据先写、跑红、再脱敏。四轮原始读数（panic 消息里的计数 + 名单，从会话记录里回收，不是回忆）：
+
+```
+①  Some([ 锚                → 9 处，另 capture 腿同时红：
+                            [(hub-1,2),(hub-1,3),(hub-1,4),(hub-3,3),
+                             (vps-hub,21),(vps-hub,30),(vps-hub,66),
+                             (m1-deploy-vps.md,333),(m2-app-acceptance.md,288)]
+                            活凭证腿：[(1gb-run.txt,"code+6 位数字",2),(vps-coldstart.log,"code+6 位数字",1)]
+   结果：3 passed; 2 failed
+②  锚放宽到裸词 digest       → 6 处，多出 (hub-1,1)、(vps-hub,20/29/65) 四处真违规，
+                            同时**误吃**一处假阳：(plans/2026-10-10-m2-osshare.md,2792)
+   结果：4 passed; 1 failed
+③  锚收回 secret_digest 行锚  → 5 处（假阳没了，四处真违规还在）
+   结果：4 passed; 1 failed
+④  脱敏完成                 → 0 处，5 passed / 0 failed
+```
+
+①与③的名单取并集正好是 §12.3 表里的 **13 行摘要**（`m1-deploy-vps.md:333` 两轮都出现，是同一行；
+②那四处 20/29/65 与 ①的 21/30/66 成对——同一对日志里 `Some([…])` 与裸 `[…]` 各占一行）。
+
+三个缺陷都是**修门时**发现的，不是修档时发现的（这才是 TDD 在这里买到的东西）：
+
+1. **锚只吃 `Some([`**（①→②）：漏掉 `HandshakeRequest` 族那种**裸方括号**形态和
+   `m1-deploy-vps.md` 里那种**缩写**形态（只留首字节 + 省略号）。修法：对该行**每一处** `digest`
+   之后 16 字符窗口内的第一个方括号取数。
+2. **放宽到裸词 `digest` 就误吃**（②的假阳）：`plans/…-m2-osshare.md:2792` 是一行 Rust 签名，
+   形如 `fn hex(digest: &[u8])`——方括号里只有一个 `u8`。
+   修法：把行锚从裸词收回 `secret_digest`（钉测里留一条同形的钉子：这种签名必须判 0）。
+3. **marker 区分大小写**：只认小写 `code` 会漏 `CODE_PARSED=` 那一族——①的读数是 2 + 1 = **3 处**，
+   逐行、不分大小写、再加 `码` 之后变 **6 处**（§12.3 的 8 行里另 2 行在 `m1-deploy-vps.md`，
+   不在 `capture/`，所以门到今天也抓不到它们，见 §12.5 第一行）。上游改分隔符也漏不掉，
+   代价是多报几行——**判据的不对称代价在这条上写死了**：多报的代价是人多看一行，
+   漏报的代价是一把假绿，而抄凭证的那一刻没有任何东西会报错。
+
+### 12.3 脱敏 footprint：7 个档、21 行，行数一根手指都没动
+
+| 档（相对仓库根） | 改的行 | 形状 |
+| --- | --- | --- |
+| `docs/superpowers/capture/m1-vps/hub-1-wrongsecret-rejection.log` | 1,2,3,4 | 摘要 |
+| `docs/superpowers/capture/m1-vps/hub-3-stop-reconnect.log` | 3 | 摘要 |
+| `docs/superpowers/capture/m2-2026-10-11/vps-hub.log` | 20,21,29,30,65,66 | 摘要 |
+| `docs/superpowers/m1-deploy-vps.md` | 333 | 摘要 |
+| `docs/superpowers/m2-app-acceptance.md` | 288 | 摘要 |
+| `docs/superpowers/capture/m2-2026-10-11/1gb-run.txt` | 18,20,89,91 | 匹配码 |
+| `docs/superpowers/capture/m2-2026-10-11/vps-coldstart.log` | 4,6 | 匹配码 |
+| `docs/superpowers/m1-deploy-vps.md` | 311,334 | 匹配码 |
+
+摘要 13 行 + 匹配码 8 行 = **21 行 / 7 个档**（`m1-deploy-vps.md` 同时落两种形状）。替换的两串都是
+不含数字的占位：`Some([摘要已脱敏])`、`<匹配码已脱敏>`。
+
+验证读数（都是当场复量，不是推断）：
+
+- **行数不变**：`git show HEAD:<档> | wc -l` 与工作树逐档并排（前=后，七档全等）——
+  `hub-1-wrongsecret-rejection.log` 4、`hub-3-stop-reconnect.log` 8、`vps-hub.log` 116、
+  `1gb-run.txt` 163、`vps-coldstart.log` 33、`m1-deploy-vps.md` 432、`m2-app-acceptance.md` 526。
+  这条是「只替换、不重写」的证据；只看替换计数会漏掉吞行的事故。
+- **正检占位串**（`git grep -c … -- docs` 求和，含本档 §3 与 §12 自己的书写点）：`摘要已脱敏` →
+  **17 行 / 6 个档**；`匹配码已脱敏` → **11 行 / 4 个档**。所以占位串计数只当「替换确实写进去了」的正检，
+  脱敏足迹以这张表的 21 行为准（本档自身贡献 3 行摘要书写点、2 行匹配码书写点）。
+- **反检残留**：`git grep -nE 'code: [0-9]{6}' -- docs` → **0**。
+- **形状没被顺手改掉**：`capture/` 里 ≥40 位的 hex 串仍是 5 处（`1gb-run.txt` 3、`vps-g2.log` 2），
+  带横线 uuid 仍遍布 12 个档——这两族是**合法形状**，门不吃，改档也不该动它们。
+
+两个坑（都踩过一次，都记进用户级记忆）：
+
+1. `perl -CSD` 不带 `-Mutf8` 会把脚本源码里的中文按字节写进去——插进去的占位串变成乱码，
+   而「残留数字 = 0」这条反检**看起来是绿的**。发现方式只有正检：`grep -c '摘要已脱敏'` 必须 > 0。
+   本轮处理：确认 `git status` 里只有代改的档脏，`git checkout --` 回那 7 个路径，带 `-Mutf8` 重做。
+2. zsh 里 `perl … "$FILES"` 把 5 个路径当**一个**参数传进去 ⇒ 每条命令都失败（"No such file or directory"），
+   却照样打印 `0`。用数组（`set -A F …`）或 `$(cat 清单)` 传，读数才有意义。
+
+### 12.4 口径更正：拦的是「摘要取值」，不是「明文」
+
+§3 原文那句「日志原文里有 circle secret **明文**」是错的，已就地改写成实测形态。实测：
+
+- docs 里 `network_secret` 的取值只出现过 `None` 一档：`git grep -o 'network_secret: None' -- docs`
+  → **12 次**（`git grep -c` 按行 → 9 行 / 5 个档）。
+- 打原值的写法在 docs 里 **0 处**；全仓唯一一处是 `crates/app/src/lib.rs:31` 的**注释**——
+  那是在描述上游会打成什么样，不是读数。
+
+所以进仓的东西是 `network_secret_digest`（32 字节摘要），**凭证的派生值**，不是凭证本身。
+结论不变（日志原文仍不进仓），但拦的东西要说准：摘要取值抄进去就永久留着，且抄的那一刻没有任何东西报错。
+
+**裁决：已归档的摘要不需要轮换圈子凭证。** `gen_secret()` 是 20 位 CSPRNG alphanumeric
+（`crates/osshare/src/onboard.rs:168`，62^20 ≈ 2^119），SHA-256 摘要不能离线反推原值；
+轮换的代价是两台设备重新入圈（M4d 那一路全套），收益是零。
+匹配码那 8 行同理不轮换：`CODE_TTL_SECS = 86400`（`crates/intro-svc/src/api.rs:22`），
+抄录日期是 2026-10-10 与 2026-10-11 两轮——一天 TTL，早过期的值——所以**脱敏而不是删档**（那些档是被验收文档引用的证据，删了会把
+M1/M2 的判定悬空）。
+
+还有一条自指坑，值得写在门旁边：**描述一个形态时不要把这个形态的字面串打出来**。
+§3 第一版把 `network_secret` 后跟 `Some` 的完整字面写进了句子，于是「这种写法全仓 0 处」这条读数
+当场变成 1 处——我自己造的那一处。上面那段用「后跟 `Some` 的写法」绕开，§12 里的形态示例同理写成
+不含数字的占位串（这也顺带证明了门约束的是这份文档自己）。
+
+同一族坑的第二种形态，本轮真撞上了一次（§12.2 缺陷 2 那三行就是它逼出来的排版）：**描述一条假阳时，
+别把「触发的那把行锚」和「被误吃的那行字面」放在同一行**。门按行取窗，写在同行就是自己给自己造违规；
+拆成两行后，签名那行没有行锚、行锚那行没有方括号，两边都干净。这条不是修辞洁癖——它让
+「文档改一句话会不会红门」变成一个可预测的排版约束，而不是每次重写都要试一遍。
+
+### 12.5 本节登记的边界
+
+| 一格 | 现状 | 何时结 |
+| --- | --- | --- |
+| 活凭证三条腿只覆盖 `capture/` | 非 capture 的 md 面 12 行 `code`+6 位命中全是编造夹具（§12.1 的分布表），门吃不下；`m1-deploy-vps.md` 那 2 行真值是本轮**手工**找出来的，门抓不到同类 | 出现第三次「docs 里抄进真凭证」时，把判据从形状换成来源（例如只认 `code: <6位> (expires` 这一条 CLI 打印形态），别扩整面 |
+| 形状匹配不是值匹配 | `402-815`、带空格分组的数字会被 code 腿放过；同理 31 位或 33 位 hex 放过 32-hex 腿 | 这是有意的：判据要能被掩码串绕开的反面钉住，不能改成「含 6 位数字子串就算红」 |
+| 扩展名白名单 `md`/`log`/`txt` | JSON/SQL/截图若开始携带读数，这条门看不见 | 哪天有第一种新扩展名进归档面，同步白名单与本节 |
+| 仓外凭证不在本门射程 | `intro.sqlite`（含活 secret，按私钥级对待）、`oschat.toml`、仓外 keystore 都是**运行时/部署侧**文件，本来就不进仓 | 由 `deploy_vps.sh` 与 §3 的「不 cat 整档」口径管，不由这条门管 |
+| 摘要不轮换 | 裁决，不是待办（§12.4） | 除非哪天量到摘要能被离线字典命中（119 bit 随机值不在这个面） |
+| 全仓 rustfmt 基线不对齐 | HEAD 有 525 处未对齐 / 53 个档（§12.1 实测）；新增档只按**单档** `rustfmt --check` 交 | 哪天决定一次性对齐全仓时**单独一档提交**，别混进切片；没有任何脚本跑 `cargo fmt`，所以这不是待办而是裁决 |
+
