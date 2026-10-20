@@ -423,7 +423,7 @@ sentinel 每腿一枚、互不重复：`M4IPOST9xk4`（U113）/ 文件 `m4h-u115
 
 | 项 | 读数 | 下一档怎么跑 |
 | --- | --- | --- |
-| M4i-C 装机 + 手机面回归 U121–U126 | **环境阻塞（≠ PASS ≠ FAIL）**：`adb install -r -t -g app-universal-debug.apk` 报 `INSTALL_FAILED_ABORTED: User rejected permissions`，同场 `dumpsys window policy` `showing=true`、`dumpsys trust` `deviceLocked=1`——即 §6 之外的老坑「锁屏 install 假报权限红」。机上仍是 `versionName=0.2.0 lastUpdateTime=2026-10-19 17:20:55` | 人工解锁手机（华为这台要输入 PIN，探针代不了）→ 重跑同一条 `adb install -r -t -g` → `lastUpdateTime` 变今天 → U121–U126 |
+| M4i-C 装机 + 手机面回归 U121–U126 | **环境阻塞（≠ PASS ≠ FAIL）**：`adb install -r -t -g app-universal-debug.apk` 报 `INSTALL_FAILED_ABORTED: User rejected permissions`，同场 `dumpsys window policy` `showing=true`、`dumpsys trust` `deviceLocked=1`——即 §6 之外的老坑「锁屏 install 假报权限红」。机上仍是 `versionName=0.2.0 lastUpdateTime=2026-10-19 17:20:55` | 人工解锁手机（华为这台要输入 PIN，探针代不了）→ 重跑同一条 `adb install -r -t -g` → `lastUpdateTime` 变今天 → 跑 §8.1 那六格；清单正文原先**不存在**，是本次（§8）补写的 |
 | 双设备下的弹层出口 | 本机圈内**没有在线对端**，所以每条接受腿读到的都是 `发送出口=0` + 「圈里没有在线的设备」那句；设备名按钮那一格从未在桌面上点过 | 第二台设备入圈且在线 → U113 那一发之后读 `发送出口≥1` 并点它，验「不自动发」在桌面也成立（同 §6.3 的 outbox 计数法） |
 | U105 半截：下次登录真自启 | 仍未证（要注销登录） | 打开自启 → 注销/重启 → 桌面出 `oschat` 且 `lsof` 两口在它名下；验完关掉 |
 | U103/U104 圈子面与 LAN 面通知 | 仍缺第二台设备 | 同 §5，屏解状态下跑，通知授权那一下要手点「允许」 |
@@ -504,3 +504,157 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
 装机状态（13:18 复量）：`dumpsys trust` 仍 `deviceLocked=1`、`dumpsys window policy` 仍
 `screenState=SCREEN_STATE_ON` ⇒ §7.4 第一行的环境阻塞照旧，等人工解锁后
 `adb install -r -t -g` 这发 13:06 的产物。
+
+## 8. 手机面回归清单 U121–U126 与重建的 C1 门 U127–U131（解锁后跑）
+
+这两条清单都是**补写的**，不是回填：
+
+- **U121–U126 从未成文**。§7.4 那一格按编号引用了它，但本仓没有这六格的正文——改前在五条 live 验收档上
+  数 `U12[2-5]` 全是 **0**（`m4-desktop-acceptance` / `m5-acceptance` / `m2-app-acceptance` /
+  `m2-ui-checklist` / `m2-share-acceptance`），而 U121 与 U126 只同现于 §7.4 那**一**行里。
+  也就是说装机那一轮即使解锁了也没有可跑的东西。本节把六格补齐。
+- **U127–U131 是 U86–U90 的重建**。m4d spec §8 那句「C1 唯一验收门」指向 `m3-acceptance.md` §14，
+  那份台账连同 14 份真机归档已连 git 历史一起清除（`git log --all -- docs/superpowers/m3-acceptance.md` 现在 **0 条**）；
+  spec 原句自己写着「判定栏全空」「尚未执行」，live 文档与 `capture/` 里也没有任何 kick 读数
+  （`grep -c '踢\|kick'` 在 `m4-desktop-acceptance` / `m5-acceptance` / `m2-app-acceptance` / `m2-share-acceptance`
+  四档上是 `0 / 0 / 1 / 0`，那 1 命中是「进入会话靠前端 watch 逐条踢」这句无关的话；`capture/` 里 grep `踢\|kick` 命中 **0 个文件**）
+  ⇒ **「这台被踢的机器能不能自己发现并退圈」至今没有真机验过**。
+  编号续在 U126 之后，不复用 U86–U90：旧号那批读数已无处可查，复用会让下一次读到一份不存在的台账。
+
+### 8.0 前置（三件，缺一格都不可读）
+
+1. 人工解锁 → `adb install -r -t -g crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`
+   → `adb shell dumpsys package com.oschat.app` 的 `lastUpdateTime` 变今天。装机那发的身份见 §7.6
+   （sha256 前 8 `a4dad3b3`，带 M4j、不带 M4k）。
+2. 桌面端跑 **debug** 构建：U129/U130 要读的两行都是 `info!`（`crates/app/src/supervisor.rs:204`
+   跳过装配、`:562` 自愿那支），release 的默认 filter 是 `warn`，取不到 ⇒ 这两格对 release
+   **结构性跑不了**，不是 FAIL。`:558` 那条 warn 两端都读得到。
+3. 外网前置：家里 Wi-Fi 手机无外网（ICMP 全丢）⇒ 开热点再跑 U127–U131。
+   `deadline-exceeded` 与 `no-overlay-route` 是两回事，别把前者记成路由缺陷。
+
+取证面三条口径（命令都取自仓里已在用的地方，不是新造的）：
+
+- **logcat**：`adb logcat -v time -s oschat:V oschat-platform:V oschat-service:V oschat-share:V`
+  （tag 表在 [crates/app/src/logcat.rs:10-17](../../crates/app/src/logcat.rs#L10)）。
+  **归档里永远不许加 `oschat-upstream:V`**——上游 WARN 会 Debug-print `NetworkIdentity`，
+  里面带 network_name / network_secret / 对端 URL，那是要进 git 的东西碰不得的一条。
+- **界面半截走 CDP**：照 [scripts/m3/narrow_viewport.sh:60-75](../../scripts/m3/narrow_viewport.sh#L60)
+  那一套——`pidof com.oschat.app` → `webview_devtools_remote_<pid>` →
+  `adb forward tcp:9222 localabstract:<sock>`，跑完摘 forward。socket 只在 **debug** 包里存在
+  （release 实测 0 个）。页内 `Runtime.evaluate` 的表达式必须 **es2018**：WebView 是 Chrome/78，
+  可选链这类写复杂了会拿到一个假红。挂载点是 `#root`（`crates/app/ui/index.html:9` + `main.js:25`），
+  **不是** `#app`。
+- **私有目录读数**：`adb shell run-as com.oschat.app …` 是这仓用过的取证手段
+  （[m5-acceptance.md:201](m5-acceptance.md) 用它 cat 过 `lan.json`，M3 spec U54 用它 sha256 取回过收件文件），
+  debug 包可用；MediaStore 那一侧用 `adb shell content query --uri content://media/external/downloads`。
+
+### 8.1 U121–U126 · 手机面六格
+
+- [ ] **U121 前端挂载取证（es2018 那份真的上屏了）** — **待跑**
+  操作：CDP `Runtime.evaluate`，表达式 `document.getElementById('root').children.length`
+  与 `typeof window.__oschatShare`。
+  期望：前者 > 0；后者 === `'function'`（[main.js:31](../../crates/app/ui/src/main.js#L31) 挂的那枚钩子在场
+  ⇒ 挂载的是带分享入向的这份 bundle，而不是解析失败后的空壳）。
+  判定：两项都对才 PASS。`children.length === 0` 且 console 有 `SyntaxError` ⇒ 下限回潮，头格即红、整轮停。
+
+- [ ] **U122 入圈与在线态** — **待跑**
+  操作：装机后直接打开 app，停在默认视图；CDP 读 `document.body.innerText`。
+  期望：**不含**「还没有连上圈子」，也不含「还没连上圈子」（前者是 `NET_NOT_READY` 顶栏灰字，
+  后者是 `composerHint` 的 state.js:322 那一支）；径向环上能看到另一台设备节点。
+  判定：两条文案都零命中且节点在场 = PASS。只有顶栏绿字、环上 0 节点 ⇒ 是 roster 空，不是入网失败，
+  分开记（roster 真轮询是 60s 一发，别在 10s 内判红）。
+
+- [ ] **U123 文本收发（双向）** — **待跑**
+  操作：手机发一条带哨兵的文本到桌面，桌面回一条。
+  期望：两端各自看到两条气泡，发送侧状态 chip 推进到已送达（M4-2 给文本也画三态）；
+  手机输入框 placeholder 是「输入后点发送」（触屏上既没有 ⌘/Ctrl 也拖不进窗口）。
+  判定：两条都在场 + `logcat` 那四个 tag 里没有「失败：」开头的行 = PASS。
+  可选加读（不作判据）：`run-as` 数 `data.sqlite` 的 inbox/outbox 行数各 +1。
+
+- [ ] **U124 文件收发（`content://` 与多选）** — **待跑**
+  操作：附件入口进系统选择器，**一次选两个**，发送；桌面端收到后在手机上反向发一个。
+  期望：两个条目各自推进且不互相覆盖（M4f-A 是 `pickPaths` + `attach` 串行循环）；
+  手机侧发送前经 `content://` 暂存，桌面侧两个文件都落收件箱；收件条目「另存」按档位给
+  系统「下载」或应用目录（文案「已存到 oschat 的应用目录」是 `platform.rs:26` 那一档）。
+  判定：`run-as com.oschat.app ls files/send` 有暂存且发送后可按同一文件比对回收
+  （M4e-F 的 canonicalize 判据）＋ 桌面两条都在 = PASS；只成一条 = FAIL（不是「多选没做」，
+  要按两个条目分别读数）。
+
+- [ ] **U125 系统分享面板弹层** — **待跑**
+  操作：从系统 App（相册/文件）选一个文件 → 分享 → 选 oschat。
+  期望：app 内弹出分享承接层——DOM 有 `.scrim--share` 与 `.panel.share-sheet`
+  （[ShareSheet.vue:28-29](../../crates/app/ui/src/ShareSheet.vue#L28)），里面列出文件名与 size，
+  按钮文字是「取消」；发送框 placeholder 跟随当前会话（「发给 全部设备」/「发给 <会话名>」，
+  见 `m2-ui-checklist.md` 那张文案表的对应行）。
+  判定：弹层出现且文件名对得上 = PASS。**冷启动那一发也算**：钩子还没注上时留在挂起槽，
+  由 `store.start()` 取一次（main.js:27-34 的分工），所以「先进 app 再分享」和「分享才拉起 app」两条都要跑。
+
+- [ ] **U126 桌面专属入口在手机上不出现** — **待跑**
+  操作：CDP 读设置浮层的 DOM（打开态），表达式取 `document.body.innerText` 里「开机自启」这一枚计数。
+  期望：**0**。`offersAutostart` 的白名单是 macos/windows/linux，android 不在里面
+  （[state.js:330-331](../../crates/app/ui/src/state.js#L330)），Scene.vue 那一行 `.kv` 挂的是
+  `v-if="canAutostart"`（[Scene.vue:447](../../crates/app/ui/src/Scene.vue#L447)）。
+  **对照组必跑**：桌面端同一发 CDP 读数里这一行**在场**（含「已开启/已关闭」与那颗按钮）——
+  没有对照组，「手机 0 命中」可能只是选择器写错了，那是假绿。
+  判定：手机 0 且桌面 ≥1 = PASS；手机 ≥1 = FAIL，说明白名单被取反写成了 `!= android`。
+  口径：托盘、「关窗即隐藏」、`oschat://` 深链**不是界面元素**，不在这一格的判据里
+  （「关窗」在 `crates/app/ui/src/` 里 0 命中，拿它当 DOM 判据是不可证伪的）；
+  那三条各有自己的门：U100–U107、U113–U120 与 `desktop_bundle.sh`。
+
+### 8.2 U127–U131 · C1「移出圈子」真机门（重建）
+
+机制一句话（[supervisor.rs:527-571](../../crates/app/src/supervisor.rs#L527)）：鉴权长在 devices 行上，
+kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢方**不是**靠「self 从名单消失」那一帧
+（那帧物理取不到），而是靠 osnet 在 poll/seen 撞 401 时置位的 `revoked` watch → 第四条泵
+`spawn_kicked_watch` → 先 `mark_revoked` 落盘、再 `emit_event(EV_KICKED)`、再拆机。
+`mark_revoked` 只标记不删（`osshare/src/config.rs:40`），次序是功能的一部分：标记若在拆机之后，
+前端收到的 `circle:changed` 里 `joined` 仍是 `true`，顶栏卡在「已入圈 + 连接中」且唯一出路必然 401。
+
+- [ ] **U127 踢人动作本身成事** — **待跑**
+  操作：手机（owner）右键桌面节点 → 「移出圈子」→ 确认。
+  期望：手机上那个节点**当场消失**（M4d-fix B 的乐观移除，不等 roster 回包）；无错误 banner。
+  判定：节点消失 + 无「设备不在圈里」类人话 = PASS。
+
+- [ ] **U128 被踢方在时限内发现** — **待跑**
+  操作：桌面端什么都不做，等 roster 那一发真轮询到点。
+  期望：banner 出在顶栏，文案「你已被移出圈子 <networkName>」+ 按钮「我知道了」
+  （两句都在 [state.js:183](../../crates/app/ui/src/state.js#L183)，`kicked` 位需要用户 ack，
+  不是会自动消退的瞬态提示）。
+  判定：banner 出现 = PASS。**时钟是 `POLL_INTERVAL` = 60s（`crates/osnet/src/roster.rs:16`），
+  失败重试环才是 5s（`:18`）** ⇒ 30s 内没出**不算红**；>70s 仍无才判 FAIL，
+  并把「那 60s 里 poll 有没有成功」的 logcat 读数一起记，否则分不清是没轮询还是轮询了没置位。
+
+- [ ] **U129 盘上标撤销（静态读数 + 重启那一发的动态读数）** — **待跑**（这一格才要 debug 构建）
+  操作：U128 出 banner 后先读日志与盘上那一格，再退出并重开桌面 app 读第二次。
+  期望（踢的那一发）：日志**没有**「被踢后标记本机凭证失败」（`supervisor.rs:558` 那条 warn），
+  也**没有**「鉴权 401 但本机凭证已不在盘上：这是主动退圈自致的 401，不发被踢横幅」（`:562`）——
+  这行是**误报守卫**，被踢时凭证文件明明在盘上，它出现就说明 N3 那半截判错了（它该出现在 U130）。
+  盘上读法只准点键、不准看整份（`oschat.toml` 里 `secret` 与 token 是明文）：
+  `grep -c '^revoked = true' <数据目录>/oschat.toml` 期望 **1**，且该文件**仍在**
+  （`mark_revoked` 只标记不删，[config.rs:40](../../crates/osshare/src/config.rs#L40)；
+  文件名常量 `CONFIG_FILE` 在 `:9`）。
+  期望（重开那一发）：`:204` 那句「本机凭证已被服务端撤销，跳过装配（重新创建或加入圈子即可恢复）」
+  **在场**——这一行才是「盘上那一位真被下一次启动读到」的活证；
+  顶栏回未入网态、入圈表单可用、没有白起一轮数据面。
+  判定：四条都对 = PASS。`revoked` 没落盘 = FAIL 且是方向性错误（下次启动当没被踢过）；
+  静态 1 命中但 `:204` 不在场 = 读的是另一份配置（数据目录搞错），记成本轮未取得。
+
+- [ ] **U130 主动退圈不发被踢横幅**（U129 的反面，同一条码两个分支） — **待跑**
+  操作：桌面端设置浮层点「退出圈子」（不是被踢）。
+  期望：走的是自愿那一支 ⇒ **不出现**「你已被移出圈子」banner；
+  `:562` 那行 `info!` **若在场**就是 N3 守卫的正面证据（它只在「凭证已不在盘上」时打），
+  **不在场不算红**——那一发要撞上拆机窗口里的 roster poll 才产生，不是每次都来。
+  判定：无 banner = PASS；出 banner = FAIL（把自愿说成受害）。
+
+- [ ] **U131 重新入圈清掉被踢位** — **待跑**
+  操作：桌面端重新加入一个圈子（新匹配码）。
+  期望：`joined` 回真后 banner 位被清（state.js:70 `if (dto.joined === true) s.kicked = null`），
+  不出现「已经在圈里了却还挂着上一圈的被踢横幅」；这一格读的是**清位**，不是互斥——
+  顶栏那一条 banner 位置的互斥规则是「被踢优先于记录库重建」（N9），跟在这里是两件事。
+  判定：重新入圈后 banner 不再在场、且收发能跑通 = PASS。
+
+### 8.3 本档不覆盖的两格（登记，别在 U 序列里找）
+
+- **M4k 那句 422 人话**（`e14c48a`）不在这发载体里——§7.6 的新鲜度判据数出来 M4k = 0。
+  它要下一次合法重编才上机，届时才有 U 格。
+- **U103/U104 与两机桌面发送腿**仍在 §5 那份未证边界里，本节没动它。
