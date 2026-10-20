@@ -15,6 +15,7 @@
 //! - inbox：`INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME` + 逐行；`--path <id>` → `BLOB <id> <绝对路径>`
 //! 失败一律 stderr 一行中文文案（P4：表驱动映射，绝不透传上游内部错误体）+ exit 1。
 
+mod logging;
 mod run;
 mod share;
 
@@ -208,6 +209,10 @@ async fn run(args: Args) -> Result<(), String> {
 
 #[tokio::main]
 async fn main() {
+    // 日志出口。默认 filter 是 off ⇒ 装 subscriber 本身不改变今天的可观察行为
+    // （stdout 契约行 + stderr 一行失败文案都有门在逐字断言）；要读日志是 `RUST_LOG=…` 显式 opt-in。
+    // 为什么这一片必须存在、以及上游为什么永远压 off：见 logging.rs 头注。
+    logging::init();
     if let Err(msg) = run(Args::parse()).await {
         eprintln!("{msg}");
         std::process::exit(1);
