@@ -331,6 +331,15 @@ export function offersAutostart(platform) {
   return platform === 'macos' || platform === 'windows' || platform === 'linux'
 }
 
+// 冷启动那一次 pending_share 要不要取（M4h spec §5.3）。判据不是「是不是桌面」，而是
+// 「这个平台有没有注册面」——没有注册面就没有挂起槽，取它是白跑一趟 IPC。
+// 于是白名单是 android（Kotlin 的 SharePlugin 槽）+ macos（platform.rs 的 DESKTOP_SHARE 槽），
+// windows/linux 暂不给；将来给 Windows 加注册面时，这一行加一个名字就是全部的改动面。
+// 与 offersAutostart 同样是白名单而不是取反：默认不给才是安全的方向。
+export function offersShareIntake(platform) {
+  return platform === 'android' || platform === 'macos'
+}
+
 // —— M3c 分享入向（spec §3）。形状由 Kotlin 的 SharePlugin 决定（Task 5 的载荷约定），
 // 这里做三件事：不认的形状一律 null、缺 name 用路径末段兜、空意图不产生一张空白弹层。
 export function normalizeShare(payload) {

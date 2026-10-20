@@ -5,7 +5,7 @@
 import { reactive, watch } from 'vue'
 import {
   EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE,
-  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED,
+  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE,
 } from './ipc.js'
 import * as S from './state.js'
 
@@ -15,7 +15,7 @@ export function createStore(ipc) {
   // 绑成功的事件名才进集合，于是下一次 start() 只补没绑成的那几条（注意 5：start 可重复）。
   const boundEvents = new Set()
 
-  // 九个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
+  // 十个事件名与各自的落点，集中一处声明；绑定逻辑因此只有一份。
   const listeners = [
     [EV_PEERS, (p) => S.applyPeers(state, p)],
     [EV_INBOX, (p) => {
@@ -40,6 +40,10 @@ export function createStore(ipc) {
     // 用户动作失败是两条 UI 路径（spec §2.4）。applyKicked 同时清圈子三张表与面板（I3）：
     // 被踢后本机已是未入网态，残留的 phantom 节点会让顶栏圆点与径向场景继续「假装还在圈里」。
     [EV_KICKED, (nn) => S.applyKicked(state, nn)],
+    // M4h：桌面分享入向的事件通道（深链 / Finder 打开方式 / 托盘剪贴板都从这一发进来）。
+    // 落点与 Android 的 Kotlin 直推共用 shareArrived 那一个门——joined 判据、空意图判据只有一份。
+    // 与 __oschatShare 的分工是来源而不是判据：钩子那条是 Kotlin 的跨界调用，这条是 Rust 的事件泵。
+    [EV_SHARE, (p) => shareArrived(p)],
   ]
 
   // 每条监听独立 try/catch：ipc.on 是跨界调用，任何一条都可能 reject。
@@ -154,9 +158,11 @@ export function createStore(ipc) {
       S.applyCircle(state, r.value)
       state.booted = true
       if (r.value.joined) await pull()
-      // M3c（spec §3）：冷启动那一发分享。只在 Android 取，且只取这一次——
-      // 热启动的那一发由 Kotlin 直接 evaluateJavascript 推给 window.__oschatShare（Task 8）。
-      if (r.value.platform === 'android') {
+      // M3c（spec §3）+ M4h（spec §5.3）：冷启动那一发分享，判据从内联 `=== 'android'` 换成纯函数。
+      // 取不取的根据是「这个平台有没有挂起槽」：android 是 Kotlin 的 SharePlugin 槽、macos 是 M4h 的
+      // DESKTOP_SHARE 槽，两边都只在钩子没注上时把那一发留在槽里，由这里取一次。
+      // 热启动不经过这里——Android 走 main.js 的 window.__oschatShare，桌面走上面那条 EV_SHARE 监听。
+      if (S.offersShareIntake(r.value.platform)) {
         const p = await attempt(() => ipc.pendingShare())
         if (p.ok && p.value) await shareArrived(p.value)
       }

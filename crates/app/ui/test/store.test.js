@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { createStore } from '../src/store.js'
 import {
   EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE,
-  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED,
+  EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE,
 } from '../src/ipc.js'
 import { CIRCLE, PEER, IN, OUT, EV, LANPEER, PENDING, INVITE } from './fixtures.js'
 
-const ALL_EVENTS = [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED]
+const ALL_EVENTS = [EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE]
 
 function fakeIpc(over = {}) {
   const handlers = {}
@@ -51,7 +51,7 @@ function fakeIpc(over = {}) {
   return { ipc: Object.assign(ipc, over), handlers }
 }
 
-test('start()：一次拉齐四张表并绑定九个事件名', async () => {
+test('start()：一次拉齐四张表并绑定十个事件名', async () => {
   const { ipc, handlers } = fakeIpc()
   const s = createStore(ipc)
   await s.start()
@@ -178,23 +178,23 @@ test('createCircle 成功后补拉三张表，事件监听只注册一次', asyn
   })
   const s = createStore(ipc)
   await s.start()
-  assert.equal(onCalls, 9)
+  assert.equal(onCalls, 10)
   await s.createCircle('阿桃')
-  assert.equal(onCalls, 9, '重新 start 只补拉，不重复绑监听')
+  assert.equal(onCalls, 10, '重新 start 只补拉，不重复绑监听')
   assert.equal(s.state.circle.joined, true)
   assert.equal(s.state.inbox.length, 1)
   assert.equal(s.state.outbox.length, 1)
   await s.joinCircle('ABCDEF', '阿桃')
-  assert.equal(onCalls, 9)
+  assert.equal(onCalls, 10)
   handlers[EV_INBOX](IN('i5', 'dev-9', 500))
   assert.equal(s.state.inbox.length, 2)
 })
 
-// 九条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
+// 十条监听必须各自独立绑定：ipc.on 是跨界调用，任何一条都可能 reject（真机上 listen 会失败）。
 // 若第一条的 reject 把整个绑定块打断：后面的监听永远绑不上、booted 永远不为真
 // （App.vue 就永久停在「加载中…」）、而下一次 start() 也不会再补绑——跳过判断只认「进过这个块」，
 // 不认「那一条到底绑成了没有」。
-// 这一条钉住三件事：start() 不 reject；九条里绑成了后面八条；booted 只取决于 circle_status。
+// 这一条钉住三件事：start() 不 reject；十条里绑成了后面九条；booted 只取决于 circle_status。
 // 第二次 start() 只补那失败的一条，已绑成的不许绑第二次（注意 5：start 可重复，且监听不重播）。
 // 绑定失败不写 notice——裁决 K 同一条口径：后台路径不出错误框，重试留给下一次 start。
 test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在下一次 start 补绑', async () => {
@@ -213,11 +213,11 @@ test('监听绑定容错：第一条 reject 不带崩 start，失败的那条在
   const s = createStore(ipc)
   await s.start()
   assert.equal(s.state.booted, true, 'booted 只认 circle_status 成功，不认监听绑定')
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED], '第一条失败不许把后面八条一起带走')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE], '第一条失败不许把后面九条一起带走')
   assert.equal(s.state.notice, null, '绑定失败是后台路径，不糊错误框（裁决 K）')
 
   await s.start()
-  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的八条不许出现第二次')
+  assert.deepEqual(bound, [EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE, EV_PEERS], '失败的那一条在下一次 start 补绑；已绑成的九条不许出现第二次')
 })
 
 test('send 的两条路径把返回的行并进列表，markRead/remove 各自回包就地更新', async () => {
@@ -666,14 +666,44 @@ test('启动时取一次 pending_share：有货就摆进 state.share，只取一
   assert.deepEqual(s.state.share, { text: '冷启动那一发', files: [] })
 })
 
-test('桌面启动不回 pending_share：那道平台门反向钉一次', async () => {
+// M4h §5.3：那道门的判据从内联 `=== 'android'` 换成纯函数 offersShareIntake，白名单多了 macos。
+// 正向（macos 取）与反向（windows 不取）各钉一次：只钉一边，删掉整道门或写反白名单都能活下来。
+test('macos 启动回 pending_share：M4h 的 DESKTOP_SHARE 槽靠这一次取用才上屏', async () => {
   const calls = []
-  const { ipc } = fakeIpc({ pendingShare: () => { calls.push(1); return Promise.resolve(null) } })
+  const { ipc } = fakeIpc({
+    // CIRCLE() 默认就是 macos（fixtures.js:9），所以这条不必覆写 platform。
+    pendingShare: () => { calls.push(1); return Promise.resolve({ text: '深链那一个', files: [] }) },
+  })
   const s = createStore(ipc)
   await s.start()
-  assert.deepEqual(calls, [], '删掉 start() 里 platform === "android" 那一层，这一句就会红——门没了没人知道')
+  assert.deepEqual(calls, [1], '桌面也取，且一次 start 只取一发')
+  assert.deepEqual(s.state.share, { text: '深链那一个', files: [] })
 })
 
+test('windows/linux 启动不回 pending_share：没有注册面就没有槽', async () => {
+  for (const platform of ['windows', 'linux']) {
+    const calls = []
+    const { ipc } = fakeIpc({
+      circleStatus: () => Promise.resolve(CIRCLE({ platform })),
+      pendingShare: () => { calls.push(1); return Promise.resolve(null) },
+    })
+    const s = createStore(ipc)
+    await s.start()
+    assert.deepEqual(calls, [], `${platform} 白名单外，取它是白跑一趟 IPC`)
+  }
+})
+
+// M4h §5.2：桌面的深链/托盘与 Android 的 Kotlin 直推都发 share:arrived，订阅必须绑上。
+// 少这一路时热启动的分享会静默丢掉（冷启动的 pending_share 反而能救回一发，测试会误绿），
+// 所以这条走 handlers 通道，不碰 pendingShare。
+test('EV_SHARE → shareArrived：热启动那一发从事件通道进弹层', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.share, null, '事件没来之前不许有弹层')
+  await handlers[EV_SHARE]({ text: '热启动那一发', files: [] })
+  assert.deepEqual(s.state.share, { text: '热启动那一发', files: [] })
+})
 test('未入网时的分享只出一句门，不摆弹层', async () => {
   const { ipc } = fakeIpc({ circleStatus: () => Promise.resolve(CIRCLE({ joined: false })) })
   const s = createStore(ipc)

@@ -14,6 +14,9 @@ export const EV_LAN_PENDING = 'lan:pending'
 export const EV_LAN_INVITE = 'lan:invite'
 // M4d：被踢专用通道（与 supervisor 的 EV_KICKED 逐字同）。payload = 被移出的 network_name 字符串。
 export const EV_KICKED = 'circle:kicked'
+// M4h：分享入向（与 supervisor 的 EV_SHARE 逐字同）。payload = { text, files:[{path,name,size}] }，
+// 判据在 state.js normalizeShare。两个平面共用这一发：Android 由 Kotlin 直推，桌面由深链/托盘发。
+export const EV_SHARE = 'share:arrived'
 
 // spec §7 的分页口径。与 Rust 侧 `commands::PAGE` 同值——两边各自单源会漂移，
 // 所以这条常量只被 ipc.js 导出一次，测试逐字钉住（ipc.test.js 第二条）。

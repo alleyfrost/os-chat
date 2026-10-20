@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, PAGE } from '../src/ipc.js'
+import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE, PAGE } from '../src/ipc.js'
 
 // Task 5 那张表的前端镜像：命令名 + JS 键逐字钉死。
 // 这条测试是整个前端的契约门——键名拼错在运行期只会变成「参数缺失」，
@@ -160,4 +160,10 @@ test('circleKick 的命令名与入参键逐字对齐', async () => {
 // M4d：被踢专用事件名逐字对齐 supervisor 的 EV_KICKED（'circle:kicked'）。
 test('EV_KICKED 事件名逐字对齐 supervisor', () => {
   assert.equal(EV_KICKED, 'circle:kicked')
+})
+
+// M4h §5.2：分享入向的事件名与 supervisor 的 EV_SHARE（'share:arrived'）逐字同。
+// 两个平面（Android 的 Kotlin 直推、桌面的深链/托盘）都发这一发，名字错一个字符就是静默丢分享。
+test('EV_SHARE 事件名逐字对齐 supervisor', () => {
+  assert.equal(EV_SHARE, 'share:arrived')
 })

@@ -7,7 +7,7 @@ import {
   normalizeShare, setShare, clearShare, shareSummary, SHARE_NEED_CIRCLE, SHARE_TARGET_GONE,
   orbitDriftSeconds, drawerTitleWithRtt, rttSubtitle, cycleIndex, nodePopover, escapeTarget,
   popoverVisible, shouldSendOnEnter, setKicked, removePeer, applyKicked, topBanner, floatBox,
-  offersAutostart,
+  offersAutostart, offersShareIntake,
 } from '../src/state.js'
 import { CIRCLE, PEER, IN, OUT, EV } from './fixtures.js'
 
@@ -534,5 +534,17 @@ test('offersAutostart：桌面三平台给这行开关，android 与还没拿到
   // '' 是 circle_status 还没回来的那一帧：不猜「大概是桌面」，先把开关收着。
   for (const p of ['android', '', null, undefined]) {
     assert.equal(offersAutostart(p), false, `${p} 不给——手机上这条命令永远回不了真值`)
+  }
+})
+
+// M4h §5.3：冷启动那一发 pending_share 只在「有注册面才有挂起槽」的平台取。
+// 白名单与 offersAutostart 同形（默认不给）：windows/linux 没有系统级的分享入口，槽永远是空的，
+// 多发一发只是白跑一趟 IPC——而 android 的槽是 Kotlin 那侧、macos 的是 M4h 的 DESKTOP_SHARE。
+test('offersShareIntake：android 与 macos 回 pending_share，windows/linux 与未知平台不给（M4h §5.3）', () => {
+  for (const p of ['android', 'macos']) {
+    assert.equal(offersShareIntake(p), true, `${p} 有挂起槽，冷启动要取这一发`)
+  }
+  for (const p of ['windows', 'linux', '', null, undefined]) {
+    assert.equal(offersShareIntake(p), false, `${p} 没有注册面就没有槽，取它是白跑一趟 IPC`)
   }
 })
