@@ -1,4 +1,4 @@
-# M4g–M4m — 桌面发布、常驻与分享接入面 · 验收记录
+# M4g–M4q — 桌面发布、常驻与分享接入面 · 验收记录
 
 日期：2026-10-20 · 分支 `main` · 依据 `specs/2026-10-19-m4g-desktop-residency-design.md`（§0–§5）
 与 `specs/2026-10-20-m4h-macos-share-intake-design.md`（§6 续段）。
@@ -788,3 +788,96 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
   静态 `style="`、内联 `<script>` 或远程源，它不会变红——那些面由 U132/U133 的载体读数兜。
   本轮读源码登记的现状是：`:style` 六处全走对象（⇒ `setProperty`，不受 `style-src` 管）、零静态 `style="`。
   这句话本身没有门，下次改界面时要重新读一遍。
+
+## 10. M4o / M4p / M4q 续段：产品号单源、测试目标的 clippy 口径、以及「关于那一格」被入网状态挡住
+
+**M4o 没有独立 spec**：它收的是路线图里那条「用户读到的产品号有两个数」，判据口径回到总 spec 的
+「界面不写死数字」与 M4g §6（设置浮层那一屏）。本节把 M4o 的读数、M4p 的门口径更正、M4q 的缺陷
+与 U135 那一格放在一起，因为它们共用同一发载体（18:05 重编的 `.app`）。
+
+### 10.0 M4o 的读数（版本单源，四条同数）
+
+一处源 = 根 `Cargo.toml:12` `[workspace.package] version = "0.2.0"`，六个 crate 全改 `version.workspace = true`。
+2026-10-20 现读四条：
+
+| 面 | 取法 | 读数 |
+| --- | --- | --- |
+| crate 号 | `grep -n '^version' Cargo.toml` | `0.2.0`（workspace 一处，crate 无裸版本） |
+| bundle 号 | `grep -n '"version"' crates/app/tauri.conf.json` | `0.2.0`（这一格**必须留着**：tauri-cli 缺它就不写 `tauri.android.versionName`，gradle 静默落 `"1.0"`） |
+| 桌面产物 | `plutil -p oschat.app/Contents/Info.plist` | `CFBundleShortVersionString => 0.2.0`、`CFBundleVersion => 0.2.0` |
+| CLI | `./target/debug/osctl --version` | `osctl 0.2.0`（改前报 `0.1.0`，那就是这一节的缺陷本体） |
+
+漂移门 `crates/app/src/commands.rs` 的 `crate_version_matches_the_bundle_config` 判前三条：crate 号 != bundle 号即红。
+本轮复量（`cargo test -p app --lib`）：**`test result: ok. 126 passed; 0 failed`**。
+
+### 10.1 M4p：`clippy --all-targets` 进构建门，测试目标四条清零
+
+上一档（`c2f4b43`）那句「clippy 清零」用的是裸 `cargo clippy --workspace`，**默认不编译 `tests/` 目标**，
+所以它绿的那天测试目录里已经躺着 4 条警告——门读的口径比它声称的窄。本轮两件事：
+
+1. `scripts/m4/desktop_bundle.sh` 第①步改成 `cargo clippy --workspace --all-targets -- -D warnings`，
+   注释里记下这次漏判的形状（「裸 `--workspace` 不覆盖 tests/」）；
+2. 那 4 条逐个实修，不 `#[allow]` 绕：`crates/osshare/tests/onboard.rs:526,568`（大小写不敏感比对改
+   `eq_ignore_ascii_case`）、`crates/osshare-proto/tests/frame.rs:175`（`write!` 无格式参改 `write_all`）、
+   `crates/osshare/tests/share_tcp.rs:268`（`match` 单臂改 `if let`）。
+
+复量（2026-10-20，本机，直接取被包装命令自己的退出码，不取管道的）：
+`cargo clippy --workspace --all-targets -- -D warnings` → **exit=0**，日志 1 行（只有 `Finished`），
+`^warning` 与 `^error` 各 **0** 行。判据是「红路在门里」：`-D warnings` 下任何一条警告都让第①步非零退出。
+
+### 10.2 M4q：一条分支少一行不报错，只在最需要它的时候什么都不显示
+
+**缺陷**：`版本` 那一格（M4o 加的）写进了 `<template v-else>`（已入网分支）里，`store.start()` 读它的
+那发 `app_version` 又挂在 `if (r.ok && r.value)` 的**成功面**上。合起来的效果是——**未入网**和**入网失败**
+这两屏连自己装的是哪一版都说不出口，而这两屏恰恰是唯一需要拿版本号说话的地方（远程排障第一句就是
+「你装的是哪版」）。分支里少一行不会报错、不会红日志，只会静悄悄什么都不显示。
+
+两条红测先行（各判一截）：
+
+- `crates/app/ui/test/about-row.test.js`（新建，静态判据）：找到 `版本` 那一行，判它自己带
+  `v-if="state.appVersion"`、判它的位置**在 `<button class="act leave">` 之后**（出了 joined 分支）、
+  **在 `<p v-if="state.circle.errorCopy">` 之前**（进了浮层公共尾）。
+  RED 读数：`版本行还在 joined 分支里面——未入网那一屏读不到自己的版本号`。
+- `crates/app/ui/test/store.test.js`（行为判据）：`circleStatus` reject + `appVersion` 回 `9.9.9`，
+  断言 `state.appVersion === '9.9.9'` 且 `state.booted === false`。
+  RED 读数：`'' !== '9.9.9'`。
+
+GREEN 改两处，各一截：`Scene.vue:462` 那一行搬到 `</template>` 与 `errorCopy` 之间（`.overlay > * + *` 的
+间距规则让它天然成行），`store.js` 把那发 IPC 搬到 `if (r.ok && r.value)` **之后**——排之后而不是之前，
+是为了 `booted` 不被这发 IPC 拖晚一帧；`booted` 的判据仍然只看 `circle_status`。
+
+复量：`npm test --prefix crates/app/ui` → **pass 360 / fail 0**（改前 358，加两条）；
+`bash scripts/m4/desktop_bundle.sh` → **exit 0**，六步全绿，`UI BUDGET PASS: 46988B < 204800B`，
+产物 `target/release/bundle/macos/oschat.app/Contents/MacOS/oschat` mtime **2026-10-20 18:05:31**
+（dist 那一发 18:04:05，即门第③步读过的那份字节被第④步嵌了进去）。
+
+### 10.3 U135 · 桌面载体上「未入网那一屏读得到版本号」——**环境阻塞（≠ PASS ≠ FAIL）**
+
+- [ ] **U135 载体 `.app` 的未入网屏里，版本那一行在位** — **环境阻塞（2026-10-20 18:20）**
+  取法（载体侧一切就绪）：`open -n --env OSCHAT_DATA_DIR=/tmp/oschat-u135-XXXX ./oschat.app`
+  （`osshare::config::data_dir()` 认这个变量，crates/osshare/src/config.rs:109-118），
+  拿一份全新未入网身份，不碰本机真实配置目录；然后用 §1 那套路读 `AXWebArea` 里有没有 `版本` 那一格。
+  **挡在哪**：界面不可读。同一条取数链本轮四条读数——
+  `ioreg -l -w 0 | grep -o 'CGSSessionScreenIsLocked"=[A-Za-z]*'` → **2 个会话全是 `Yes`**（屏锁着）；
+  14:4x 那轮能读出 `AXWebArea 'oschat'` 的同一支 `/tmp/m4m_ax_text.swift`，现在打印 `AXWebArea 不在位`；
+  `/tmp/m4q_axcheck.swift` 对 App 元素：`AXWindows rc=0 count=1`、写 `AXManualAccessibility` → **-25205**、
+  写 `AXEnhancedUserInterface` → **-25208**，而 `AXIsProcessTrusted()` 仍是 `true`；
+  `CGWindowListCopyWindowInfo` 照常列出窗（pid 57209 / window 11934 / layer 0 / 936x649）。
+  ⇒ 进程、窗、窗口服务器那一面都在，缺的只有 AX 那条 DOM——与 §6.2 那四条症状**逐字同形**，
+  那一节已用 Finder / Chrome 同场对照证明这是屏锁而不是产物坏了。本轮不再重跑那个对照（同一条结论，
+  且屏锁状态本身已经直接读到）。
+  **屏解后重跑**：把上面那条 `open -n --env` 换成临时目录重发一次，读 `AXWebArea` 里
+  `版本` 一格的有无与那个数；已入网那一屏用默认识别目录再读一次，作对照（两屏都该有同一行数）。
+
+  一条方法登记，免得下次有人拿它当载体证据：**字符串级 grep 证明不了内嵌字节**。
+  同一支 `oschat` 二进制 `grep -aoF appVersion` → **0** 命中，而 dist 那份 JS 里 **6** 命中
+  （Tauri 把 dist 压缩内嵌，原文不在二进制里）。所以「产物里是修复后的前端」这一格只能靠
+  **门序**（②③ 读 dist 判据 → ④ 嵌同一份 dist → ⑤⑥ 断言 bundle 结构）而不是 grep 计数。
+
+### 10.4 本节登记的未证边界与一条缺陷（不在本档修）
+
+| 一格 | 现状 | 何时结 |
+| --- | --- | --- |
+| U135 界面半截 | 环境阻塞（屏锁），载体与探针都已在位 | 屏解后按 §10.3 那条 `open -n --env` 重跑 |
+| **`开机自启` 那一行同样只在已入网分支里**（`Scene.vue:447`，在 `<template v-else>` 内） | 与 M4q 修掉的形状一模一样：未入网屏看不见这一格。但它**不完全是同一件事**——`canAutostart` 的根据是 `state.circle.platform`，那个数只有 `circle_status` 成功才有；把它搬到公共尾要么让未入网屏出现一个没有平台可判的开关，要么给 `platform` 另开一条不挂 `circle_status` 的读路，两者都与 M4g spec §6 那条「显示的是系统那边的真值」冲突 | 要修得先改 M4g §6 的口径（平台号从哪读），不是界面层的决定。**登记，下一档若真要动未入网屏的常驻格，把它一起带上** |
+| U133 / U123–U125 / U127–U131 | 手机面（华为 CDY-AN00 未上线） | 设备回到网内与 U121–U126 同批跑 |
