@@ -324,9 +324,11 @@ pub fn take_desktop_share() -> Option<serde_json::Value> {
 
 /// 交付一次外部接入（M4h §3.2）——深链、Finder 打开方式、托盘剪贴板三个入口共用这一道门。
 ///
-/// `Payload` 那一支的**顺序是先写槽、再发事件**：冷启动那一刻前端还没有订阅者，事件必然落空，
+/// `Payload` 那一支三发，**顺序是先写槽、再发事件、最后唤窗**：冷启动那一刻前端还没有订阅者，事件必然落空，
 /// 只有槽能把这一发带到 `start()` 之后的 `pending_share()`；反过来（先发后写）如果进程在两步之间
-/// 没了，两边都留不下。`Ignore` 不交付任何东西，也只打 `desktop::INTAKE_IGNORED` 这一条
+/// 没了，两边都留不下。唤窗必须在两发之后（体内那条早退路不该闪窗），也必须有——关窗即隐藏之后
+/// 「进程在、窗看不见」就是常态，不唤窗的交付等于没交付（M4i 读码读出来的那一格）。
+/// `Ignore` 不交付任何东西，也只打 `desktop::INTAKE_IGNORED` 这一条
 /// **固定**事件名——URL 的任何片段都不进日志（§3.1 第一条纪律：那串文本可能就是用户刚复制的密码）。
 #[cfg(not(target_os = "android"))]
 pub fn deliver_intake(handle: &AppHandle, intake: crate::desktop::Intake) {
@@ -343,6 +345,10 @@ pub fn deliver_intake(handle: &AppHandle, intake: crate::desktop::Intake) {
             };
             stash_desktop_share(json.clone());
             crate::supervisor::emit_event(handle, crate::supervisor::EV_SHARE, json);
+            // 唤窗排在最后两发**之后**：序列化失败那条早退路不该闪一下窗，而交付没落定就唤窗
+            // 唤出来的是空弹层。这一发不能省——M4g 的「关窗即隐藏」让常态变成「进程在、窗看不见」，
+            // 弹层落在看不见的窗里就是「点了什么都没发生」，而日志里两发动作都在、一个字不红。
+            crate::reveal_main_window(handle);
         }
     }
 }

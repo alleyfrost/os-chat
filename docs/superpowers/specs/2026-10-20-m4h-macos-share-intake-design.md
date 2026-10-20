@@ -104,7 +104,11 @@
 2. `Ignore` → 只打 `desktop::INTAKE_IGNORED`（§3.1 那条纪律的日志落点；不交付、不解释内容）。
    这一支原来是 `=> {}`，于是 U117 后半句「日志里只有固定事件名」没有载体——
    「深链被拒」与「深链根本没到」在日志里读起来一模一样。
-3. `Payload` → **先写挂起槽，再发事件**（顺序不能反：反了就有「事件已发、槽还空」的丢帧窗口）：
+3. `Payload` → **先写挂起槽，再发事件，最后唤窗**（前两步的顺序不能反：反了就有「事件已发、槽还空」的丢帧窗口；
+   唤窗必须在两发之后——体内那条序列化早退路不该闪一下窗）：
+   - 唤窗这一发是 M4i 读码补的，本档 §3.2 原文只有两发。理由不在接入面里，在 M4g 那一档的「关窗即隐藏」：
+     桌面常驻的常态从此是「进程在、窗看不见」，两发都做完而窗不唤，弹层就落在看不见的窗里，
+     症状与整块缺席一模一样（用户点完什么都没发生），而日志一个字不红。托盘剪贴板那一条走的也是这道门。
    - 槽是 `platform.rs` 里的**进程级 static**（`static DESKTOP_SHARE: Mutex<Option<Value>>`，
      顶层 `static` 初始化器支持 `Mutex::new`，不需要 `OnceLock` 包一层），不是 managed state。
      §2.1 读实的两条理由：① `Opened` 可能早于 `setup`（`setup` 挂在 `Ready` 上），那一刻 managed state 还没装；
@@ -188,6 +192,10 @@ Android 分支一字不动：`run_mobile_plugin` 那一条与 static 槽互不�
      这条读 plist 原文——XML 里没有 Rust 的注释/字符串规则，拿代码扫描器扫它是假读数；
    - ⑮ `EV_SHARE` 事件名在 `supervisor.rs` 与 `ui/src/ipc.js` 两边**逐字同**。
    被扫文件从 M4g 的八份加到十份（补 `desktop.rs`、`Info.plist`、`ipc.js`）。
+   **列表后补的两档（原话「七条 ⑩–⑯」因此不作数）**：⑰ 是 T7 实测读实的——桌面 tracing 的
+   writer 必须是 stderr 且显式 `with_ansi(false)`，否则 `open`/Finder 双击起来的进程 fd1 就是 `/dev/null`，
+   ⑯ 那一发与 `CLIPBOARD_EMPTY` 那句人话谁都读不到（§5.5）；⑱ 是 M4i 读码补的——`Payload` 一支要唤窗，
+   见 §3.2 那条更正。读数条数随之 25 → 26 → 27，`node --test` 钉的就是这个数：少一条就是那一档没跑。
 3. **前端单测**（`node --test`）：`EV_SHARE` 常量、订阅接线、`offersShareIntake(platform)` 判据（android+macos 给，
    windows/linux 暂不给——没有注册面就没有挂起槽），冷启动那条门的平台判据从 `=== 'android'` 换成纯函数。
    离线判据的回归测试同步加了三档 red-by-construction（⑯ 不打 warn / ⑯ 现拼文案 / ⑪–⑯ 整支缺席），

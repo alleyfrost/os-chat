@@ -143,6 +143,7 @@ const platformShareIntake = [
   '            let Some(json) = payload.share_json() else { return; };',
   '            stash_desktop_share(json.clone());',
   '            crate::supervisor::emit_event(handle, crate::supervisor::EV_SHARE, json);',
+  '            crate::reveal_main_window(handle);',
   '        }',
   '    }',
   '}',
@@ -265,15 +266,24 @@ const failsText = (r) => r.fails.join('\n')
 
 // —— 先钉「判据自己会红」 ——
 
-test('十七档判据全绿时不报错，且每条都产出读数', () => {
+test('十八档判据全绿时不报错，且每条都产出读数', () => {
   const r = judgeAll(libGreen, platformGreen, supervisorGreen)
   assert.equal(r.fails.length, 0, failsText(r))
-  // 26 条读数：M4g 那 18 条（桌面/android 两条链各三次 + 命令名单 + 托盘 + 桌面发射 +
+  // 27 条读数：M4g 那 18 条（桌面/android 两条链各三次 + 命令名单 + 托盘 + 桌面发射 +
   // Kotlin 通道 + 桌面自启两个实现 + 命令登记 + 两个泵各一处 + Cargo 段归属 / bundle 字段 / capabilities）
-  // + M4h 的八条（Opened 分支、deliver_intake 的写槽+发事件、Ignore 一支的固定事件名、
+  // + M4h 的九条（Opened 分支、deliver_intake 的写槽+发事件+唤窗、Ignore 一支的固定事件名、
   // take_pending_share 回槽、托盘三项、plist 的 scheme+rank、事件名两端逐字同、桌面日志载体是 stderr）。
   // 少一条就是那条判据没跑。
-  assert.equal(r.readings.length, 26, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+  assert.equal(r.readings.length, 27, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+})
+
+// 交付门的第三发动作：Payload 一支唤窗。关窗即隐藏（M4g §3）之后，桌面常驻的常态就是「进程在、窗看不见」，
+// 这时一条深链交付的弹层落在看不见的窗里——用户点完什么都没发生，而日志里两发动作都在、一个字都不红。
+test('Payload 一支只交付不唤窗判红：关窗态下弹层落在看不见的窗里', () => {
+  const plat = cutLine(platformGreen, 'crate::reveal_main_window(handle);')
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /reveal_main_window/)
 })
 
 test('桌面 subscriber 不写 stderr 判红（GUI 启动路径下 stdout 会进 /dev/null）', () => {
@@ -747,15 +757,15 @@ test('仓库现状：桌面常驻面与分享接入面判据全绿', () => {
   assert.equal(r.fails.length, 0, failsText(r))
   // 不钉行号：这几份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
   // 钉的是每条判据都真跑出了读数（少一条就是那条判据没执行）。
-  assert.equal(r.readings.length, 26, r.readings.join('\n'))
+  assert.equal(r.readings.length, 27, r.readings.join('\n'))
   for (const want of [
     'notification 插件', 'Kotlin 渠道', 'notify_copy', 'notifyMessage',
     'autostart 插件', 'autostart_enabled', 'autostart_apply', 'generate_handler',
     'spawn_pumps', 'spawn_lan_pump',
     'single_instance 插件', 'build_tray', 'bundle', 'capabilities', 'Cargo.toml',
-    // M4h §5.2 的八组（⑩–⑰）
+    // M4h §5.2 的九组（⑩–⑱）
     'Opened', 'deliver_intake', 'INTAKE_IGNORED', 'take_pending_share', 'tray_menu_items', 'Info.plist', 'EV_SHARE',
-    '桌面 tracing writer',
+    '桌面 tracing writer', 'Payload 一支唤窗',
   ]) {
     assert.ok(r.readings.some((x) => x.includes(want)), `读数里没有「${want}」：\n${r.readings.join('\n')}`)
   }

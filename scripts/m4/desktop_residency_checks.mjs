@@ -30,7 +30,7 @@
 // ⑨ capabilities/default.json 的 permissions 与 M2 定版**逐字相同**：多一条是放宽权限面
 //    （spec §8.1 第四条防的「顺手加个 plugin:default」），少一条是把那三条既有能力删了。
 //
-// —— 以下是 M4h（分享接入面）的八条，spec §5.2 + §3.1 的拒绝面 ——
+// —— 以下是 M4h（分享接入面）的九条，spec §5.2 + §3.1 的拒绝面 ——
 // ⑩ lib.rs 的 `RunEvent::Opened` 分支：**每一处**都要在 `#[cfg(target_os = "macos")]` 下
 //    （这个变体在 Linux/Windows 上不存在，裸写就是那两个平台编不过），且紧邻的几行里要同时把
 //    urls 交给 `desktop::intake_from_urls` 并交给 `platform::deliver_intake`——分支在而没接线，
@@ -66,6 +66,10 @@
 //    （tracing-subscriber 0.3.23 源码 `impl Default for Layer` 里 `make_writer: io::stdout` + `is_ansi: cfg!(...)`），
 //    于是这一档的载体——文件——里 344/356 行裹着转义码，探针与人读的都是噪音。
 //    只认桌面那一支：Android 那一支的 writer 是 logcat，两条链混了就没有桌面日志。
+// ⑱ platform.rs 桌面 `deliver_intake` 的 **Payload 那一支**要唤窗（体内要有 `reveal_main_window(`）。
+//    这是 M4i 读码读出来的一格：M4g-T2 把「关窗」做成「隐藏」之后，桌面常驻的常态是「进程在、窗看不见」，
+//    一条深链这时交付成功（写槽与发事件都在）却落在看不见的窗里——用户点完什么都没发生，日志一个字不红。
+//    必须只认 Payload 一支的体内：`Reveal` 一支本来就唤窗，拿整个函数体判 includes 会永远绿。
 //
 // 离线回归：crates/app/ui/test/desktop-residency-checks.test.js。
 //
@@ -731,6 +735,35 @@ export function judgeDesktopResidency(input) {
           );
         } else {
           readings.push(`platform.rs:${lineOf(plat.raw, deliver.offset)} deliver_intake 的 Ignore 一支打 desktop::INTAKE_IGNORED（固定事件名，不含 URL 任何片段）`);
+        }
+      }
+    }
+
+    // —— ⑱ Payload 那一支还要唤窗：交付 ≠ 看得见（M4i 读码读出来的缺陷）——
+    // M4g-T2 把「关窗」做成「隐藏」，于是桌面常驻的常态是「进程在、窗看不见」。一条深链在这时走完
+    // ⑪ 的两发动作，弹层落在看不见的窗里：用户点完什么都没发生，而日志里写槽与发事件都在、一个字都不红。
+    // 三发里最容易被省的就是这一发——它不影响「有没有交付」，只影响「交付了看得见吗」。
+    // 区间口径与 ⑯ 同源（同层 match 的下一分支起点就是尾界）：从 Payload 分支的 `=>` 起，
+    // 到下一发 `Intake::` 为止；Payload 是 match 的最后一支，尾界取不到就是体的末尾。
+    // 只认 Payload 一支体内的那一发：`Reveal` 一支本来就有 reveal_main_window，拿整体内 includes 判
+    // 会永远绿——那正是这一格要的判据形状（省掉唤窗的那份代码照样过）。
+    if (deliver && deliver.body.trim()) {
+      const PAYLOAD_ARM = 'Intake::Payload';
+      const payloadAt = deliver.body.indexOf(PAYLOAD_ARM);
+      if (payloadAt === -1) {
+        fails.push(
+          `platform.rs:${lineOf(plat.raw, deliver.offset)} 桌面 deliver_intake 没有 ${PAYLOAD_ARM} 那一支：有内容的那一发没有交付面，三发判据无从落笔`,
+        );
+      } else {
+        const arrowAt = deliver.body.indexOf('=>', payloadAt + PAYLOAD_ARM.length);
+        const nextArm = deliver.body.indexOf('Intake::', arrowAt + 2);
+        const arm = deliver.body.slice(arrowAt, nextArm === -1 ? undefined : nextArm);
+        if (!arm.includes('reveal_main_window(')) {
+          fails.push(
+            `platform.rs:${lineOf(plat.raw, deliver.offset)} deliver_intake 的 Payload 一支没唤窗（体内缺 reveal_main_window(）——关窗即隐藏之后常态就是「进程在、窗看不见」，弹层落在看不见的窗里，用户点完什么都没发生而日志一个字都不红`,
+          );
+        } else {
+          readings.push(`platform.rs:${lineOf(plat.raw, deliver.offset)} deliver_intake 的 Payload 一支唤窗（reveal_main_window）：关窗态下交付的弹层看得见`);
         }
       }
     }
