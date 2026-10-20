@@ -442,18 +442,23 @@ watch(nodes, (list) => {
             <button class="act" :disabled="busy" @click="refreshCode">刷新匹配码</button>
           </span>
         </div>
-        <!-- M4g（spec §6）：开机自启。显示的是系统那边的真值（start() 读回来那一发），
-             按钮文字是「点下去会做什么」——落账失败时这一位不会跟着用户点的那一下走。 -->
-        <div v-if="canAutostart" class="kv">
-          <span class="muted">开机自启</span>
-          <span class="code-row">
-            <span>{{ state.autostart ? '已开启' : '已关闭' }}</span>
-            <button class="act" :disabled="busy" @click="toggleAutostart">{{ state.autostart ? '关闭' : '开启' }}</button>
-          </span>
-        </div>
         <p class="muted">局域网设备不在圈子里也能直传：点外圈的设备开面板，那里有「互联」和「邀请入圈」。</p>
         <button class="act leave" :disabled="busy" @click="leave">退出圈子</button>
       </template>
+
+      <!-- M4g（spec §6）：开机自启。显示的是系统那边的真值（start() 读回来那一发），
+           按钮文字是「点下去会做什么」——落账失败时这一位不会跟着用户点的那一下走。
+           M4r：这一行原先在 joined 分支里，于是「要开自启得先入圈」。常驻与入圈是两件事，
+           刚装好还没入圈的那台机器恰恰是要登录后自己起来的那台。守卫仍是 canAutostart（平台判据），
+           而 platform 在 circle_status 里取的是编译目标、joined=false 时同样有值（dto.rs:115），
+           所以搬出来就够，不需要给平台串另开一条 IPC。 -->
+      <div v-if="canAutostart" class="kv">
+        <span class="muted">开机自启</span>
+        <span class="code-row">
+          <span>{{ state.autostart ? '已开启' : '已关闭' }}</span>
+          <button class="act" :disabled="busy" @click="toggleAutostart">{{ state.autostart ? '关闭' : '开启' }}</button>
+        </span>
+      </div>
 
       <!-- M4o：产品号只有一处源——start() 那一发 app_version 回的是 Rust 的 PackageInfo，
            与 Info.plist / APK 的 versionName 同一个数；读不到就整行不出现，界面上不留空的版本号。
