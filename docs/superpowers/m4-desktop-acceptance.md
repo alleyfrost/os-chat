@@ -1,4 +1,4 @@
-# M4g–M4r — 桌面发布、常驻与分享接入面 · 验收记录
+# M4g–M4u — 桌面发布、常驻与分享接入面 · 验收记录
 
 日期：2026-10-20 · 分支 `main` · 依据 `specs/2026-10-19-m4g-desktop-residency-design.md`（§0–§5）
 与 `specs/2026-10-20-m4h-macos-share-intake-design.md`（§6 续段）。
@@ -1221,4 +1221,112 @@ M1/M2 的判定悬空）。
 | 仓外凭证不在本门射程 | `intro.sqlite`（含活 secret，按私钥级对待）、`oschat.toml`、仓外 keystore 都是**运行时/部署侧**文件，本来就不进仓 | 由 `deploy_vps.sh` 与 §3 的「不 cat 整档」口径管，不由这条门管 |
 | 摘要不轮换 | 裁决，不是待办（§12.4） | 除非哪天量到摘要能被离线字典命中（119 bit 随机值不在这个面） |
 | 全仓 rustfmt 基线不对齐 | HEAD 有 525 处未对齐 / 53 个档（§12.1 实测）；新增档只按**单档** `rustfmt --check` 交 | 哪天决定一次性对齐全仓时**单独一档提交**，别混进切片；没有任何脚本跑 `cargo fmt`，所以这不是待办而是裁决 |
+
+---
+
+## 13. M4u 续段：现网公网 hub 双实例复跑（osctl CLI 载体）
+
+载体状态与本档前几节一样：手机侧仍不可用（`adb devices` 0 台、Mac 锁屏），所以这一档**不开新的真机 U 序列**，
+它做的是另一件事——**出厂那条公网路已经很久没被现网复验过**。M4j 之后所有验收都跑在 localhost 拓扑上
+（`scripts/m1/integration_local.sh`、`scripts/m2/integration_local.sh` 的 hub 是探针 bin、
+`INTRO_BOOTSTRAP_PEERS=tcp://127.0.0.1:11010`、intro 用临时 SQLite），它们证明不了编译期默认的
+`DEFAULT_INTRO_URL`（`crates/osshare/src/onboard.rs:28`）与盘上双出口这条路今天还成不成立。
+最近一次公网复跑的读数是 2026-10-11（`m2-share-acceptance.md` §7），隔了九个里程碑。
+
+没有产品代码改动，因此本档**不触发合法重编**；读数全在 `capture/m4u-2026-10-20/vps-e2e.txt`。
+
+### 13.0 前置复量（四件，缺一件读数就不算现网）
+
+| 一件 | 读数 |
+| --- | --- |
+| 二进制 | `osctl 0.2.0`，构建自 HEAD `19d062a`（`cargo build --release -p osctl`）——**这条差点造假**：盘上的 `target/release/osctl` 是 10-20 17:15 的旧物，M4o 的版本单源（`4aa8a95`，17:47）在它之后，旧 bin 自述 `0.1.0`。不重跑 `--version` 就直接宣布「现构建」会读出旧版本 |
+| 服务侧 | `systemctl is-active oschat-hub oschat-intro` → `active active` |
+| 数据面钉版 | VPS `/usr/local/bin/easytier-core` → `2.7.0-8b7f1f01`，与 `crates/osnet/Cargo.toml` 的 `tag="v2.7.0"` 和 `scripts/m1/deploy_vps.sh` 的派生值同数（§11 那条门判的正是这个同数） |
+| intro 活体 | `GET /intro/v1/circles/anyname/roster` → `HTTP/2 401 {"error":"unauthorized"}`（未授权且不耗配额，M4d 的 401→revoked 面在现网确实还在） |
+
+### 13.1 读数（一条一趟，数值全按 §5 的口径当读数不当阈值）
+
+| 一步 | 读数 | 与 2026-10-11 的对照 |
+| --- | --- | --- |
+| 入网两契约行 | `circle created`、`joined as dev-2 10.77.0.3`；盘上 `tcp://` 出口 1 行、`wss://` 出口 1 行 | 同形 |
+| 冷启动首拨 | 双侧 `SHARE ready` 1s；serve 起→A 见 `dev-2 online` **1s**、→B 见 `dev-1 online` **1s** | 同值（1s/1s）。M1 的 ~90s 是冷 NAT 首拨，create/join 已把双方 seen 报给 intro，之后不该复现 |
+| G1 双向文本 | A→B 11B delivered 1s；B→A 14B delivered 1s；两侧 `RECV` 行齐、B 侧 `INBOX` 行齐 | 同形（那轮 2s） |
+| G2 256MiB | delivered 268435456B，**753s**；sha256 两侧一致；`blobs/<id>/src.bin`；进度行 1024 条（每 256KiB 一条） | 那轮 163s≈1.6 MiB/s，本轮 0.34 MiB/s，**慢 4.6×**（见 §13.3） |
+| G5 补达 | 离线期间 delivered=0；第二次 `dev-2 online` → `delivered` **≤1s**（轮询粒度 0.5s，只低估）；`OUT` 三行齐（`queued 1 no-overlay-route` → `sending` → `delivered 1`） | 那轮这一步是**退化读数**（起点根本不存在，见 §13.2） |
+| 全量计数 | A 侧 `EVENT` 三条全序（online/offline/online）；`STATE dev-2` 154 条（153 online + 1 offline）；A 侧 1189 行、B 侧 159 行**全是契约行，非契约行 0** | 那轮未采这一项 |
+| 负断言 | `STORE recovered` 在三个 serve 日志各 0 次（全新目录不该有恢复）；`pgrep` 无残留进程 | 同 |
+
+M4n 那条静默预算在公网长传上也守住了：一次 753s 的 256MiB 传输里，`OUT sending` 与 `STATE` 快照同序落盘，
+stderr 一条诊断都没漏出来——§11 那档担心的「长跑把上游内部刷进契约面」没有发生。
+
+### 13.2 做法上唯一一处加强：把 G5 的起点做出来
+
+`m2-share-acceptance.md` §5 读数口径 ② 记的是这么一件事：第二台设备若在 A 的离线判定窗（`tick=5s`×`miss=3`=15s）
+内回归，A 侧不产生 offline、也就不会有第二次 online EVENT ⇒ 「online→delivered」的**计时起点根本不存在**，
+采集器只能打 `0s` 加一条 FATAL。2026-10-11 那轮撞的就是这个，所以那轮的 G5 公网读数不证明补达路径。
+
+本轮把顺序改成 **kill B → 等到 A 的 offline EVENT → 再 `--wait 0` 排队 → 再重启 B**：起点必然存在。
+于是「上线事件驱动的冲刷」（M4-4 那条：路由恢复即冲刷，不等心跳轮询）在**公网路径上**第一次拿到正向读数 ≤1s。
+≤5s 那条门仍然只由本地脚本判——这一格是给公网加了一条正向读数，不是把门搬到了公网。
+
+### 13.3 G2 慢 4.6×：一条必须被分辨的读数，本轮分辨了一半
+
+公网耗时无窗口断言（§5 口径），所以 753s 不是门红。但「慢」有两种解释，产品后果完全不同：
+链路拥塞（不用管）／数据面回归（必须开修复轮）。旧档只有耗时，这两者**分不开**。
+
+本轮能分开是因为 `STATE` 快照 5s 一打、与 `OUT sending` 行同序进同一份日志 ⇒ 按该 id 首末进度行切段
+就是传输期间的 RTT 采样：
+
+| 一段 | 样本 | min | p50 | p90 | max |
+| --- | --- | --- | --- | --- | --- |
+| G2 传输窗口内（日志第 7..1180 行） | 150 | 19ms | 83ms | 170ms | **1091ms** |
+| 传输结束后 | 3 | 21ms | 21ms | — | 27ms |
+
+150 个采样 ≈ 753s ÷ 5s，切片确实覆盖了整段传输；传输一停 RTT 立刻回落到 21–27ms。
+**256MiB 这一路把叠加态 RTT 抬到 p50=83ms、尾部 1.09s**，0.34 MiB/s 与这个抬升同向。
+
+据此判「家宽晚峰/VPS 出口拥塞」证据更足——但这是**推断不是证明**：本轮两实例共用同一物理出口，
+手上没有并排基线（同链路的非 easytier 对比、或第二台机器），所以数据面回归没被排除。登记成 U138。
+
+顺带一条设计事实，免得下一个人把 `rtt=-` 读成坏：tick 心跳由字典序小者单侧发起
+（`crates/osnet/src/control.rs:324` `is_pinger`），所以只有 A=dev-1 侧的 `STATE` 带数值，
+B 侧 153 条全 `rtt=-` 是设计内；非 pinger 侧要数值走 API ping（`:875`，app 面的抽屉 RTT 就是这么拿的）。
+
+### 13.4 采集器：三条口径更正，并收进仓内 `scripts/m2/vps_e2e.sh`
+
+本轮实跑的是一次性脚本，读数以它为准；同形态进仓时改掉三条本轮查出的口径缺陷——
+
+1. **吞吐整除截断**：`$(( 268435456 / 1048576 / 753 ))MB/s` 打成 `0MB/s`。读数没被骗（用 awk 浮点复算成
+   348.1 KiB/s），但一个会自己说 0 的采集器不可信，改成 `B/s + KiB/s + MiB/s` 三档。
+2. **「暂无数值 RTT」是假阴性**：那条 INFO 在 t=1s 打，而快照 5s 一打，当时必然还没有 `STATE` 行——
+   它把「还没到采样点」说成「没有数值 RTT」。改成第 6 步 `wait_grep` 一条带数值的 `STATE` 行，找不到才 fail。
+3. **`grep -n … | head -1` 在 pipefail 下得 141**：上游 grep 收到 SIGPIPE，一条成立的读数被打成假红
+   （本轮在验证仓内脚本时真撞上，exit 141）。抽成 `first_line_no`/`last_line_no` 两个逐条兜 `|| true` 的小函数，
+   再由调用方判空。`rtt_stats` 的末尾同样兜 `|| true`：非 pinger 侧整份日志零条数值 RTT，
+   `grep` 的 1 会被 pipefail 放大成函数非零退出。
+
+仓内脚本**不是**本轮读数的产生者——§13.3 的 RTT 切片是我对它产出的同一份 `serve_a.log` 手工跑的，
+原命令逐条附在归档里。进仓后用真实日志复量过 `rtt_stats`：窗口切片 `样本=150 min=19 p50=83 p90=170 max=1091`、
+全量 `样本=153`、零样本侧打「无采样」且脚本存活到最后一条——三条都与手工读数同数。
+它是**采集器不是门**：要 ssh、要公网，不进任何 CI 与脚本链。
+
+### 13.5 口径更正：`m2-share-acceptance.md` §5 那句「匹配码可照 M1 实录」
+
+M4t 装了 `crates/osnet/tests/archive_hygiene.rs`，活凭证三腿扫 `capture/`（`crates/intro-svc/src/codes.rs`
+的 32-hex token、`onboard.rs` 的 20 位字母数字 secret、匹配码形态的判据注释见该文件）。
+而 §5 的采集纪律原文写的是「匹配码可照 M1 实录」——**这两句互相矛盾，且文档那句是错的一方**：
+匹配码是活的凭证，抄进归档就永久留着，抄的那一刻没有任何东西报错（§3 的不对称代价同一条）。
+本轮已就地改写成掩码占位串口径，并顺手把同句里的 hub 日志腿也写准：`journalctl` 取回来是给人读的，
+进仓要过 §3 的脱敏（`network_secret_digest` 的方括号换成不含数字的占位串），不是整段抄进归档就算合规。
+M1/M2 归档里那些已抄进去的真值不轮换、不删档（§12.4 的裁决仍然成立：一天 TTL，早过期）。
+
+### 13.6 本节登记的边界
+
+| 一格 | 现状 | 何时结 |
+| --- | --- | --- |
+| **U138** G2 公网慢 4.6× 的解释面 | §13.3 的 RTT 切片把方向指向链路，但**没有并排基线**就排除不了数据面回归 | 下一次现网跑 `scripts/m2/vps_e2e.sh` 时同链路加一条非 easytier 的吞吐基线（或换第二台机器）；两条同涨同落才算结 |
+| **U139** 打包载体上的公网路 | 本轮跑的是 **osctl CLI**，`.app` 与 APK 里同一条公网路（M4g/M4h 的桌面常驻、M3c 的手机面）自 M4j 起没在现网复跑过；§8/§9 那几格也全都跑在 localhost 上 | 手机解锁 + USB 恢复后，与 U121–U126、U135 那批真机腿同批跑一轮打包态公网 |
+| **U140** 断电后的损坏块没有修复路径 | 收件顺序是 rename→入库→尽力 Ack（`crates/osshare/src/server.rs:657` 起），六处 tmp+rename 站点**零 fsync**；掉电可以留下「DB 行在、blob 被截断」。查过三处都没有出口：`inbox_delete` 是软删保 blob（`crates/app/src/commands.rs:393`）、`already_had` 只按 DB 行判（`server.rs:514` `insert_json`）、sha 只在发送端算、读路径不复验。**不是本轮发现，是本轮审计登记**，修它要先量 fsync 的代价再定方案 | 开一档专门做：先本地量 `sync_all`（macOS 走 `F_FULLFSYNC`=51，会刷整盘缓存，代价必须实测不能假设）在 256MiB 腿上的开销，再在「rename 前落盘 / 重传时复验 / 配置腿单独落盘」三种里定 |
+| 公网续传（G3/G4 那两档） | 断流后半截续传仍只在本地脚本证明过，本采集器不含那两步 | 与 U139 同批；或给采集器加一条中途 kill 的腿 |
+
 

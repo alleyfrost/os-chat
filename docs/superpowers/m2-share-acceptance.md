@@ -182,9 +182,11 @@ kill "$A" "$B2" 2>/dev/null; wait 2>/dev/null || true
   A 不会产生 offline、也就不会有第二次 online EVENT ⇒ 轮询「online 增量」的采集器会打出退化读数（`0s`）与 FATAL 行；
   这时判读依据是 **STATE 行**（`^(EVENT|OUT) ` 的 grep 模式把它滤掉了），见 §5 命令块末三条 grep。
 - 冷启动事实登记：B 第一次出现在 overlay 上、A 第一次拨通 dev-2 的实际秒数（M1 实测 ~90s 量级）。
-- 采集纪律：`ssh` 命令与归档都不出现 `oschat.toml` 内容；匹配码可照 M1 实录；hub 侧日志按时间窗
-  `journalctl -u oschat-hub --since -15m --no-pager > "$CAP/vps-hub.log"`（本轮实跑取 15m 窗以覆盖冷启动段；
-  VPS 侧动作沿用 M1 授权，勿装新包）。
+- 采集纪律：`ssh` 命令与归档都不出现 `oschat.toml` 内容；**匹配码不落档**（M4t 前这句写的是「可照 M1 实录」，
+  那是错的口径，已于 2026-10-20 按 `m4-desktop-acceptance.md` §3 与 §13.5 更正为掩码占位串）；hub 侧日志按时间窗
+  `journalctl -u oschat-hub --since -15m --no-pager` 取，**取回来是给人读的，进仓前要过 §3 的脱敏口径**
+  （`network_secret_digest` 的方括号换成不含数字的占位串），不是整段抄进 `$CAP/vps-hub.log` 就算合规
+  （本轮实跑取 15m 窗以覆盖冷启动段；VPS 侧动作沿用 M1 授权，勿装新包）。
 
 ## 6. 交叉门 G8
 
