@@ -89,7 +89,7 @@ release build 耗时                → 热缓存（增量，本次实跑归档�
 | 项 | 现状 | M4 要做 | 出处 |
 |---|---|---|---|
 | macOS `.app` / `.dmg` 打包、图标资产 | `tauri.conf.json` 的 `bundle.active=false`、`icon=[]`；发布门是裸二进制 | 填回 `bundle` 三行 + 图标资产 + 签名 | Task 2 的三处刻意选择；spec §1 把打包出 M2 |
-| CSP | `security.csp=null`（dev 下 Vite 内联样式 + HMR 会白屏） | 打包态才可真验，写死 CSP 并验窗不白 | Task 2 conf 注释；spec §11 |
+| CSP | **已修（2026-10-20，M4m）**。`security.csp` 不再是 `null`，换成一条收紧的全局字符串（`default-src 'self'` + `script-src 'self'` + `style-src 'self'` + `img-src 'self' data:` + `connect-src 'self' ipc: http://ipc.localhost` + `object-src/frame-src/form-action/frame-ancestors 'none'` + `base-uri 'self'`）。**「dev 下会白屏」那句理由是假的**：tauri 2.12.3 `manager/mod.rs:361-370` 的 `fn csp()` 只在 `!is_dev()` 时读 `security.csp`（dev 读未配的 `dev_csp`），而 tauri-build 2.7.2 `src/lib.rs:593-611` 把 `is_dev()` 定义为「编译时**没有** `custom-protocol`」——dev 面从来收不到这一条头，Vite 内联样式与 HMR 跟它无关。打包态这条头是贴在 HTML 资产上的**响应头**（`manager/mod.rs:422-450` → `protocol/tauri.rs:182`），`set_csp` 只在有内联 hash/nonce 时才补 `'self'`，dist/index.html 两者皆无 ⇒ 写进去的那串就是发出去的那串，逐字。 | 真机复验（桌面 `.app` 与 Android WebView 两面各一格：窗不白 + 零 violation）；离线判据 `scripts/m4/csp_checks.mjs` 已接进三道构建门 | 判据回归 `crates/app/ui/test/csp-checks.test.js`（15 条）；`m4-desktop-acceptance.md` §9 |
 | 托盘 / 自启 / 单例 / `oschat://` | 未做；同机两扇窗靠手工 Cmd-Q | 单例 + 托盘 + 关窗不退出 | spec §1 出 M2 清单、§11 风险表 |
 | `osctl` 无 tracing subscriber | app 侧有（dev debug / release warn），osctl 仍静默 | 补 osctl 侧 | spec §9 末行 |
 | 文本条目没有状态 chip | **已修（2026-10-13，`0f8f2dc`）**。文本气泡加 chip + 重试按钮，与文件卡片共用 `chipText`/`LABEL`（queued/sending/delivered/failed） | 真机 WKWebView 肉眼看文本气泡出现 chip | Task 9 U25 的口径注；Conversation.vue text 分支 |

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # M4g 桌面发布门 + M4h 分享接入面复量（spec §8.2 / M4h §5）：六步串行，任何一步红即非零退出。
 #   ① cargo test -p app --lib —— 桌面常驻的纯判据、通知文案表、自启结果表、tray id 表、深链语法表都跑在这一发
-#   ② 离线判据：desktop_residency_checks.mjs 吃十份源码文件（判据 ①–⑱ 见脚本头），再加既有四判据复量
+#   ② 离线判据：desktop_residency_checks.mjs 吃十份源码文件（判据 ①–⑱ 见脚本头），再加既有四判据复量，
+#      外加 CSP 判据（scripts/m4/csp_checks.mjs，吃 tauri.conf.json 那句字符串）
 #   ③ npm run build + ui_budget（gzip 预算）+ es_floor_judge（产物下限门，它吃 dist，所以只能排在 build 后）
 #   ④ cargo tauri build --features custom-protocol --bundles app —— 产 .app
 #   ⑤ 产物结构断言：Contents/MacOS/oschat 在位且可执行、Info.plist 五条（identifier/executable/icon/
@@ -19,7 +20,7 @@
 # scripts/m4/intake_privacy_probe.sh；它在 U119 里点，与肉眼门 U100–U107 同档，不属本门职责。
 #
 # ②/③ 的归属与 spec §8.2 的字面分组差一步：es_floor_judge 吃的是 crates/app/ui/dist，而 dist 是 ③ 的
-# npm run build 产的。把「吃产物的判据」排在产物之前等于判一份上一发的旧 dist——所以 ② 只留吃源码的四份，
+# npm run build 产的。把「吃产物的判据」排在产物之前等于判一份上一发的旧 dist——所以 ② 只留吃源码的五份，
 # 吃 dist 的那份跟着 build 走。M3c release 门没有这个问题是因为它把 vite build 整个塞进了 ②。
 #
 # dmg 这一腿从 ④ 的红路挪进 ⑥，两个原因都是读源码 + 实测钉出来的：
@@ -48,7 +49,7 @@ step() { echo; echo "== $*"; }
 step "① cargo test -p app --lib"
 cargo test -p app --lib
 
-step "② 离线判据：桌面常驻 + 分享接入面十文件 + 既有四判据（源码面）复量"
+step "② 离线判据：桌面常驻 + 分享接入面十文件 + 既有四判据（源码面）复量 + CSP"
 node scripts/m4/desktop_residency_checks.mjs \
   crates/app/src/lib.rs \
   crates/app/src/platform.rs \
@@ -75,6 +76,11 @@ test -n "$RUST_CMDS" || { echo "② 找不到声明 #[tauri::command] 的 Rust �
 # shellcheck disable=SC2086  # 名单按空白分词是故意的：路径全在本仓控制下，不含空格。
 node scripts/m3/content_uri_checks.mjs $RUST_CMDS \
   || { echo "② 有收 path: String 的命令没过 content:// 门（上一条 node 的 stderr 就是原因）"; exit 1; }
+# CSP 判据：单源 scripts/m4/csp_checks.mjs（离线回归：crates/app/ui/test/csp-checks.test.js）。
+# 它排在 build 之前跑得动，是因为判据吃的是 tauri.conf.json 那句字符串本身，不吃产物——
+# 而那句字符串会由 codegen 编进二进制、运行时作为**响应头**贴在 HTML 资产上（tauri 2.12.3 manager/mod.rs:422-450）。
+node scripts/m4/csp_checks.mjs crates/app/tauri.conf.json \
+  || { echo "② CSP 没过判据（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ vite build + gzip 预算 + 前端下限门（dist 在场之后才跑得了它）"
 npm run build --prefix crates/app/ui

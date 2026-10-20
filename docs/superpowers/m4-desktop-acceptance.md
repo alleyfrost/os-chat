@@ -1,4 +1,4 @@
-# M4g–M4i — 桌面发布、常驻与分享接入面 · 验收记录
+# M4g–M4m — 桌面发布、常驻与分享接入面 · 验收记录
 
 日期：2026-10-20 · 分支 `main` · 依据 `specs/2026-10-19-m4g-desktop-residency-design.md`（§0–§5）
 与 `specs/2026-10-20-m4h-macos-share-intake-design.md`（§6 续段）。
@@ -658,3 +658,65 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
 - **M4k 那句 422 人话**（`e14c48a`）不在这发载体里——§7.6 的新鲜度判据数出来 M4k = 0。
   它要下一次合法重编才上机，届时才有 U 格。
 - **U103/U104 与两机桌面发送腿**仍在 §5 那份未证边界里，本节没动它。
+
+---
+
+## 9. M4m 续段：打包态 CSP（离线门已过，真机两格登记在这里）
+
+日期：2026-10-20 · 没有自己的 spec，收的是 `m2-app-acceptance.md` §5 那张欠账表里 CSP 那一行的尾巴。
+
+**这一档在仓库里做到的半截（全部有读数，不需要再验）**：
+
+- `crates/app/tauri.conf.json` 的 `app.security.csp` 从 `null` 换成一条收紧的全局字符串；
+  那一串逐字发出去（`set_csp` 只在有内联 hash/nonce 时才补 `'self'`，dist/index.html 两者皆无）。
+- 判据单源 `scripts/m4/csp_checks.mjs`（SCHEMA 1），回归 `crates/app/ui/test/csp-checks.test.js` 15 条：
+  `node --test crates/app/ui/test/*.test.js` = **356 pass / 0 fail**（本档之前是 341，+15 全是这一片的）。
+- 门接线：`desktop_bundle.sh` ②、`android_apk.sh` ②、`android_apk_release.sh` ② 各加一发
+  `node scripts/m4/csp_checks.mjs crates/app/tauri.conf.json`。手机两档也接，是因为两个 build 脚本都带
+  `--features custom-protocol` ⇒ 打包的 APK 真会收到这一条头（dev 面一条都没有）。
+  三份脚本 `bash -n` 均 OK；门对当前配置 **CSP GATE PASS**（10 条指令读数、exit 0），
+  把 `csp` 改回 `null` 的那发红路 exit 1。
+- Chrome 实测（同一份 dist、同一串 CSP 作为响应头由本地静态服务器贴在 HTML 资产上，形状与 Tauri 一致）：
+  应用挂载成功、`.orbit` 的 `:style` 计算值仍是 `150s`、`setAttribute('style', …)` 那条**被拦并打出 violation**
+  （⇒ `style-src 'self'` 够用，`'unsafe-inline'` 是不必要的放权）、CSS 里唯一那条 data-URI 背景
+  （`.drawer-switch`，实测宽 186.515625px）照常生效、一张远程 `https://…png` 被 `img-src` 拦下。
+  控制台**只有那一条被拦的探针**，真实界面零 violation。
+
+**没做到的半截**：以上全在浏览器与离线门里。CSP 是贴在打包产物上的响应头，两面的真机载体各要一格。
+
+- [ ] **U132 桌面 `.app` 的 CSP 不白屏、零 violation** — **待跑**（下一次 `.app` 重编才是载体；当前树上的产物编于本档之前）
+  操作（「不白屏」半截，判据沿用本档 §1 那一套）：`open ./oschat.app`，用
+  `CGWindowListCopyWindowInfo([.optionOnScreenOnly])` 按 pid 过滤确认合成窗在场，
+  再按 §1 备注 1 点名（`AXManualAccessibility`）取 `AXWebArea`，看三栏布局、径向场景在转、抽屉能开。
+  期望：**不白屏**；玻璃样式（含 `.drawer-switch` 那条 data-URI 背景）在场；
+  `open --env RUST_LOG=debug --stdout/--stderr` 收下来的日志里没有新的加载失败。
+  **诚实登记一处取法未定**：「零 violation」那一半要靠 WKWebView 的 JS 控制台，本仓还没有一条自动化路径能读到它
+  （桌面档此前的读数都走 Rust 侧日志，不进 webview 控制台）。可选两条：Safari 的 Web Inspector 手工看一次 Console，
+  或在 devtools 构建里读。跑之前先把取法定下来、把定下的取法写回这一格，别只写个结论。
+  判定：窗在 + 界面正常 = 这半截 PASS；白屏或样式缺失 = FAIL，且要先分清是「策略写窄了」还是
+  「产物里新增了一份内联脚本/远程源」——前者改策略，后者是新增面必须显式登记，不能靠放开 `'unsafe-inline'` 蒙过去。
+  这一格还顺带读一条以前没证的事：桌面 WKWebView 对这条头的**实际执行**（此前的读数全来自 Chrome）。
+
+- [ ] **U133 Android WebView 的 CSP 不白屏、零 violation** — **待跑**（与 U121–U126 同一发载体，解锁后一起跑）
+  前置：这一格要**新编**的 APK——当前在装的那份（2026-10-19 17:20）编于 M4m 之前，机上那份根本没有这条头。
+  操作：解锁手机 → `bash scripts/m3/android_apk.sh`（② 里就含 CSP 判据）→ 装机 →
+  按 §8 那条「界面半截走 CDP」的路子拿 webview（`pidof com.oschat.app` → `webview_devtools_remote_<pid>` →
+  `adb forward tcp:9222 localabstract:<sock>`，照 [scripts/m3/narrow_viewport.sh:60-75](../../scripts/m3/narrow_viewport.sh#L60)；
+  socket 只在 **debug** 包里存在），
+  订阅 `Log.entryAdded` 与 `Runtime.consoleAPICalled` 后再让页面走一遍，页内表达式仍须 **es2018**。
+  期望：前端照常挂载（U121 那半截同一次读数即可复用）、这两条事件里零 CSP violation、
+  分享弹层与收件通知这些走 CSS 的界面没因为样式被拦而变形。
+  判定：挂载 + 零 violation = PASS；有 violation = FAIL。
+  **特别留意一处两面差异**：`connect-src` 里 `http://ipc.localhost` 这一格是为 windows/android 的
+  data-channel 留的（tauri 2.12.3 `scripts/core.js` 的 `convertFileSrc` 在这两个平台拼
+  `ipc://localhost/…`，`scripts/ipc-protocol.js` 走 `fetch`），而 `canUseCustomProtocol = osName !== 'android'`
+  ⇒ 手机上这条 fetch 失败会 console.warn 后退回 `window.ipc.postMessage`。
+  所以 U133 若看到一条**退路仍可用**的 warn，那不是 CSP 拦的，别把它当成这格的 FAIL；
+  真被 CSP 拦的形状是 `Refused to fetch … violates … "connect-src"`。
+
+### 9.1 本档不覆盖的 CSP 尾巴（登记）
+
+- **dev 面（`cargo tauri dev`）没有 CSP**，这是上游的定义而非缺陷（`is_dev()` = 没开 `custom-protocol`）。
+  所以「dev 一切正常」永远证不了 CSP，U132/U133 不能被 dev 轮代替。
+- CSP 只管 HTML 资产的响应头，**不管 Rust 侧命令面**：`capabilities/default.json` 那套权限面另有门
+  （`desktop_residency_checks.mjs`），两者不互相覆盖。

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # M3a 门（spec §7）：五步串行，任何一步红即非零退出。
 #   ① 工具链预检（java 17 / ANDROID_HOME+NDK / tauri-cli ~2.12 / rustup target / init 生成物的 compileSdk）
-#   ② vite build + 前端下限门 es2018 + 分享弹层判据 + 搬字节线程面判据 + content:// 门判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 与 scripts/m3/android_io_checks.mjs 与 scripts/m3/content_uri_checks.mjs 各一份）
+#   ② vite build + 前端下限门 es2018 + 分享弹层判据 + 搬字节线程面判据 + content:// 门判据 + CSP 判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 与 scripts/m3/android_io_checks.mjs 与 scripts/m3/content_uri_checks.mjs 与 scripts/m4/csp_checks.mjs 各一份）
 #   ③ cargo tauri android build --apk --debug --target aarch64（custom-protocol 必须开——debug 不开读 devUrl，装机即白屏）
 #   ④ APK 存在 + apksigner verify + 三条产物断言（JNI 符号 / 内嵌 assets / merged manifest 的三条判据：权限集 + <service> 总量 + 分享 filter）
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
@@ -58,6 +58,13 @@ test -n "$RUST_CMDS" || { echo "② 找不到声明 #[tauri::command] 的 Rust �
 # shellcheck disable=SC2086  # 名单按空白分词是故意的：路径全在本仓控制下，不含空格。
 node scripts/m3/content_uri_checks.mjs $RUST_CMDS \
   || { echo "② 有收 path: String 的命令没过 content:// 门（上一条 node 的 stderr 就是原因）"; exit 1; }
+# CSP 判据：单源 scripts/m4/csp_checks.mjs（离线回归：crates/app/ui/test/csp-checks.test.js）。
+# 手机这一档也要跑，是因为第③步带了 --features custom-protocol：tauri-build 2.7.2 src/lib.rs:593-611 把
+# is_dev() 定义为「编译时没有 custom-protocol」，manager/mod.rs:361-370 的 fn csp() 只在 !is_dev() 时读 security.csp，
+# 于是这一发 APK 加载的是打包资产、HTML 响应上真贴了这一条头（dev 面一条都没有）。
+# 判的是源码 tauri.conf.json 那串——它由 codegen 编进这一发二进制，与上面几格同吃源码的形状。
+node scripts/m4/csp_checks.mjs crates/app/tauri.conf.json \
+  || { echo "② CSP 没过判据（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ cargo tauri android build --apk --debug --target aarch64"
 (cd crates/app && cargo tauri android build --apk --debug --target aarch64 --features custom-protocol)

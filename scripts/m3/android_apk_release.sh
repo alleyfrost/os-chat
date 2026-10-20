@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # M3c release 门（spec §6）：六步串行，任何一步红即非零退出。
 #   ① 工具链预检（与 debug 门同一份 scripts/m3/toolchain_check.sh，含 step() 与 CS/APKSIGNER 两把）
-#   ② vite build + 前端下限门 es2018 + 分享弹层判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 各一份）
+#   ② vite build + 前端下限门 es2018 + 分享弹层判据 + content:// 门判据 + CSP 判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 与 scripts/m3/android_io_checks.mjs 与 scripts/m3/content_uri_checks.mjs 与 scripts/m4/csp_checks.mjs 各一份）
 #   ③ cargo tauri android build --apk --target aarch64 --features custom-protocol —— **不带 --debug**
 #   ④ 签名配置在场 + 产物恰好一个 + 非 -unsigned + apksigner verify + 指纹逐字等于 fixture + release 的 merged manifest 三条判据
 #   ⑤ R8 到底跑没跑（mapping.txt 的在场读数）+ 按注解的三条 keep 规则在场
@@ -43,6 +43,10 @@ test -n "$RUST_CMDS" || { echo "② 找不到声明 #[tauri::command] 的 Rust �
 # shellcheck disable=SC2086  # 名单按空白分词是故意的：路径全在本仓控制下，不含空格。
 node scripts/m3/content_uri_checks.mjs $RUST_CMDS \
   || { echo "② 有收 path: String 的命令没过 content:// 门（上一条 node 的 stderr 就是原因）"; exit 1; }
+# CSP 判据：单源 scripts/m4/csp_checks.mjs（离线回归：crates/app/ui/test/csp-checks.test.js），与 debug 门同一份。
+# release 变体同样带 --features custom-protocol，HTML 响应上贴的就是这一条头；判据吃源码 tauri.conf.json 那串。
+node scripts/m4/csp_checks.mjs crates/app/tauri.conf.json \
+  || { echo "② CSP 没过判据（上一条 node 的 stderr 就是原因）"; exit 1; }
 
 step "③ cargo tauri android build --apk --target aarch64（release：不带 --debug）"
 (cd crates/app && cargo tauri android build --apk --target aarch64 --features custom-protocol)
