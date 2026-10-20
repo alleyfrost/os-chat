@@ -43,6 +43,9 @@ export function initialState() {
     // M4g（spec §6）：开机自启的**系统真值**。起态 false = 关（Rust 侧没登记就是关），
     // 上屏前还要被 start() 那一发 autostart_state 覆写一次；覆写与否看平台（offersAutostart）。
     autostart: false,
+    // M4o：产品号。起态是空串（读不到就不占一格），真值由 start() 那一发 app_version 填，
+    // 源头是 Rust 的 PackageInfo——界面上不许有第二个版本号。
+    appVersion: '',
     // M3c（spec §3）：分享面板送进来的「意图」——{ text: string|null, files: [{name,path,size}] } | null。
     // 它绝不自动发：只有用户在 ShareSheet 点名某台设备后 shareSend 才动传输。
     share: null,

@@ -533,6 +533,14 @@ pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
     crate::platform::autostart_apply(&app, enabled)
 }
 
+/// 关于那一格的产品号。值取自 `PackageInfo::version`——codegen 从 tauri.conf.json 的 `version` 生成它
+/// （缺那一格才落到 `env!("CARGO_PKG_VERSION")`，tauri-codegen 2.7.2 `context.rs:255`），
+/// 与 macOS 的 Info.plist、APK 的 versionName 同一个源。这里既不写死数字，也不拿 crate 版本当产品号。
+#[tauri::command]
+pub fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
 /// 改设备显示名：PATCH intro-svc /v1/devices/me → 更新 config → 更新 Hub.cfg 内存值。
 /// 不停 plane/osnet——改名是数据层变更，不触碰组网拓扑。对端下次 roster poll 自然拉到新名。
 #[tauri::command]
@@ -764,6 +772,23 @@ pub async fn lan_invite(state: State<'_, AppState>, host: String) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 产品版本只有一个源：tauri.conf.json 的 `version`。CLI 打包与 Android 的 `tauri.properties`
+    /// 都读它（tauri-cli 2.12.2 `mobile/android/mod.rs:1156` 那条 `if let Some(version)`——
+    /// 缺这一格时 gradle 会静默落到 `"1.0"`），`PackageInfo::version` 也读它
+    /// （tauri-codegen 2.7.2 `context.rs:255`）。crate 版本走 workspace 继承，
+    /// 而 `osctl --version` 打印的正是 crate 版本：两条分开漂，用户读到的就是两个产品号。
+    #[test]
+    fn crate_version_matches_the_bundle_config() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json 得能解析");
+        let bundle = conf["version"].as_str().expect("tauri.conf.json 必须有 version 那一格");
+        assert_eq!(
+            env!("CARGO_PKG_VERSION"),
+            bundle,
+            "crate 版本与 bundle 版本漂了：bundle 侧是 {bundle}"
+        );
+    }
 
     /// 裁决 E：已就绪时入网命令一律拒绝，且 copy 里必须给出「退进程 + osctl」这条路。
     /// 只说「不行」而不说怎么办，是 P4 三态收敛要避免的那类死胡同。

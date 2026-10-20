@@ -172,6 +172,10 @@ export function createStore(ipc) {
         const a = await attempt(() => ipc.autostartState())
         if (a.ok) state.autostart = !!a.value
       }
+      // M4o：关于那一格的产品号，两边都读（版本不是平台状态，Android 上一样要说得出这是哪一版）。
+      // 读失败就留空串——Scene.vue 的 v-if 会把那一行收掉，界面上不出现「空着的版本号」。
+      const v = await attempt(() => ipc.appVersion())
+      if (v.ok && typeof v.value === 'string') state.appVersion = v.value
     }
   }
 

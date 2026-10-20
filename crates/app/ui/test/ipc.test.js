@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { makeIpc, EV_PEERS, EV_INBOX, EV_OUTBOX, EV_RECOVERED, EV_CIRCLE, EV_LAN, EV_LAN_PENDING, EV_LAN_INVITE, EV_KICKED, EV_SHARE, PAGE } from '../src/ipc.js'
 
 // Task 5 那张表的前端镜像：命令名 + JS 键逐字钉死。
@@ -32,6 +33,7 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
   await ipc.pendingShare()
   await ipc.autostartState()
   await ipc.autostartSet(true)
+  await ipc.appVersion()
 
   assert.deepEqual(
     calls.map(([cmd]) => cmd),
@@ -39,7 +41,7 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
       'circle_status', 'create_circle', 'join_circle', 'roster_refresh', 'peers',
       'send_text', 'send_file', 'inbox_list', 'inbox_list', 'inbox_mark_read_by_peer',
       'inbox_delete', 'outbox_list', 'outbox_retry', 'save_to', 'save_to_media',
-      'pending_share', 'autostart_state', 'autostart_set',
+      'pending_share', 'autostart_state', 'autostart_set', 'app_version',
     ],
   )
   assert.deepEqual(calls.map(([, a]) => a), [
@@ -60,7 +62,21 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
     {},
     {},
     { enabled: true },
+    {},
   ])
+})
+
+// 交叉门：ipc.js 里每一条 `invoke('x')` 的 x 都必须出现在 lib.rs 的 generate_handler! 名单里。
+// 上面那条钉的是「前端叫得出什么名字」，这一条钉的是「Rust 那头有没有人接」——两边各自为证时，
+// 漏登记在运行期只会让那一格界面永远空白，不报错、不红日志（M4g 判据⑤对 autostart 两条做的同一件事，这里扩到整张表）。
+test('ipc.js 的每条命令都在 lib.rs 的 generate_handler! 名单里', () => {
+  const js = fs.readFileSync(new URL('../src/ipc.js', import.meta.url), 'utf8')
+  const rs = fs.readFileSync(new URL('../../src/lib.rs', import.meta.url), 'utf8')
+  const names = [...js.matchAll(/invoke\('([a-z_]+)'/g)].map((m) => m[1])
+  // 门自己失效的两种形状都要判红：正则没命中（扫出 0 条）与只扫出一小截。
+  assert.ok(names.length >= 30, `只扫到 ${names.length} 条 invoke：要么命令表被删空，要么这条正则失效了`)
+  const missing = names.filter((n) => !new RegExp(`app::commands::${n}\\s*,`).test(rs))
+  assert.deepEqual(missing, [], '这些前端命令在 Rust 的登记名单里找不到')
 })
 
 // `Option` 参数一律显式给值：`null` 走 serde 的 None，缺键则依赖 Tauri 的默认处理——

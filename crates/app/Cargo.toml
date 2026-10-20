@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 # icons/icon.png 是编译期必需品，不是发布资产：

@@ -30,6 +30,9 @@ function fakeIpc(over = {}) {
     // M4g §6：自启两位的静默默认——桌面启动读到「关」，点开关就把用户那一下原样回显（成/败由各自测试覆写）。
     autostartState: () => Promise.resolve(false),
     autostartSet: (enabled) => Promise.resolve(enabled),
+    // 关于那一格的版本串：默认回一个**不是**任何真实产品号的哨兵——各测试靠它证明屏上是 IPC 回的值，
+    // 而不是前端某处写死的数字。
+    appVersion: () => Promise.resolve('9.9.9'),
     // —— M5：lan_* 的静默默认成功回包。返回形状逐字对齐 commands.rs 的 lan_* 签名。
     lanScan: () => Promise.resolve([]),
     lanPeers: () => Promise.resolve([]),
@@ -879,6 +882,16 @@ test('Android 启动不回 autostart_state：那条命令在手机上永远回 f
   await s.start()
   assert.deepEqual(calls, [], '删掉 start() 里 offersAutostart 那道门，这一句就会红')
   assert.equal(s.state.autostart, false)
+})
+
+// —— M4o 关于那一格：产品号只有一个源，屏上不许有第二个数字 ——
+test('启动读一发 app_version：关于那格显示的是包里带的号，不是前端写死的', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({ appVersion: () => { calls.push(1); return Promise.resolve('9.9.9') } })
+  const s = createStore(ipc)
+  await s.start()
+  assert.deepEqual(calls, [1], '一次 start 只读一发：产品号不会在运行期变，没有轮询的理由')
+  assert.equal(s.state.appVersion, '9.9.9', '屏上是 IPC 的哨兵回包，证明这一格没有第二张版本号')
 })
 
 test('setAutostart 落账成功：开关位写回的是回包里的真值', async () => {

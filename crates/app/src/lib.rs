@@ -278,6 +278,7 @@ pub fn run() {
             app::commands::pending_share,
             app::commands::autostart_state,
             app::commands::autostart_set,
+            app::commands::app_version,
             app::commands::lan_scan,
             app::commands::lan_peers,
             app::commands::lan_interconnect,
