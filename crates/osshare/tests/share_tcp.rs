@@ -265,11 +265,12 @@ async fn interrupted_file_resumes_from_nonzero_offset() {
                     let _ = t.send(());
                 }
             }
-        }) => match r {
-            // 一次都没 await 就传完了 = 没复现中断，用例前提不成立（8MiB 一定超环回缓冲）
-            Ok(rep) => panic!("没截住：整传在到达 {CUT} 前就跑完了 {rep:?}"),
-            // 自己先撞到写超时也算「中途结束」，下面用 tmp 长度证明确实只传了一半
-            Err(_) => {}
+        }) => {
+            // 一次都没 await 就传完了 = 没复现中断，用例前提不成立（8MiB 一定超环回缓冲）；
+            // 反过来，自己先撞到写超时也算「中途结束」，下面用 tmp 长度证明确实只传了一半
+            if let Ok(rep) = r {
+                panic!("没截住：整传在到达 {CUT} 前就跑完了 {rep:?}");
+            }
         },
     }
 

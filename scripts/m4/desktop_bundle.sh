@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # M4g 桌面发布门 + M4h 分享接入面复量（spec §8.2 / M4h §5）：六步串行，任何一步红即非零退出。
 #   ① cargo test -p app --lib —— 桌面常驻的纯判据、通知文案表、自启结果表、tray id 表、深链语法表都跑在这一发
+#      外加 `cargo clippy --workspace --all-targets -- -D warnings`：口径是 --all-targets，
+#      因为只跑 `--workspace` 判的是 lib/bins，测试目标里的 lint 一条也看不见（详见 ① 那段注释）
 #   ② 离线判据：desktop_residency_checks.mjs 吃十份源码文件（判据 ①–⑱ 见脚本头），再加既有四判据复量，
 #      外加 CSP 判据（scripts/m4/csp_checks.mjs，吃 tauri.conf.json 那句字符串）
 #   ③ npm run build + ui_budget（gzip 预算）+ es_floor_judge（产物下限门，它吃 dist，所以只能排在 build 后）
@@ -46,8 +48,13 @@ cd "$(dirname "$0")/../.."
 
 step() { echo; echo "== $*"; }
 
-step "① cargo test -p app --lib"
+step "① cargo test -p app --lib + workspace 全目标 clippy"
 cargo test -p app --lib
+# clippy 的口径必须是 --all-targets：只跑 `cargo clippy --workspace` 看不见任何测试目标。
+# 本仓 2026-10-20 就这么漏过一次——那一档把 lib/bins 的 12 条清零并记账「清零」，而 tests/onboard、
+# tests/share_tcp、tests/frame 里还挂着 4 条，直到下一档手跑 --all-targets 才现形。
+# -D warnings 让「新增一条」与「测试目标里有一条」都红在这一发，不等下一档有人想起来手跑。
+cargo clippy --workspace --all-targets -- -D warnings
 
 step "② 离线判据：桌面常驻 + 分享接入面十文件 + 既有四判据（源码面）复量 + CSP"
 node scripts/m4/desktop_residency_checks.mjs \

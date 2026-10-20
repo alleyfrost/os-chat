@@ -172,7 +172,7 @@ async fn token_serde_form_is_kebab_case_and_matches_as_str() {
 async fn unknown_tag_fails_before_payload_arrives() {
     let (mut r, mut w) = tokio::io::duplex(128);
     w.write_all(&(60u32).to_be_bytes()).await.unwrap();
-    w.write_all(&[b'{']).await.unwrap(); // 未知 tag；w 保活：流不断、body 永远不来
+    w.write_all(b"{").await.unwrap(); // 未知 tag；w 保活：流不断、body 永远不来
     let e = tokio::time::timeout(std::time::Duration::from_millis(200), decode_frame(&mut r))
         .await
         .expect("未知 tag 必须 5 字节头一到就判死，不许等 body")

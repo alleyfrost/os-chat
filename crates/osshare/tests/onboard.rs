@@ -523,7 +523,7 @@ async fn refresh_updates_saved_code_and_sends_bearer() {
     assert!(
         s.headers
             .iter()
-            .any(|h| h.to_ascii_lowercase() == "authorization: bearer tok-1"),
+            .any(|h| h.eq_ignore_ascii_case("authorization: bearer tok-1")),
         "refresh 必须带 device_token：{:?}",
         s.headers
     );
@@ -565,7 +565,7 @@ async fn kick_deletes_peer_and_keeps_local_config() {
     assert!(
         s.headers
             .iter()
-            .any(|h| h.to_ascii_lowercase() == "authorization: bearer tok-1"),
+            .any(|h| h.eq_ignore_ascii_case("authorization: bearer tok-1")),
         "kick 必须带 device_token：{:?}",
         s.headers
     );
