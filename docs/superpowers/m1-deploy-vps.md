@@ -371,6 +371,45 @@ VPS：systemctl stop oschat-intro
 
 ---
 
+## 8. 升级例行：easytier 钉版漂移门 + `upgrade_easytier.sh`
+
+（主 spec §9 风险表第 1 行「上游破坏性更新 | P1 原则：git 依赖锁 tag，`osnet` 单点承接，例行升级探针」的落地；§10 M4 行末项「升级例行」。）
+
+**为什么要一门。** 数据面两头是**两个不同产物**：客户端链的是从 pin tag 源码编出来的库（osnet 依赖），VPS 上跑的 hub 是 `deploy_vps.sh` 按 `EASYTIER_VERSION` 下载的官方二进制。这两者之间没有构建期约束——漂了不报编译错、不报红日志，只有用户连不上网。所以需要一个门把「同一个版本号」在六个书写点钉死。
+
+**六处钉版 surface（全部实测锚点，2026-10-20）：**
+
+| 书写点 | 锚点 | 形态 |
+|--------|------|------|
+| osnet 库依赖（参考源） | crates/osnet/Cargo.toml:7（`easytier`）、:11（`easytier-core`） | `tag = "v2.7.0"` |
+| M0 探针依赖 | probe/Cargo.toml:8 | `tag = "v2.7.0"` |
+| 根 workspace lock | Cargo.lock | 3 行 `?tag=v2.7.0#8b7f1f0196edb5b580829ed5f135050fb5853478` |
+| 探针 lock | probe/Cargo.lock（**由 probe/.gitignore:2 排除在版本控制外**） | 同上 rev（存在时） |
+| VPS hub 安装版本 | scripts/m1/deploy_vps.sh:25 | `EASYTIER_VERSION="2.7.0"` |
+| 模块文档口径 | crates/osnet/src/lib.rs:1 | 「osnet：easytier v2.7.0 网桥…」 |
+
+注意 `crates/app/Cargo.toml:49-50` 的 `tauri-plugin-autostart/notification = "2.7.0"` 是同数不同物，门用「同一行里既要出现 easytier 字样又要出现版本号」的判据避开误伤。
+
+**门本体：`crates/osnet/tests/dep_pin.rs`（7 条）**。零脚本改动即接入——`scripts/m5/lan_e2e.sh` ① 就是 `cargo test --workspace`（scripts/m5/lan_e2e.sh:20-21），2026-10-20 实跑 `cargo test --workspace` 全绿、`Running tests/dep_pin.rs … 7 passed; 0 failed`。判据取向：**参考点是 osnet manifest**（主 spec §9 的「单点承接」），其余五处必须与它一致；**锚点找不到就判红、不当跳过**（两条 `#[should_panic]` 专门钉死这条：manifest 缺 `tag =` 行、lock 里 0 条 EasyTier source 行，都必须 panic 而不是「没东西可比所以通过」）。
+
+**可伪性实量（2026-10-20，逐处注入漂移再还原；五条读数逐条记在 `docs/superpowers/m4-desktop-acceptance.md` §11.3）：** 4 处证明会咬——probe manifest（`v2.6.4 vs v2.7.0`）、`deploy_vps.sh` 版本（`hub 是 2.6.4，客户端链的却是 2.7.0`）、osnet 模块文档（`v9.9.9` 那条「注释在替门说谎」）、probe lock 的 rev（跨 lock 不同 rev）。第 5 处（根 `Cargo.lock` 里单条 tag 漂）**门判 ok**：cargo 在测试读到它之前已按 manifest 重解析改回，跑完 `tag=v2.6.4` 残留 0 处、与 HEAD 无字节差异——所以那条断言防的是「评审时读到的这份文件」而不是「构建出来的产物」，这一点写进测试头注释，不声称六处全由判据兜住。
+
+**例行工具：`scripts/m1/upgrade_easytier.sh`**（三种模式）：
+- `check`（默认，只读）：打印六处当前钉版读数 + 上游最新 tag + `cargo test -p osnet --test dep_pin`，用于「今天漂没漂」。
+- `probes`：依次跑四个真探针（`scripts/m0/two_process.sh`、`scripts/m1/integration_local.sh`、`scripts/m3/android_apk.sh`、`scripts/m4/desktop_bundle.sh`），即主 spec 说的「例行升级探针」。
+- `apply vX.Y.Z`：先形状校验（rc 1）／要升的就是当前钉的号时**幂等空转**（rc 0，不是失败）／拒未发布 tag（rc 1），再 sed 三处 manifest → `cargo update -p easytier -p easytier-core` → 断言 lock 里 3 行同步到新 `tag#rev` → 同步 `EASYTIER_VERSION` 与模块文档 → 跑门 + 全仓测试。**回滚只覆盖第 2 步**：`cargo update` 挂（或重解析后 lock 不跟）时还原 manifest 并退出 1，lock 本来就没动；第 3 步（部署号/文档的 sed 计数不符）与第 4 步（门或全仓测试红）落在 `set -euo pipefail` 上直接红着退出，**此时六处已经改到新号、脚本不还原**——那是「钉位改歪了，停下来给人看」的形态，按本节六处表逐处改回再跑 `check` 复齐。演练到的是第 2 步那条（`apply v2.6.4`）：退出码 1、`md5 -c` exit 0、`git status --porcelain` 空。
+
+**今天量到的三个 cargo 事实（决定了脚本的顺序）：**
+1. 手改 Cargo.lock 的 **tag** 会被 cargo 在下次构建前静默修复（改后命中 1 → 跑完 0）。所以 lock-tag 那条断言防的是「评审时读到的这份文件」，不是「构建出来的产物」。
+2. 手改 lock 的 **rev** 不被修复，但假 rev 会让 cargo 直接拒绝解析（`revision … not found`）——所以 rev 断言只在 lock 里是合法值时才有意义。
+3. `cargo update` 失败时 Cargo.lock **字节不变**，所以「先改 manifest、让 cargo 决定 lock」的顺序是安全的，不需要备份 lock 本体。
+
+**上游事实（2026-10-20）：** `git ls-remote --tags` 最新即 **v2.7.0**——我们钉的就是最新，因此没有第二个可解析的 tag 可以拿来演练。**诚实边界：`apply` 的成功路径本档没演练过**（只演练过拒绝路径与失败回滚）；`probes` 序列同样没跑过。另有一条要记住：tag 从 v2.6.4 升到 v2.7.0 时，workspace `members` 才第一次出现 `easytier-core`/`easytier-proto` 两个包名——**升级可能死在解析阶段而不是编译阶段**，这就是 `apply` 里 `cargo update` 单独一步、失败即回滚的原因。上游 `rust-version = "1.95"` 由 `easytier`/`easytier-core` 经 workspace 继承，本机 rustc/cargo 1.96.0 满足；§1.2 的 `rust:1.90-bookworm` 镜像不受影响（intro-svc 无 easytier 依赖）。
+
+**与主 spec 的口径分歧（记录，不改部署）：** 主 spec §10 M4 行写的是「VPS 部署脚本（portal+intro-svc **容器化**）」。实际落地是 `deploy_vps.sh` + systemd 单元（oschat-hub / oschat-intro），portal 用的是上游官方镜像之外的二进制、没有容器层。功能等价（进程守护 + 开机自启 + 日志进 journald），且这套形态已在真机跑通过 §6 次验收，为此重构成容器不值当——分歧记在这里，spec 指针同步标注。
+
+---
+
 ## 附：本文档引用锚点速查
 
 | 事实 | 锚点 |
@@ -388,3 +427,6 @@ VPS：systemctl stop oschat-intro
 | 一次性观测与同机互斥告诫 | crates/osctl/src/run.rs 模块头 adaptation；crates/osctl/src/main.rs:57-65 |
 | 主验收全绿记录 | docs/superpowers/plans/m1-integration-log.md |
 | 参考流程脚本 | scripts/m1/osctl_serve_smoke.sh、scripts/m1/integration_local.sh |
+| easytier 钉版六处 surface | crates/osnet/Cargo.toml:7,11；probe/Cargo.toml:8；Cargo.lock（3 行 source）；scripts/m1/deploy_vps.sh:25；crates/osnet/src/lib.rs:1 |
+| 漂移门本体与接入点 | crates/osnet/tests/dep_pin.rs；scripts/m5/lan_e2e.sh:20-21 |
+| 升级例行工具 | scripts/m1/upgrade_easytier.sh（check / probes / apply） |

@@ -910,3 +910,130 @@ RED 读数 `自启行还在 joined 分支里面——未入网那一屏开不了
 | ~~`开机自启` 那一行只在已入网分支里~~ | **已在 M4r 修掉（§10.4）**，登记时那句「它不完全是同一件事」按 `dto.rs:115` 读实后更正 | — |
 | `circle_status` 那条 IPC 本身失败时（`state.booted` 起不来），平台串仍是空 ⇒ `data-platform` 落到 `'unknown'`、自启行不出现 | 不是本轮缺陷：`circle_status` 在生产里恒回 `Ok`（`commands.rs:163`），只有 IPC 层断（命令没登记、序列化失败、锁中毒致 panic）才会走到这一支，而命令登记表那一条已由 M4o 的交叉门钉住 | 若哪天真要「hub 全断也要说得出平台」，那是给平台串单开一条命令的活，先改口径再动界面 |
 | U133 / U123–U125 / U127–U131 | 手机面（华为 CDY-AN00 未上线） | 设备回到网内与 U121–U126 同批跑 |
+
+## 11. M4s 续段：easytier 钉版漂移门 + 例行升级探针（主 spec §9 第一行落地）
+
+这一档整段**不需要设备也不需要屏解**——量的全是仓库里的文本与 cargo 行为，所以能在 U135/U136 卡着的时候先走完。
+
+### 11.1 门要防的那件事：数据面两头是两个不同产物
+
+客户端链的是 osnet 的 git 依赖（从钉的 tag 源码编出来），VPS 上跑的 hub 是 `deploy_vps.sh` 按
+`EASYTIER_VERSION` 下的官方二进制。两者之间**没有任何构建期约束**：漂了不报编译错、日志也不会红，
+症状是用户「连不上网」——而且是最难归因的那种症状（M1 那一轮 `NoOverlayRoute` 的排查成本就是预付的学费）。
+主 spec §9 把这一条列为 P1（「git 依赖锁 tag，`osnet` 单点承接，例行升级探针」），此前只有半句「锁 tag」是真的存在。
+
+六处书写点（今天逐处 `grep -n` 复量，全部在位）：
+
+| 书写点 | 锚点 | 当前值 |
+| --- | --- | --- |
+| osnet 库依赖（**参考点**） | crates/osnet/Cargo.toml:7, :11 | `tag = "v2.7.0"` |
+| M0 探针依赖 | probe/Cargo.toml:8 | `tag = "v2.7.0"` |
+| 根 workspace lock | Cargo.lock:1937, 2042, 2109 | `?tag=v2.7.0#8b7f1f01…3478`（3 行同值） |
+| 探针 lock | probe/Cargo.lock（**`probe/.gitignore:2` 排除在版本控制外**） | 同 rev（存在时） |
+| VPS hub 版本 | scripts/m1/deploy_vps.sh:25 | `EASYTIER_VERSION="2.7.0"` |
+| 模块文档口径 | crates/osnet/src/lib.rs:1 | 「osnet：easytier v2.7.0 网桥…」 |
+
+`crates/app/Cargo.toml:49-50` 那两条 `tauri-plugin-autostart/notification = "2.7.0"` 是同数不同物，
+判据要求「同一行里同时出现 EasyTier 字样与版本号」，误伤不了、也不需要白名单。
+
+### 11.2 门本体：`crates/osnet/tests/dep_pin.rs`（7 条）＋ 接入点零改动
+
+判据先写、再逐处注入漂移验它咬（§11.3 那五条读数就是它的 RED/GREEN 循环——这里的「production code」
+是 `deploy_vps.sh` 那一行派生，改前门读到的就是两个写死的号）。
+接入不需要改任何判据逻辑——`scripts/m5/lan_e2e.sh:20-21` 的第 ① 步就是 `cargo test --workspace`。
+
+今天的复量（改完 `deploy_vps.sh` 派生之后的树）：
+
+```
+cargo test --workspace  → exit 0，全仓 322 条 ok / 0 failed
+  Running tests/dep_pin.rs (target/debug/deps/dep_pin-c736598affd8e01f)
+  test result: ok. 7 passed; 0 failed
+  分档读数：app 126（含 lan:: 32）、osnet 8 + control_tcp 16 + dataplane 1 + roster_http 4 + toml_parse 3、
+  osctl 22、intro_svc 1 + circles 12、osshare 6 + 10 个测试目标、osshare_proto 0 + codec 6 + frame 10
+② 那一步另量：npm test --prefix crates/app/ui → tests 361 / pass 361 / fail 0
+```
+
+两条 `#[should_panic(expected = "锚点没了")]` 专门反「恒真的绿」：manifest 里 `tag=` 锚点整族消失、
+或 lock 里 EasyTier source 行为 0，都必须 panic，不能因为「没东西可比」被判成一致。
+这一族原本是 `catch_unwind` + `assert!(hit.is_err())`，改成 `should_panic` 是为了让输出保持干净
+（`catch_unwind` 会把 panic 信息打到 stdout，门读数就不 pristine 了）。
+顺手把 `lan_e2e.sh` 头部两条陈年计数改成本轮实测（`lan::` 17→32、UI 71→361）——那两行是口径文字，
+错着比不写更坏。
+
+### 11.3 可伪性：逐处注入漂移，量它咬不咬（四条 RED + 一条负读数）
+
+每一处都用**行号寻址**的 sed 落变异（`s/x/y/3` 在 BSD sed 里是「行内第 3 个匹配」，第一版就靠它造了个
+假绿：变异压根没落上、门判 ok），并且跑测试前先 `grep -c` 断言命中 1 处，命中数不对就当门失效处理。
+下面五条读数都是**提交前最后一次跑**的 `dep_pin.rs` panic 行号（先前两轮的行号分别来自 `should_panic`
+改写前与 rustfmt 前的形状，作废——`rustfmt` 把新文件规整过一次，行号整体下移 7）。
+
+| 变异 | 命中 | 门的反应 |
+| --- | --- | --- |
+| M1 `deploy_vps.sh:25` → `2.6.4` | 1 处 | **FAILED** `dep_pin.rs:198:5`：`VPS 上跑的 hub 是 2.6.4，客户端链的却是 2.7.0——数据面两头不同版本，漂了就在这里`；还原后 `2.6.4` 残留 0 处 |
+| M2 `probe/Cargo.toml:8` → `v2.6.4` | 1 处 | **FAILED** `dep_pin.rs:186:5`：`probe 钉的 EasyTier tag 与 osnet 不一致：v2.6.4 vs v2.7.0（M0 探针量的是另一份数据面）`；还原 v2.6.4 残留 0 处 |
+| M4 `probe/Cargo.lock` 三条 rev 全 → `deadbeef…` | 3 处 | **FAILED** `dep_pin.rs:167:9`：`根 workspace 与 probe 链的不是同一个上游 rev——M0 数据面探针量的不是交付里那份代码`；还原后 deadbeef 0 处 / 真 rev 3 处 |
+| M5 `crates/osnet/src/lib.rs:1` → `v9.9.9` | 1 处 | **FAILED** `dep_pin.rs:216:5`：`模块文档说的是「//! osnet：easytier v9.9.9 网桥——…」，钉的却是 v2.7.0——注释在替门说谎`；还原后残留 0 处 |
+| M3 根 `Cargo.lock:2109` 单条 tag → `v2.6.4` | 1 处 | **门判 ok**，且 cargo 跑完后 lock 内 `tag=v2.6.4` 残留 **0 处** / `tag=v2.7.0` 3 处、与 HEAD 无字节差异 |
+
+M3 那条负读数不是门的漏洞，而是这条断言的**性质**：cargo 在测试读到 lock 之前就按 manifest 重解析并改回了它。
+所以 `both_locks…` 里那条「根 lock 的 tag 要等于 osnet manifest 的 tag」防的是**评审时读到的这份文件**，
+不是「构建出来的产物」——写在测试头注释里，不声称六处全由判据兜住。真正承重的是跨文件那几条（M1/M2/M4/M5 全咬）。
+
+顺带量到的第二条 cargo 行为（决定 M4 为什么只钉 rev）：改 lock 的 **rev** 不被修复，但填一个不存在的 rev
+会让 cargo 直接拒绝解析（`revision … not found`）；所以 rev 断言只在 lock 里是合法值时才有意义。
+`probe/Cargo.lock` 因为 gitignore，本机没有它只说明 probe 没在这台机上构建过，**不是漂移**——判红就是假红，
+所以这一条按「存在才比」写；而一旦存在必须同 rev（tag 是可移动的，上游 force-move 过 v2.7.0 时两份 lock
+会报同一个 tag、链不同一份代码，M4 正是这一族的读数）。
+
+### 11.4 例行工具：`scripts/m1/upgrade_easytier.sh`（check / probes / apply）
+
+`check` 模式在真树上一条命令读全部钉位（今天的读数）：
+
+```
+本仓钉的 tag：v2.7.0
+  根 lock  ：v2.7.0#8b7f1f0196edb5b580829ed5f135050fb5853478
+  probe lock：v2.7.0#8b7f1f0196edb5b580829ed5f135050fb5853478（不入 git，probe 构建过才有）
+  部署脚本  ：EASYTIER_VERSION="2.7.0" → VPS 上的 hub 也应是这一版
+  ✓ 我们钉的就是上游最新 tag：v2.7.0
+▶ 六处钉位一致性：test result: ok. 7 passed; 0 failed
+✅ check 结束：钉位一致，上游最新 v2.7.0
+```
+
+拒收路径（都不动树，2026-10-20 在同内容位复量）：`apply v2.6` → **rc=1**「tag 形态要是 vX.Y.Z（收到「v2.6」）」；
+`apply v2.7.0`（已经钉的就是它）→ **rc=0**「已经钉在 v2.7.0，不用升。跑 check 看六处齐不齐。」——这是**幂等空转，不是失败**，
+别把它记成退出码 1；`apply v9.9.9` → **rc=1**「v9.9.9 不在上游 tag 列表里——不猜没被发布过的号」。三条跑完 `git status --porcelain` 均为空。
+
+失败回滚今天在同内容位复量了一次（`git worktree add /tmp/m4s-scratch2 HEAD --detach`，
+即漂移门与脚本都已进树的 `75dd340` 那份树，跑 `apply v2.6.4`）：脚本走到**第 2 步 `cargo update` 就挂**，
+原样读数——
+
+```
+error: no matching package named `easytier-core` found
+  · 还原三处 manifest 到 v2.7.0
+  ❌ cargo 解析不了 v2.6.4（多半是上游包名面变了：easytier-core/-proto 是 v2.7.0 才有的包）——manifest 已还原，Cargo.lock 未动
+exit=1
+```
+
+还原后 `md5 -c`（五份文件：两份 manifest、根 `Cargo.lock`、`deploy_vps.sh`、`osnet/src/lib.rs`）**exit 0**、
+`git status --porcelain` **空**。**这一条只演练到第 2 步**：第 3 步（部署号/文档 sed 计数）与第 4 步（门 +
+全仓测试）的 `die` 不调 `revert_manifests`，按代码读实是红着退出且**六处已改到新号不回滚**——这一格登记在 §11.5，
+不写成脚本兜住了。
+`probes` 点到的四条脚本今天逐条存在性核对：`scripts/m0/two_process.sh`、`scripts/m1/integration_local.sh`、
+`scripts/m3/android_apk.sh`、`scripts/m4/desktop_bundle.sh` 全部 ✓。
+
+顺带结掉一处漂移书写点：hub 单元里 `Description=oschat M1 hub (easytier-core v2.7.0, …)` 那行原本把号写死，
+改成从 `EASYTIER_VERSION` 派生（`v${EASYTIER_VERSION}`）。外层 `ssh … bash -s <<CMD`（deploy_vps.sh:91）是
+**不带引号**的 heredoc，所以这个变量在本地展开、远端看到的已经是渲染好的字面量；`bash -n` 过，
+用 `EASYTIER_VERSION=9.9.9` 跑同一层 heredoc 渲染出的 `Description=…(easytier-core v9.9.9, …)` 即为证。
+现在 `deploy_vps.sh` 里 `2.7.0` 只剩 line 25 一处（`grep -n` 读数 1）。
+
+### 11.5 本节登记的边界
+
+| 一格 | 现状 | 何时结 |
+| --- | --- | --- |
+| **U137 `apply` 的成功路径** | **没演练过**——`git ls-remote --tags` 今天最新就是 v2.7.0，我们钉的也是它，手上没有第二个「可解析且不同」的 tag 可试（v2.6.4 演练的是**失败**那半截，因为包名 `easytier-core` 在那一版不在 workspace `members` 里，解析阶段就挂）。门本身不受影响：它只比「六处同数」，成功路径要验的是 sed 计数与 `cargo update` 之后那三条断言真的能过 | 上游发新 tag 的第一次例行升级时按 `check → apply → probes → deploy_vps.sh` 走一遍并把读数记回这里 |
+| `probes` 序列（四个真探针） | 脚本里四个目标都核对过存在，但**本轮没实跑**（跑一遍含 APK 与 .app 重编，等于一次合法重编，这一档没有产品代码改动、不该花那次重编） | 与下一次真正升级同批跑；或单开一档专门跑 |
+| `apply` 的回滚范围 | **只覆盖第 2 步**（`cargo update` 挂 / 重解析后 lock 不跟 → `revert_manifests` 后退出 1，本轮实量到）。第 3 步 sed 计数不符与第 4 步门或全仓测试红都落在 `set -euo pipefail` 上直接退，**不回滚**：这一支按代码读实，没演练过（手上没有「可解析且不同」的 tag，走不到第 3/4 步） | 第一次真升级时若第 4 步红，把当时的树与退出原因记回这里，顺手验证「逐处改回 + check 复齐」这条人工路够用 |
+| 根 lock 的 tag 断言 | 由 M3 负读数定性为「cargo 保证、判据只是把保证写进文件」——不是漏洞，但别把它当防线 | — |
+| `probe/Cargo.lock` 缺席 | gitignored（`probe/.gitignore:2`），按「存在才比」处理；CI 上如果从没构建过 probe，这一格恒不判 | 若哪天要让 probe lock 进版本控制，改这条判据并同步本节 |
+| 主 spec §10 那个括号（portal+intro-svc「容器化」） | 实际交付是 systemd 单元，非容器；已把分歧写进 `m1-deploy-vps.md` §8 末段与 spec §10 盘点行，**不为此重构活部署** | 若真要容器化，先改 spec 口径再动 VPS |

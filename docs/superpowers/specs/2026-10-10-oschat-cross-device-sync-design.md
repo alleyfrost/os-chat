@@ -133,7 +133,7 @@
 | Android 无 VpnService 时后台被杀 | 前台服务 + 发送方排队重发语义；UI 如实显示在线状态 |
 | iOS 二期：`easytier-ios` 未露出 dataplane（Cargo `default-features=false` 仅启 `c-abi`，见 `easytier-contrib/easytier-ios/Cargo.toml`） | 缺口是绑定层非架构层；届时开 `ffi-dataplane` feature 或走 `attach_tun_fd` + NEPacketTunnelProvider 双路线评估 |
 | EasyTier LGPL v3：Rust 静态链入的再分发义务 | 一期个人自用无分发问题；若日后上架，桌面用动态库形式、移动端按 LGPL 提供可重链接材料 |
-| 上游破坏性更新 | P1 原则：git 依赖锁 tag，`osnet` 单点承接，例行升级探针 |
+| 上游破坏性更新 | P1 原则：git 依赖锁 tag，`osnet` 单点承接，例行升级探针（**已落地 2026-10-20**：漂移门 `crates/osnet/tests/dep_pin.rs` 随 `cargo test --workspace` 跑；例行工具 `scripts/m1/upgrade_easytier.sh`；六处钉版 surface 与量到的 cargo 行为见 `docs/superpowers/m1-deploy-vps.md` §8） |
 
 ## 10. 里程碑
 
@@ -142,5 +142,6 @@
 - **M2 分享闭环**：osshare 全链路（文本+文件+收件箱+outbox 重试），主窗 UI 可用。
 - **M3 平台集成**：Android 分享面板 + 前台服务；macOS 服务菜单 + 托盘完善；Windows/Linux 兜底入口。
 - **M4 打磨发布**：错误态 UI、通知、自启、VPS 部署脚本（portal+intro-svc 容器化）、升级例行。
+  - 五格现状（2026-10-20 盘点）：错误态 UI ✅（M4k/M4b）、通知 ✅（M4g-T3 + M4h 深链）、自启 ✅（M4g-T4 + M4r 搬到未入网也可达）、升级例行 ✅（§9 那行，M4s）、VPS 部署脚本 ✅ **但形态与括号里的「容器化」不同**——实交付是 `scripts/m1/deploy_vps.sh` + systemd 单元（oschat-hub / oschat-intro），hub 用官方 release 二进制，无容器层。功能等价（守护 + 开机自启 + journald 收日志）且该形态已过 `m1-deploy-vps.md` §6 次验收，不为这一括号重构活部署；分歧记录在 `docs/superpowers/m1-deploy-vps.md` §8 末段。
 
 每个里程碑独立 spec→plan→实施循环由 M0 之后决定；M1–M4 共用本文档。
