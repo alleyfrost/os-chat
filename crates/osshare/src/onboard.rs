@@ -197,6 +197,10 @@ pub async fn create(dir: &Path, display_name: &str) -> Result<Created> {
 
 /// 创建圈子：本地生成 network_name/secret → POST → 落盘 → 回首张匹配码。
 pub async fn create_at(base: &str, dir: &Path, display_name: &str) -> Result<Created> {
+    // F-4 的 create 半边（与 join_at 同一条规矩）：目录建不出来就在 POST 之前停手。
+    // 这里烧掉的不是一次性匹配码，而是服务端那个 `network_name`（唯一约束）加上已经签发的
+    // device_token——落盘一失败本机就再也认不出它，重试只会换个随机名再造一个孤儿。
+    std::fs::create_dir_all(dir).context("无法创建数据目录")?;
     let client = http_client()?;
     let network_name = gen_network_name();
     let secret = gen_secret();

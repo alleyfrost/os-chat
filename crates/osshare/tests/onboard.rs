@@ -270,6 +270,35 @@ async fn create_posts_local_identity_and_saves_config() {
     std::fs::remove_dir_all(&d).ok();
 }
 
+/// F-4 的 create 半边：`join_at` 有目录预检、`create_at` 没有，于是本地目录建不出来时
+/// POST 照样发出去——服务端圈子已建、`device_token` 与首张匹配码已签发，然后 `cfg.save` 才报错，
+/// 凭证随错误一起丢。那台圈子在服务端留着，客户端既列不出也删不掉，重试只会再生一个随机名、
+/// 再造一个孤儿。判据不是错误文案（`save` 与预检同源、两句一样），是**一条请求都不许发**。
+#[tokio::test]
+async fn create_does_not_post_when_data_dir_unwritable() {
+    let (base, seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles".into(),
+        201,
+        CREATED.into(),
+    )])
+    .await;
+    let parent = dir("create-burn");
+    let blocked = parent.join("app2");
+    std::fs::File::create(&blocked).unwrap(); // 文件占住目录该在的位置 ⇒ create_dir_all 必失败
+    let err = match create_at(&base, &blocked, "MBA").await {
+        Ok(_) => panic!("目录建不出来时 create 必须判红，不许回 Created"),
+        Err(e) => e.to_string(),
+    };
+    srv.abort();
+    assert!(err.contains("无法创建数据目录"), "{err}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "本地前提不成立时 create 一次都不许发——不能让服务端留下一个本机记不住的圈子"
+    );
+    std::fs::remove_dir_all(&parent).ok();
+}
+
 #[tokio::test]
 async fn join_falls_back_to_called_base_when_intro_url_empty() {
     let (base, _seen, srv) = fake_intro(vec![(
