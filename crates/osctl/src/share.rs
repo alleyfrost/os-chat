@@ -16,6 +16,7 @@
 //! - `QUEUED <id> <kind> <t1,t2,…>`：已写入 outbox（serve 负责派发）
 //! - `RESULT <id> <target> <state> <attempts> <token|-> <sent|->`：`send --wait` 的逐设备终态回读
 //! - `INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME` 表头 + `INBOX <id> …` 行；`BLOB <id> <绝对路径>`
+//!
 //! 失败一律 stderr 一行中文（`user_copy` 单源文案表）；P4：绝不透传上游原文。
 
 use std::path::Path;

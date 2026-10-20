@@ -109,7 +109,7 @@ impl SavedConfig {
 pub fn data_dir() -> anyhow::Result<std::path::PathBuf> {
     if let Some(d) = std::env::var_os("OSCHAT_DATA_DIR") {
         let d = std::path::PathBuf::from(d);
-        if d != std::path::PathBuf::from("") {
+        if !d.as_os_str().is_empty() {
             return Ok(d);
         }
     }

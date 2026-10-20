@@ -60,6 +60,7 @@ pub const EV_SHARE: &str = "share:arrived";
 /// `SavedConfig::load` 的三态。缺文件与坏文件的用户语义完全不同（前者是「还没入网」，
 /// 后者是「本机配置坏了」），合并成一态就会让顶栏在两种情况下长一样。
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum LoadOutcome {
     Missing,
     Broken,

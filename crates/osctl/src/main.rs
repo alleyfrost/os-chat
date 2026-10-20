@@ -13,6 +13,7 @@
 //! - ping：`pong <hostname> rtt=<n>ms`
 //! - send：`QUEUED <id> <kind> <targets>`；`--wait >0` 再打 `RESULT <id> <target> <state> <attempts> <token|-> <sent|->`
 //! - inbox：`INBOX ID KIND FROM SIZE RECEIVED_AT READ NAME` + 逐行；`--path <id>` → `BLOB <id> <绝对路径>`
+//!
 //! 失败一律 stderr 一行中文文案（P4：表驱动映射，绝不透传上游内部错误体）+ exit 1。
 
 mod logging;

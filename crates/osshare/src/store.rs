@@ -228,7 +228,7 @@ impl Store {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "unnamed".to_string());
-        let safe = safe.replace('/', "_").replace('\0', "_");
+        let safe = safe.replace(['/', '\0'], "_");
         let safe = if safe.is_empty() { "unnamed".to_string() } else { safe };
         Ok(self.dir.join(BLOBS_DIR).join(id).join(safe))
     }
@@ -449,10 +449,10 @@ impl Store {
                 .and_then(|m| m.modified())
                 .map(|t| t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64)
                 .unwrap_or(now);
-            if Self::tmp_should_drop(mtime, now) {
-                if std::fs::remove_file(entry.path()).is_ok() {
-                    n += 1;
-                }
+            if Self::tmp_should_drop(mtime, now)
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                n += 1;
             }
         }
         Ok(n)

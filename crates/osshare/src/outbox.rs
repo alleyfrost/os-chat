@@ -534,6 +534,7 @@ impl Outbox {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn publish(
         &self,
         id: &str,

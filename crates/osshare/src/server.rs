@@ -374,7 +374,6 @@ impl ShareServer {
                 }
                 let _ = self.ack(&mut w, ok, already_had, error).await;
                 drop(permit);
-                return;
             }
             ShareItem::Known(KnownShareItem::File { name, .. }) => {
                 // 闸二（finding 2，与 permit 相互独立的第二道闸）：同一个 id 只许一条连接
@@ -460,7 +459,6 @@ impl ShareServer {
                     Err(e) => tracing::warn!("share transfer {id}: {e}: {}", e.detail),
                 }
                 drop(permit);
-                return;
             }
         }
     }
@@ -512,6 +510,7 @@ impl ShareServer {
     }
 
     /// 文本/未知 kind 入库（blob 为 None）。
+    #[allow(clippy::too_many_arguments)]
     async fn insert_json(
         &self,
         id: &str,
@@ -555,6 +554,7 @@ impl ShareServer {
 
     /// BIN 流收完 → 全量 sha256 校验 → tmp rename 进 blobs → 入库 → Ack。
     /// 失配：删 tmp + Ack{checksum}；idle 超时：tmp 原地保留（续传素材）。
+    #[allow(clippy::too_many_arguments)]
     async fn receive_file(
         &self,
         r: &mut BoxedRead,
