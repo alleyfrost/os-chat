@@ -30,7 +30,7 @@
 // ⑨ capabilities/default.json 的 permissions 与 M2 定版**逐字相同**：多一条是放宽权限面
 //    （spec §8.1 第四条防的「顺手加个 plugin:default」），少一条是把那三条既有能力删了。
 //
-// —— 以下是 M4h（分享接入面）的七条，spec §5.2 + §3.1 的拒绝面 ——
+// —— 以下是 M4h（分享接入面）的八条，spec §5.2 + §3.1 的拒绝面 ——
 // ⑩ lib.rs 的 `RunEvent::Opened` 分支：**每一处**都要在 `#[cfg(target_os = "macos")]` 下
 //    （这个变体在 Linux/Windows 上不存在，裸写就是那两个平台编不过），且紧邻的几行里要同时把
 //    urls 交给 `desktop::intake_from_urls` 并交给 `platform::deliver_intake`——分支在而没接线，
@@ -57,6 +57,15 @@
 //    刚复制的密码），所以 Ignore 那条 warn 是接入面在日志里**唯一**能留下的痕迹。U117 判的
 //    「界面无变化 + 日志里只有固定事件名」，后半个从句要有载体，前半个从句才有旁证；
 //    静默 return 的话，「拒绝面」与「深链根本没进来」在日志里长得一模一样。
+// ⑰ lib.rs 桌面 subscriber 的 **writer 是 stderr**（M4h §5.5 实测读实的）：
+//    `tracing_subscriber::fmt()` 默认写 stdout，而 GUI 启动路径（Finder 双击 / `open` / 自启）
+//    下这个进程的 fd1 就是 /dev/null——⑯ 那一发、以及 CLIPBOARD_EMPTY 那句人话，
+//    用户与探针都永远读不到。U117 后半句「日志里只有固定事件名」的载体在这一格里。
+//    判形状不判 filter：日志级别是用户可覆盖的面（RUST_LOG），writer 不是。
+//    同一格还判 ANSI 关掉：`with_ansi` 的默认只看 feature 与 NO_COLOR、不看 writer 是不是终端
+//    （tracing-subscriber 0.3.23 源码 `impl Default for Layer` 里 `make_writer: io::stdout` + `is_ansi: cfg!(...)`），
+//    于是这一档的载体——文件——里 344/356 行裹着转义码，探针与人读的都是噪音。
+//    只认桌面那一支：Android 那一支的 writer 是 logcat，两条链混了就没有桌面日志。
 //
 // 离线回归：crates/app/ui/test/desktop-residency-checks.test.js。
 //
@@ -648,6 +657,34 @@ export function judgeDesktopResidency(input) {
       }
       if (fails.length === beforeIntake) {
         readings.push(`lib.rs:${lineOf(lib.raw, opens[0])} Opened 分支在 macos cfg 下，交付走 intake_from_urls + deliver_intake（${opens.length} 处）`);
+      }
+    }
+  }
+
+  // —— ⑰ 桌面日志的载体（M4h §5.5 实测时读实的）——
+  // 这一档是 U117 的**后半句**能不能判的先决条件：判据要读「日志里只有固定事件名」，
+  // 而 `open`/Finder 双击起来的 GUI 进程 stdout 是 /dev/null——`tracing_subscriber::fmt()` 的默认
+  // writer 恰是 stdout，于是 ⑯ 打出来的那一发、以及 CLIPBOARD_EMPTY 那句人话，用户与探针都永远读不到。
+  // 判形状不判 filter：日志级别是用户可覆盖的面（RUST_LOG），writer 不是。
+  // 同一格里还判 ANSI：with_ansi 的默认不看 writer，落进文件的日志会每一行都裹转义码（实测 344/356 行）。
+  if (lib) {
+    const FMT = 'tracing_subscriber::fmt()';
+    const at = lib.noStrings.indexOf(FMT);
+    if (at === -1) {
+      fails.push(`lib.rs 里没有 ${FMT} 初始化：桌面一条日志都不打，⑯ 那个固定事件名没有出口（Android 走 logcat，不读这一格）`);
+    } else if (!attrsAboveStmt(lib.noComments, at).includes(DESKTOP_CFG)) {
+      fails.push(`lib.rs:${lineOf(lib.raw, at)} 桌面 subscriber 不在 ${DESKTOP_CFG} 下——Android 那一支的 writer 是 logcat，两条链混了就没有桌面日志`);
+    } else {
+      const semi = lib.noStrings.indexOf(';', at);
+      const stmt = lib.noStrings.slice(at, semi === -1 ? lib.noStrings.length : semi + 1);
+      if (!stmt.includes('with_writer(') || !stmt.includes('stderr')) {
+        fails.push(`lib.rs:${lineOf(lib.raw, at)} 桌面 tracing 的 writer 不是 stderr：GUI 启动路径下 stdout 进 /dev/null，` +
+          '固定事件名与那句「剪贴板是空的」谁都读不到（§3.1 的纪律需要一个看得见的落点）');
+      } else if (!stmt.includes('with_ansi(false)')) {
+        fails.push(`lib.rs:${lineOf(lib.raw, at)} 桌面 tracing 没显式 with_ansi(false)：ANSI 的默认只看 feature 与 NO_COLOR、` +
+          '不看 writer 是不是终端（tracing-subscriber 0.3.23 的 `impl Default for Layer`），于是落进文件的每一行都裹着转义码——这一档的载体就是给人读的文件');
+      } else {
+        readings.push(`lib.rs:${lineOf(lib.raw, at)} 桌面 tracing writer 是 stderr 且不写 ANSI 转义（GUI 启动路径下 stdout 会进 /dev/null）`);
       }
     }
   }

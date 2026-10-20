@@ -24,6 +24,11 @@ const files = (...f) => ({ schema: SCHEMA, files: f })
 // —— 三份合成源码：绿的那份长什么样，红的那份就在它身上只改一处 ——
 
 const libGreen = [
+  // ⑰ 桌面日志的载体必须是 stderr 且不带 ANSI 转义：GUI 启动路径下 stdout 进 /dev/null，
+  // 而 with_ansi 的默认只看 cargo feature 与 NO_COLOR，不看 writer 是不是终端（tracing-subscriber 0.3.23 源码）。
+  `${DESKTOP_CFG}`,
+  'tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_ansi(false).with_writer(std::io::stderr).init();',
+  '',
   `${DESKTOP_CFG}`,
   'let builder = tauri::Builder::default()',
   '    .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| { let _ = app; }))',
@@ -260,14 +265,39 @@ const failsText = (r) => r.fails.join('\n')
 
 // —— 先钉「判据自己会红」 ——
 
-test('十六档判据全绿时不报错，且每条都产出读数', () => {
+test('十七档判据全绿时不报错，且每条都产出读数', () => {
   const r = judgeAll(libGreen, platformGreen, supervisorGreen)
   assert.equal(r.fails.length, 0, failsText(r))
-  // 25 条读数：M4g 那 18 条（桌面/android 两条链各三次 + 命令名单 + 托盘 + 桌面发射 +
+  // 26 条读数：M4g 那 18 条（桌面/android 两条链各三次 + 命令名单 + 托盘 + 桌面发射 +
   // Kotlin 通道 + 桌面自启两个实现 + 命令登记 + 两个泵各一处 + Cargo 段归属 / bundle 字段 / capabilities）
-  // + M4h 的七条（Opened 分支、deliver_intake 的写槽+发事件、Ignore 一支的固定事件名、
-  // take_pending_share 回槽、托盘三项、plist 的 scheme+rank、事件名两端逐字同）。少一条就是那条判据没跑。
-  assert.equal(r.readings.length, 25, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+  // + M4h 的八条（Opened 分支、deliver_intake 的写槽+发事件、Ignore 一支的固定事件名、
+  // take_pending_share 回槽、托盘三项、plist 的 scheme+rank、事件名两端逐字同、桌面日志载体是 stderr）。
+  // 少一条就是那条判据没跑。
+  assert.equal(r.readings.length, 26, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+})
+
+test('桌面 subscriber 不写 stderr 判红（GUI 启动路径下 stdout 会进 /dev/null）', () => {
+  const lib = libGreen.replace(
+    '.with_writer(std::io::stderr).init();',
+    '.init();',
+  )
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /stderr/)
+})
+
+test('桌面 subscriber 留着 ANSI 转义判红（日志落进文件时每一行都裹着转义码）', () => {
+  const lib = libGreen.replace('.with_ansi(false)', '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /ansi/)
+})
+
+test('桌面 subscriber 整块缺席也判红（固定事件名一条都读不到）', () => {
+  const lib = libGreen.replace(/^.*tracing_subscriber::fmt\(\).*\n/gm, '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /tracing_subscriber::fmt/)
 })
 
 test('桌面链没注册 notification 插件判红', () => {
@@ -717,14 +747,15 @@ test('仓库现状：桌面常驻面与分享接入面判据全绿', () => {
   assert.equal(r.fails.length, 0, failsText(r))
   // 不钉行号：这几份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
   // 钉的是每条判据都真跑出了读数（少一条就是那条判据没执行）。
-  assert.equal(r.readings.length, 25, r.readings.join('\n'))
+  assert.equal(r.readings.length, 26, r.readings.join('\n'))
   for (const want of [
     'notification 插件', 'Kotlin 渠道', 'notify_copy', 'notifyMessage',
     'autostart 插件', 'autostart_enabled', 'autostart_apply', 'generate_handler',
     'spawn_pumps', 'spawn_lan_pump',
     'single_instance 插件', 'build_tray', 'bundle', 'capabilities', 'Cargo.toml',
-    // M4h §5.2 的四组
+    // M4h §5.2 的八组（⑩–⑰）
     'Opened', 'deliver_intake', 'INTAKE_IGNORED', 'take_pending_share', 'tray_menu_items', 'Info.plist', 'EV_SHARE',
+    '桌面 tracing writer',
   ]) {
     assert.ok(r.readings.some((x) => x.includes(want)), `读数里没有「${want}」：\n${r.readings.join('\n')}`)
   }

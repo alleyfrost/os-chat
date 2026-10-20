@@ -56,8 +56,18 @@ pub fn run() {
             )
             .init();
     }
+    // 桌面：默认 writer 是 stdout，而 GUI 启动路径（双击 / open / 自启）下 fd1 就是 /dev/null——
+    // 日志会一条不剩，且「日志里根本没这一发」与「这一发没发生」长得一模一样（M4h §3.1 的拒绝面靠它做旁证）。
+    // stderr 在同样的启动路径下仍能被 `open --stderr <文件>` 接住。
+    // ANSI 也必须显式关掉：它的默认只看 feature 与 NO_COLOR、不看 writer 是不是终端，
+    // 而这一档的载体是文件——实测 344/356 行裹着转义码，探针与人读到的都是噪音。
     #[cfg(not(target_os = "android"))]
-    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .init();
 
     // —— 数据目录与 AppState（M3a spec §3.1）。桌面语句文本逐字保留，只是各贴了一条 cfg 属性（C-7 的语法代价）——
     // 数据目录拿不到就直接退出：回落 cwd 会把 oschat.toml 写进「碰巧的当前目录」，
