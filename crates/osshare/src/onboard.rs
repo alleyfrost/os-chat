@@ -96,6 +96,10 @@ pub fn friendly_error(status: u16, key: Option<&str>) -> String {
         // 「那台设备不在圈里」在发不了和踢不掉两处必须是同一句话，文案表只留一处事实。
         (404, Some("device_not_found")) => user_copy(ShareToken::UnknownPeer),
         (422, Some("self_kick")) => "不能把自己移出圈子，要离开请用「退出圈子」",
+        // M4k：服务端认下了请求、拒了内容。这一句不许并进下面的兜底行——兜底那句说的是服务，
+        // 而这条错在输入。可达站点都在设备名上（create/redeem 的 sanitize 与 PATCH rename），
+        // 所以人话点名设备名；create 缺 network_name/secret 那一处由 `gen_*` 保证非空，不可达。
+        (422, Some("invalid_request")) => "设备名不能是空的或只有空格与不可见字符，请换一个名字再试",
         (404, _) => "匹配码不存在，请核对后重试",
         (410, Some("code_used")) => "匹配码已被使用",
         // T5 修订后 410 只有 expired/used 两态；未知 key 按 expired 引导刷新。

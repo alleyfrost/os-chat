@@ -35,8 +35,21 @@ fn error_table_generic_fallback_never_leaks() {
     let g = friendly_error(400, None);
     assert_eq!(g, "服务暂时不可用，请稍后重试");
     assert_eq!(friendly_error(500, Some("internal")), "服务暂时不可用，请稍后重试");
-    assert_eq!(friendly_error(422, Some("invalid_request")), "服务暂时不可用，请稍后重试");
     assert!(!friendly_error(410, None).contains("internal"));
+}
+
+/// M4k：`invalid_request` 是服务端**认下了请求、拒了内容**。服务端四处发它，三处落在设备名上
+/// （create 与 redeem 各一条 `sanitize_display_name`、PATCH rename 一条），第四处是 create 的
+/// body 缺 `network_name`/`secret`——那两个字段由 `gen_network_name`/`gen_secret` 生成，恒非空，
+/// 本客户端走不到。所以人话点名设备名。
+/// 折叠进「服务暂时不可用」是把用户的输入错报成服务故障，与 M4d（I5）给自踢单开一句是同一条规矩。
+#[test]
+fn error_table_maps_invalid_request_as_input_error() {
+    assert_eq!(
+        friendly_error(422, Some("invalid_request")),
+        "设备名不能是空的或只有空格与不可见字符，请换一个名字再试",
+        "输入错不许折叠成「服务暂时不可用」"
+    );
 }
 
 /// M4d（I5）：kick 的两条失败要说**这个动作自己的**人话。404 原本落到 `code_not_found` 那句
