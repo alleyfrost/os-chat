@@ -3,6 +3,11 @@ resolver = "2"
 members = ["crates/osshare-proto", "crates/osshare", "crates/osnet", "crates/intro-svc", "crates/osctl", "crates/app"]
 exclude = ["probe"]
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
 # Cargo.lock 在这里是源文件，不是产物，别删也别重新生成：
 # tauri 的 Linux 子树把 glib-macros 拉进来（只接受 proc-macro-crate 2.x），而 2.0.1/2.0.2
 # 硬 pin toml_datetime =0.6.3，会把 easytier 依赖的 rust-i18n / toml 一起换版本。
