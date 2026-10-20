@@ -140,6 +140,17 @@ pub fn run() {
         .on_menu_event(|app, event| {
             match app::desktop::tray_action(event.id().as_ref()) {
                 app::desktop::TrayAction::ShowWindow => reveal_main_window(app),
+                // 托盘剪贴板（M4h §3.4）：读到的文本经 `clipboard_intake` 判据后进**同一条**交付门，
+                // 不新建第二条 intake。空/全空白判出来是 `Reveal`，这一发补一句人话再唤窗。
+                app::desktop::TrayAction::Clipboard => {
+                    let intake = app::desktop::clipboard_intake(crate::platform::clipboard_text().as_deref());
+                    // `Reveal` 在这一支只可能是「剪贴板没有文本」：这一发只唤窗，界面上不出现空弹层，
+                    // 但要在日志里留痕，否则用户点了没反应时没有任何一格能回答「读到了没有」。
+                    if intake == app::desktop::Intake::Reveal {
+                        tracing::warn!("{}", app::desktop::CLIPBOARD_EMPTY);
+                    }
+                    crate::platform::deliver_intake(app, intake);
+                }
                 // 走的是正规退出路：RunEvent::Exit 照样触发，收尾句柄那条纪律（M3a 立的）不变。
                 app::desktop::TrayAction::Quit => app.exit(0),
                 app::desktop::TrayAction::Ignore => {}
@@ -311,6 +322,15 @@ pub fn run() {
                 reveal_main_window(handle);
             }
         }
+        // M4h §3.2：外部接入的交付门。`RunEvent::Opened` 是 macOS 的原生深链事件——tao 0.37.1 无条件
+        // 注册 `application:openURLs:`（`app_delegate.rs:65-68`），不需要 deep-link 插件（spec §2.1）。
+        // 整块 cfg 到 macos：这个变体的 cfg 门是 `any(macos, ios, android)`（tauri-2.12.3/src/app.rs:256-266），
+        // Linux/Windows 上不存在。
+        // 绑成 `&event`：`urls` 是按值移出的绑定，写 `= event` 会把 `event` move 走，后面的 Exit 分支就没了。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            crate::platform::deliver_intake(handle, app::desktop::intake_from_urls(urls));
+        }
         if let tauri::RunEvent::Exit = event {
             // M3b（spec §3 调用点 3，裁决 R-2）：收尾开跑这一刻就撤常驻通知。
             // 落在 Exit 分支而不是 supervisor::shutdown——那个函数只有 AppState、没有 AppHandle。
@@ -342,13 +362,14 @@ pub fn run() {
     });
 }
 
-/// 唤回主窗：托盘左键、Dock 图标（Reopen）、第二个实例的启动，三个入口共用这一发（M4g spec §3）。
+/// 唤回主窗：托盘左键、Dock 图标（Reopen）、第二个实例的启动、`oschat://open` 深链、
+/// 托盘剪贴板那一项读到空剪贴板，五个入口共用这一发（M4g spec §3 + M4h §3.2）。
 ///
 /// 三步都要，少一步就是一格肉眼门红：只 `show()` 不 `unminimize()`，被最小化过的窗唤出来仍缩在 Dock 里；
 /// 只 show+unminimize 不 `set_focus()`，窗在别的 app 窗口背后，用户看不出 app 已经起来。
 /// 单点成一个函数而不是三处各写一遍，是因为这三步的**顺序**本身就是要保持的性质。
 #[cfg(not(target_os = "android"))]
-fn reveal_main_window(app: &tauri::AppHandle) {
+pub(crate) fn reveal_main_window(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window(app::desktop::MAIN_WINDOW) else {
         // 只有窗被真销毁过才会走到这里（关窗走的是 hide，不销毁）。记 warn 不炸：唤不出窗
         // 也比让常驻面把一个错误变成崩溃强。
@@ -376,10 +397,17 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::TrayIconBuilder;
 
-    let [(open_id, open_text), (quit_id, quit_text)] = app::desktop::tray_menu_items();
-    let open = MenuItem::with_id(app, open_id, open_text, true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, quit_id, quit_text, true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    // 条目从表里循环建，不再逐个解构：M4h 把菜单从 2 条长到 3 条，解构式每加一项就要改一次形状，
+    // 而循环让「表里有几条」与「菜单里有几条」不可能分叉——表就是唯一的数量来源。
+    let items: Vec<_> = app::desktop::tray_menu_items()
+        .iter()
+        .map(|(id, text)| MenuItem::with_id(app, *id, *text, true, None::<&str>))
+        .collect::<Result<_, _>>()?;
+    let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = items
+        .iter()
+        .map(|item| item as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let menu = Menu::with_items(app, &refs)?;
 
     TrayIconBuilder::with_id(app::desktop::TRAY_ID)
         .tooltip(app::desktop::TRAY_TOOLTIP)

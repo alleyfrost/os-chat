@@ -52,6 +52,10 @@ pub const EV_LAN_INVITE: &str = "lan:invite";
 /// 误判（`retry_needed = !has_hub && error.is_some()`，被踢后 has_hub 已拆成 false，那条 error 会招来
 /// bootstrap 重连，把「我已退圈」的真相又拉回装配流程）。专用通道让前端区分「我被踢了」与「我装配失败了」。
 pub const EV_KICKED: &str = "circle:kicked";
+/// M4h：桌面分享入向那一发。payload = `{text, files:[{path,name,size}]}`（与 Android 的
+/// `takePendingShare` 回包同形，前端 `normalizeShare` 是唯一的判据）。发射点在 `platform::deliver_intake`，
+/// 名字仍留在这张表里——事件名单源一处是这张表，不是「谁发的写在谁那儿」（§5.2 的前后两侧比的就是这两个字）。
+pub const EV_SHARE: &str = "share:arrived";
 
 /// `SavedConfig::load` 的三态。缺文件与坏文件的用户语义完全不同（前者是「还没入网」，
 /// 后者是「本机配置坏了」），合并成一态就会让顶栏在两种情况下长一样。
@@ -269,7 +273,8 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
 /// 事件出界的唯一口径：失败必须留痕（F-5 诊断）。`let _ =` 会吞掉 emit 的错误——
 /// 「泵活着、快照对、界面不动」和「emit 从来没成功过」在日志里就分不开了。
 /// 错误文案只有事件名与 emit 错误本身：payload 可能含内容，绝不进日志（spec §9）。
-fn emit_event<S: serde::Serialize + Clone>(h: &AppHandle, name: &str, payload: S) {
+/// `pub(crate)`：M4h 的分享入向（`platform::deliver_intake`）也走这一发，不开第二条 emit 口径。
+pub(crate) fn emit_event<S: serde::Serialize + Clone>(h: &AppHandle, name: &str, payload: S) {
     match h.emit(name, payload) {
         // F-8 诊断：出界时刻留痕（与收端 `share inbox commit` 的差就是 Rust 段延迟；
         // 与界面出现的差就是 webview/前端段延迟）。文案只有事件名——payload 绝不进日志（spec §9）。

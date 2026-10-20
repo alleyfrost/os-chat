@@ -49,3 +49,10 @@ libc = "0.2"
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-notification = "2.7.0"
 tauri-plugin-single-instance = "2.5.4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 托盘「发送剪贴板文本」读 NSPasteboard（M4h §3.4）。这条**不是新 crate**：objc2-app-kit 0.3.2
+# 已经在 Cargo.lock 里（tauri 自己在 macos 上就依赖它，见 tauri-2.12.3/Cargo.toml:371-380），
+# 加它只是把它变成直接依赖、并多要一个 NSPasteboard feature ⇒ 不重解版本、不动锁里已有的字节。
+# default-features=false + std 与 tauri 那一份同口径（开 default 会把整个 AppKit 拉进来编一遍）。
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }

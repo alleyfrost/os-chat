@@ -261,8 +261,8 @@ pub fn share_init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 /// 从 `takePendingShare` 的回包里取载荷。空对象 / null / `payload: null` 三种都判 None。
-/// 不带 cfg——这条判据与平台无关，钉它的单测在桌面跑。（桌面的 `take_pending_share` stub 直接回 None：
-/// 那边没有 Kotlin 槽可取，不是「也走这条判据」。）
+/// 不带 cfg——这条判据与平台无关，钉它的单测在桌面跑。（桌面这一发**不经过**这里：M4h §3.2 的
+/// `DESKTOP_SHARE` 槽存的就是 payload 本体，没有 Kotlin 那层 `{payload: …}` envelope 要剥。）
 pub fn extract_pending(resp: &serde_json::Value) -> Option<serde_json::Value> {
     let payload = resp.get("payload")?;
     if payload.is_null() {
@@ -293,12 +293,89 @@ pub async fn take_pending_share(handle: &AppHandle) -> Option<serde_json::Value>
     extract_pending(&resp)
 }
 
-/// 桌面没有这一发：分享入向是 Android 的 intent 语义，桌面既没有 `SharePlugin` 也没有挂起槽。
-/// 留着这个 stub 是为了让 `commands.rs::pending_share` 不需要在自己的函数体里再写一次 cfg
-/// （同下面那条 `save_to_media` 的 stub）。
+/// 桌面分享入向的挂起槽（M4h §3.2）：进程级 `static`，**不是 managed state**。
+///
+/// 为什么不能是 managed state：`RunEvent::Opened` 可以早于 `setup`。app 没在跑的时候点开一条深链，
+/// LaunchServices 先把进程起来再把 URL 投进 `application:openURLs:`，那一刻 `AppHandle` 已经有了、
+/// managed state 还是空的（tauri 2.12.3 在 `RunEvent::Ready` 才跑 setup，`app.rs:1442-1444`；
+/// tao 0.37.1 的 callback 则在 run loop 起起来之前就装好了，`event_loop.rs:233-234`）。
+/// 谁先谁后这一格本仓读不到 AppKit 的事实，所以不赌顺序：槽兜冷启动、事件兜热启动，两条都成立。
+#[cfg(not(target_os = "android"))]
+static DESKTOP_SHARE: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
+
+/// 写槽。覆盖语义 = 后写的那一发是最新意图；同一次 `Opened` 里的多条 URL 已经在
+/// `desktop::intake_from_urls` 合并成一条了，所以这里不存在「挤掉第二条」。
+#[cfg(not(target_os = "android"))]
+pub fn stash_desktop_share(value: serde_json::Value) {
+    let mut slot = DESKTOP_SHARE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = Some(value);
+}
+
+/// 取即清：第二个人来取必须是 `None`，否则前端会弹同一发两次。
+#[cfg(not(target_os = "android"))]
+pub fn take_desktop_share() -> Option<serde_json::Value> {
+    DESKTOP_SHARE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+/// 交付一次外部接入（M4h §3.2）——深链、Finder 打开方式、托盘剪贴板三个入口共用这一道门。
+///
+/// `Payload` 那一支的**顺序是先写槽、再发事件**：冷启动那一刻前端还没有订阅者，事件必然落空，
+/// 只有槽能把这一发带到 `start()` 之后的 `pending_share()`；反过来（先发后写）如果进程在两步之间
+/// 没了，两边都留不下。`Ignore` 什么都不做，也不解释内容（§3.1 的纪律：日志里不许有 URL 的任何片段）。
+#[cfg(not(target_os = "android"))]
+pub fn deliver_intake(handle: &AppHandle, intake: crate::desktop::Intake) {
+    match intake {
+        crate::desktop::Intake::Ignore => {}
+        crate::desktop::Intake::Reveal => crate::reveal_main_window(handle),
+        payload @ crate::desktop::Intake::Payload { .. } => {
+            let Some(json) = payload.share_json() else {
+                // 这个形状（String / u64）序列化不会失败；真失败了也不能 panic，红一声比把常驻面变成崩溃强。
+                tracing::warn!("分享入向没能出 JSON：这一发不交付");
+                return;
+            };
+            stash_desktop_share(json.clone());
+            crate::supervisor::emit_event(handle, crate::supervisor::EV_SHARE, json);
+        }
+    }
+}
+
+/// 托盘「发送剪贴板文本」那一发读到的文本（M4h §3.4）；没有文本就是 `None`。
+///
+/// 只在主线程读：这条只在 `on_menu_event` 里调用，而 tauri 的 RunEvent 回调就跑在主线程上；
+/// `NSPasteboard` 的类方法按 AppKit 文档也是主线程面。
+#[cfg(target_os = "macos")]
+pub fn clipboard_text() -> Option<String> {
+    // 这两个方法在 objc2 的 `extern_methods!` 里（`NSPasteboard.rs:322-326`、`:468-470`），
+    // 是 `unsafe fn`：唯一的实际约束就是上面那句主线程。`MainThreadMarker` 这一版 API 不要。
+    unsafe {
+        let board = objc2_app_kit::NSPasteboard::generalPasteboard();
+        board
+            .stringForType(objc2_app_kit::NSPasteboardTypeString)
+            .map(|text| text.to_string())
+    }
+}
+
+/// Linux / Windows 的剪贴板本档不接（spec §1 非范围：要接得引 `arboard` 或插件权限面）。
+/// 恒回 `None` ⇒ 托盘那一项在这两个平台上落到 `CLIPBOARD_EMPTY` 那句人话。
+/// 本仓没有这两个平台的产物与构建路径（`desktop_bundle.sh` 只出 `.app`），所以登记在这里，
+/// 不再开第三条 cfg 分支去读一个读不到的东西。
+#[cfg(all(not(target_os = "android"), not(target_os = "macos")))]
+pub fn clipboard_text() -> Option<String> {
+    None
+}
+
+/// 桌面这一发读的就是上面那个槽（M4h §3.2）。
+///
+/// 这条原来是恒回 `None` 的 stub，注释写着「桌面没有这一发」——那句话从今天起不成立，
+/// 所以连同注释一起改掉：分享入向不再是 Android 的 intent 专属面，深链与「打开方式」同样会往槽里写。
 #[cfg(not(target_os = "android"))]
 pub async fn take_pending_share(_handle: &AppHandle) -> Option<serde_json::Value> {
-    None
+    take_desktop_share()
 }
 
 /// content URI 落地暂存目录的唯一判据：应用数据目录下的 `send/`。
@@ -420,6 +497,28 @@ pub async fn stage_for_send(_handle: &AppHandle, _uri: &str, _dir: &Path) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 桌面挂起槽的取用语义（M4h §3.2）。整个序列放在**一条**测试里：槽是进程级 static，
+    /// 拆开写就成了两条互相读对方状态的测试——`cargo test` 并行跑时谁先谁后没有保证。
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn desktop_share_slot_is_take_clears() {
+        assert!(
+            take_desktop_share().is_none(),
+            "开局必须是空的：冷启动没有槽就意味着 pending_share 回 None"
+        );
+        stash_desktop_share(serde_json::json!({"text":"旧"}));
+        stash_desktop_share(serde_json::json!({"text":"新"}));
+        assert_eq!(
+            take_desktop_share(),
+            Some(serde_json::json!({"text":"新"})),
+            "槽只有一格：后写的那一发是最新意图"
+        );
+        assert!(
+            take_desktop_share().is_none(),
+            "取即清：第二次取必须是 None，否则前端 start() 会弹第二次"
+        );
+    }
 
     #[test]
     fn keep_alive_desired_table() {

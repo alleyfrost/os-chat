@@ -517,8 +517,9 @@ pub async fn save_to_media(
     crate::platform::save_to_media(&app, &src, &name).await
 }
 
-/// 取那一发挂起的分享（M3c spec §3）。回包是 Kotlin 的载荷原样透传——
-/// 前端 `normalizeShare` 才是它的判据处，Rust 不解释内容、也不落日志（分享内容不进日志）。
+/// 取那一发挂起的分享（M3c spec §3 + M4h §3.2）。两个平面各有各的槽（Android 是 Kotlin 的挂起槽，
+/// 桌面是 `platform::DESKTOP_SHARE` 那个进程级 static），回包都是载荷原样透传——
+/// 前端 `normalizeShare` 才是它唯一的判据处，Rust 不解释内容、也不落日志（分享内容不进日志）。
 #[tauri::command]
 pub async fn pending_share(app: tauri::AppHandle) -> Result<Option<serde_json::Value>, String> {
     Ok(crate::platform::take_pending_share(&app).await)
