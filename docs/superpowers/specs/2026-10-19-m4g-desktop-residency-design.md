@@ -89,6 +89,9 @@ Android 侧不动：既有 Kotlin 渠道（`MESSAGES_CHANNEL`）继续承担，�
 
 `tauri-plugin-autostart` 的 `ManagerExt::autolaunch()`，两条 app 命令：`autostart_state() -> bool`、`autostart_set(enabled: bool) -> Result<bool, String>`（读回真值而不是回声——登记失败要照实红）。
 设置浮层加一行开关，**默认关**：往 `~/Library/LaunchAgents` 写 plist 是对用户系统的可见改动，app 自己起来就登记不合理（且 dev 构建登记的还是 `target/debug/` 那个路径）。
+**这一行在设置浮层的公共尾，不在「已入网」分支里**（M4r 定稿，读数见验收档 §10.4）：常驻与入圈是两件事，
+刚装好还没入圈的那台机器恰恰是要登录后自己起来的那台；守卫仍是平台判据 `canAutostart`，
+而 `circle_status` 的 `platform` 取的是编译目标、`joined=false` 时同样带值，不需要为它另开一条命令。
 macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autostart-2.7.0/src/lib.rs:26-45`）：SMAppService 那条要真签名，本机自用不适用。
 
 ## 7. 打包
