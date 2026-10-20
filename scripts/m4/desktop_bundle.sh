@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
-# M4g 桌面发布门（spec §8.2）：六步串行，任何一步红即非零退出。
-#   ① cargo test -p app --lib —— 桌面常驻的纯判据、通知文案表、自启结果表、tray id 表都跑在这一发
-#   ② 离线判据：desktop_residency_checks.mjs 吃七份源码文件（判据 ①–⑨ 见脚本头），再加既有四判据复量
+# M4g 桌面发布门 + M4h 分享接入面复量（spec §8.2 / M4h §5）：六步串行，任何一步红即非零退出。
+#   ① cargo test -p app --lib —— 桌面常驻的纯判据、通知文案表、自启结果表、tray id 表、深链语法表都跑在这一发
+#   ② 离线判据：desktop_residency_checks.mjs 吃十份源码文件（判据 ①–⑯ 见脚本头），再加既有四判据复量
 #   ③ npm run build + ui_budget（gzip 预算）+ es_floor_judge（产物下限门，它吃 dist，所以只能排在 build 后）
 #   ④ cargo tauri build --features custom-protocol --bundles app —— 产 .app
-#   ⑤ 产物结构断言：Contents/MacOS/oschat 在位且可执行、Info.plist 三条（identifier/executable/icon）、
+#   ⑤ 产物结构断言：Contents/MacOS/oschat 在位且可执行、Info.plist 五条（identifier/executable/icon/
+#      CFBundleURLTypes 的 oschat scheme/CFBundleDocumentTypes 的 Alternate rank）、
 #      二进制里内嵌前端命中 /index.html
 #   ⑥ dmg 腿（app+dmg 一起点，理由见下）+ 产物结构复量 + 读数格：.app 体积、dmg 体积、codesign 身份、
 #      devUrl 字面量计数——读数那几格只抄不判红，口径同 M3c release 门的三格
+#
+# ⑤ 后两条（scheme 与 document types）是 M4h §5.4 那「两格」：读的是**产物里那份** Contents/Info.plist，
+# 不是仓库里的 crates/app/Info.plist。离线判据 ⑭ 已经比过「源 plist 与 desktop::INTAKE_SCHEME 逐字同」，
+# 这两格判的是另一半问题——那份 plist 有没有真被 tauri-cli 合并进 .app（M4h §2.3 那条合并路径只在
+# macOS 构建里走，配错了不会有任何编译期红）。
+#
+# 接入面的隐私判据不在本门里：M4h §5.5 那一条要跑真产物（深链 + 托盘各一发），载体是
+# scripts/m4/intake_privacy_probe.sh；它在 U119 里点，与肉眼门 U100–U107 同档，不属本门职责。
 #
 # ②/③ 的归属与 spec §8.2 的字面分组差一步：es_floor_judge 吃的是 crates/app/ui/dist，而 dist 是 ③ 的
 # npm run build 产的。把「吃产物的判据」排在产物之前等于判一份上一发的旧 dist——所以 ② 只留吃源码的四份，
@@ -39,16 +48,19 @@ step() { echo; echo "== $*"; }
 step "① cargo test -p app --lib"
 cargo test -p app --lib
 
-step "② 离线判据：桌面常驻七文件 + 既有四判据（源码面）复量"
+step "② 离线判据：桌面常驻 + 分享接入面十文件 + 既有四判据（源码面）复量"
 node scripts/m4/desktop_residency_checks.mjs \
   crates/app/src/lib.rs \
   crates/app/src/platform.rs \
   crates/app/src/supervisor.rs \
   crates/app/src/commands.rs \
+  crates/app/src/desktop.rs \
   crates/app/Cargo.toml \
   crates/app/tauri.conf.json \
   crates/app/capabilities/default.json \
-  || { echo "② 桌面常驻判据没过（上一条 node 的 stderr 就是原因）"; exit 1; }
+  crates/app/Info.plist \
+  crates/app/ui/src/ipc.js \
+  || { echo "② 桌面常驻 / 分享接入面判据没过（上一条 node 的 stderr 就是原因）"; exit 1; }
 # 下面四份是 Android 档立起来的门，桌面这一档复量它们：改 bundle 配置、加自启命令、动托盘，
 # 都可能顺手碰到同一批源码（commands.rs 与 glass.css 两边共用）。
 node scripts/m3/share_sheet_checks.mjs crates/app/ui/src/glass.css \
@@ -80,7 +92,7 @@ APP_DIR=target/release/bundle/macos
 APP=$APP_DIR/oschat.app
 BIN=$APP/Contents/MacOS/oschat
 PLIST=$APP/Contents/Info.plist
-# 四条断言抽成函数：⑥ 的 dmg 腿会把 .app 重产一遍（脚本头 (2)），所以同一批判据要在门收尾时
+# 这批断言抽成函数：⑥ 的 dmg 腿会把 .app 重产一遍（脚本头 (2)），所以同一批判据要在门收尾时
 # 对树上最终的产物再跑一次。标签只为让日志里两处读数各自可辨。
 assert_bundle_shape() {
   local tag=$1
@@ -112,6 +124,21 @@ assert_bundle_shape() {
   test -n "$BICON" || { echo "$tag Info.plist 里没有 CFBundleIconFile——Dock 与访达拿不到图标"; exit 1; }
   test -f "$APP/Contents/Resources/$BICON" \
     || { echo "$tag CFBundleIconFile 指到 $BICON，但 Contents/Resources 里没有这个文件（图标是个空位）"; exit 1; }
+  # —— M4h §5.4 的两格：声明面（scheme / 文档类型）从产物里读回 ——
+  # 数组与字典不能用 `-extract … raw`，取整棵子树为 JSON 再在里面数那两个字。
+  # grep -c 而不是 grep -q：同下面 /index.html 那条的理由（SIGPIPE 在 pipefail 下是假红）。
+  URL_TYPES=$(plutil -extract CFBundleURLTypes json -o - "$PLIST" 2>/dev/null || true)
+  test -n "$URL_TYPES" \
+    || { echo "$tag 产物 plist 里没有 CFBundleURLTypes——oschat:// 深链没落进 .app（crates/app/Info.plist 没被 tauri-cli 合并？M4h §2.3 那条路径只在 macOS 构建里走）"; exit 1; }
+  SCHEME_HITS=$(printf '%s' "$URL_TYPES" | grep -cF '"oschat"' || true)
+  test "$SCHEME_HITS" -gt 0 \
+    || { echo "$tag CFBundleURLTypes 里没有 oschat 这个 scheme（当下 $URL_TYPES）——LaunchServices 收到 oschat:// 不会投给这个 .app；离线判据 ⑭ 判的是源 plist 与 desktop::INTAKE_SCHEME 逐字同，这一格判的是它有没有落进产物"; exit 1; }
+  DOC_TYPES=$(plutil -extract CFBundleDocumentTypes json -o - "$PLIST" 2>/dev/null || true)
+  test -n "$DOC_TYPES" \
+    || { echo "$tag 产物 plist 里没有 CFBundleDocumentTypes——Finder「打开方式」与拖到 Dock 都不会列出 oschat（M4h §3.3 那一条 dict 没合并进来）"; exit 1; }
+  RANK_HITS=$(printf '%s' "$DOC_TYPES" | grep -cF '"Alternate"' || true)
+  test "$RANK_HITS" -gt 0 \
+    || { echo "$tag CFBundleDocumentTypes 里没有 LSHandlerRank=Alternate（当下 $DOC_TYPES）——写成 Owner 会让 LaunchServices 把 oschat 报成这类文件的默认编辑器，而它只是「发给另一台设备」的一个出口"; exit 1; }
   # 内嵌前端命中 /index.html：spec §8.2 那句写的是「Resources 里」，实测**不在 Resources 里**——
   # Contents/Resources 只有 icon.icns，custom-protocol 把 dist 编进的是 Mach-O。
   # 所以这一条判的是二进制那份字节，口径同 M3c 的 apk_payload_checks.sh（它判的是包里那份 libapp.so）。
@@ -119,7 +146,7 @@ assert_bundle_shape() {
   HITS=$(strings -a "$BIN" | grep -cF '/index.html' || true)
   test "$HITS" -gt 0 \
     || { echo "$tag 二进制里没有 /index.html——前端没内嵌进产物，双击起来是白屏（--features custom-protocol 漏了？）"; exit 1; }
-  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、内嵌 assets 命中 $HITS 次"
+  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次"
 }
 assert_bundle_shape ⑤
 
@@ -128,7 +155,7 @@ step "⑥ dmg 腿 + 产物结构复量 + 读数格"
 # Finder 排版那发 AppleScript（就是 -1712 的来源）。这一腿失败仍然只登记，不判红——它是搬运壳。
 echo "dmg 那一腿（app+dmg 同点、CI=true 跳过 Finder 排版；失败不判红，登记成本档读数）："
 if (cd crates/app && CI=true cargo tauri bundle --features custom-protocol --bundles app,dmg > /tmp/m4g-dmg.log 2>&1); then
-  assert_bundle_shape ⑥   # dmg 腿重产了 .app，所以对收尾的产物复量一遍 ⑤ 的四条
+  assert_bundle_shape ⑥   # dmg 腿重产了 .app，所以对收尾的产物复量一遍 ⑤ 的全部断言（含 M4h 那两格）
   DMG=$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | sort | head -1 || true)
   if [ -n "$DMG" ]; then echo "dmg 体积：$(du -sh "$DMG" | cut -f1)（$DMG）"
   else echo "dmg 那一步说成功，但 bundle/dmg 下没有 .dmg——把 find 读数抄进归档："; find target/release/bundle -name '*.dmg'; fi

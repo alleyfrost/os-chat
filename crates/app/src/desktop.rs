@@ -122,6 +122,17 @@ pub const AUTOSTART_DESKTOP_ONLY: &str = "这台设备不提供开机自启";
 /// （离线判据 §5.2 比的就是这两个字）。
 pub const INTAKE_SCHEME: &str = "oschat";
 
+/// 接入面**没收下**这一发时打的固定事件名（spec §3.1 表的最后一行：其它 scheme / host /
+/// 解析失败 → `Ignore`，「只打固定事件名」）。
+///
+/// 两个讲究都刻意的：
+/// - 里面不许有可插值的位置（单测 `fixed_intake_log_names_cannot_carry_content` 钉这一条）——
+///   `oschat://send?text=…` 的那串文本可能就是用户刚复制的密码，URL 的任何片段都不能进日志。
+/// - 它是这一支在日志里**唯一**的痕迹：交付门对内容一个字都不打，所以 U117 那句
+///   「界面无变化 + 日志里只有固定事件名」的日志半截全靠这一条；静默 return 的话，
+///   「被拒绝」和「深链根本没进来」读起来是同一份空白。
+pub const INTAKE_IGNORED: &str = "接入面没收下这一发";
+
 /// 一条要发出去的文件。`path` 是这台机器上的绝对路径，`name`/`size` 是给弹层看的展示值。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct IntakeFile {
@@ -133,7 +144,7 @@ pub struct IntakeFile {
 /// 一次外部接入判出来的结果：一串 `RunEvent::Opened` 的 URL，或托盘那一发的剪贴板文本。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intake {
-    /// 不是我们的形状——什么都不做，也不解释。
+    /// 不是我们的形状——不交付内容，只在日志里留一条 `INTAKE_IGNORED` 固定事件名。
     Ignore,
     /// 只唤窗，不产生内容。
     Reveal,
@@ -586,6 +597,23 @@ mod tests {
         assert!(
             CLIPBOARD_EMPTY.contains("剪贴板"),
             "人话要让人看懂是哪一格空了：{CLIPBOARD_EMPTY}"
+        );
+    }
+
+    #[test]
+    fn fixed_intake_log_names_cannot_carry_content() {
+        // 两条接入面的日志都是**固定**事件名：调用点走 `warn!("{}", 常量)`，所以「这一行里会不会
+        // 出现 URL 片段 / 剪贴板文本」只取决于常量本身有没有可插值的位置。没有 `{}` 就没有内容可插——
+        // 这把 §3.1 第一条纪律（分享内容不进日志）从注释变成一条读数（U119 的静态那一半）。
+        for phrase in [INTAKE_IGNORED, CLIPBOARD_EMPTY] {
+            assert!(
+                !phrase.contains('{'),
+                "固定事件名里不许有插值位，否则日志会带进内容：{phrase}"
+            );
+        }
+        assert!(
+            INTAKE_IGNORED.contains("接入"),
+            "人话要让人看懂是哪一面没收下这一发：{INTAKE_IGNORED}"
         );
     }
 

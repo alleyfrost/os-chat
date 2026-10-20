@@ -326,11 +326,14 @@ pub fn take_desktop_share() -> Option<serde_json::Value> {
 ///
 /// `Payload` 那一支的**顺序是先写槽、再发事件**：冷启动那一刻前端还没有订阅者，事件必然落空，
 /// 只有槽能把这一发带到 `start()` 之后的 `pending_share()`；反过来（先发后写）如果进程在两步之间
-/// 没了，两边都留不下。`Ignore` 什么都不做，也不解释内容（§3.1 的纪律：日志里不许有 URL 的任何片段）。
+/// 没了，两边都留不下。`Ignore` 不交付任何东西，也只打 `desktop::INTAKE_IGNORED` 这一条
+/// **固定**事件名——URL 的任何片段都不进日志（§3.1 第一条纪律：那串文本可能就是用户刚复制的密码）。
 #[cfg(not(target_os = "android"))]
 pub fn deliver_intake(handle: &AppHandle, intake: crate::desktop::Intake) {
     match intake {
-        crate::desktop::Intake::Ignore => {}
+        crate::desktop::Intake::Ignore => {
+            tracing::warn!("{}", crate::desktop::INTAKE_IGNORED);
+        }
         crate::desktop::Intake::Reveal => crate::reveal_main_window(handle),
         payload @ crate::desktop::Intake::Payload { .. } => {
             let Some(json) = payload.share_json() else {

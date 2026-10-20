@@ -17,6 +17,7 @@ const SRC = new URL('../../../../crates/app/src/', import.meta.url).pathname
 
 const DESKTOP_CFG = '#[cfg(not(target_os = "android"))]'
 const ANDROID_CFG = '#[cfg(target_os = "android")]'
+const MACOS_CFG = '#[cfg(target_os = "macos")]'
 
 const files = (...f) => ({ schema: SCHEMA, files: f })
 
@@ -45,6 +46,12 @@ const libGreen = [
   'fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {',
   '    TrayIconBuilder::with_id(app::desktop::TRAY_ID).build(app)?;',
   '    Ok(())',
+  '}',
+  '',
+  // M4h §3.2：外部接入的交付门（深链 / 打开方式 / 拖 Dock 都从这一发进来）。
+  `${MACOS_CFG}`,
+  'if let tauri::RunEvent::Opened { urls } = &event {',
+  '    crate::platform::deliver_intake(handle, app::desktop::intake_from_urls(urls));',
   '}',
   '',
 ].join('\n')
@@ -119,6 +126,29 @@ const platformAutostart = [
   '}',
 ].join('\n')
 
+const platformShareIntake = [
+  `${DESKTOP_CFG}`,
+  'pub fn deliver_intake(handle: &AppHandle, intake: crate::desktop::Intake) {',
+  '    match intake {',
+  '        crate::desktop::Intake::Ignore => {',
+  '            tracing::warn!("{}", crate::desktop::INTAKE_IGNORED);',
+  '        }',
+  '        crate::desktop::Intake::Reveal => crate::reveal_main_window(handle),',
+  '        payload @ crate::desktop::Intake::Payload { .. } => {',
+  '            let Some(json) = payload.share_json() else { return; };',
+  '            stash_desktop_share(json.clone());',
+  '            crate::supervisor::emit_event(handle, crate::supervisor::EV_SHARE, json);',
+  '        }',
+  '    }',
+  '}',
+  `${DESKTOP_CFG}`,
+  'pub async fn take_pending_share(handle: &AppHandle) -> Option<Value> {',
+  '    let _ = handle;',
+  '    take_desktop_share()',
+  '}',
+  '',
+].join('\n')
+
 const platformGreen = [
   `${ANDROID_CFG}`,
   'pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {',
@@ -132,6 +162,7 @@ const platformGreen = [
   '',
   platformAutostart,
   '',
+  platformShareIntake,
 ].join('\n')
 
 const commandsGreen = [
@@ -148,6 +179,7 @@ const commandsGreen = [
 ].join('\n')
 
 const supervisorGreen = [
+  'pub const EV_SHARE: &str = "share:arrived";',
   'fn spawn_pumps(handle: AppHandle) {',
   '    // inbox：新条目 → 上屏 + 通知',
   '    emit_event(&h, EV_INBOX, &dto);',
@@ -163,8 +195,58 @@ const supervisorGreen = [
   '',
 ].join('\n')
 
-const judgeAll = (lib, plat, sup, cmd = commandsGreen, cargo = cargoGreen, conf = confGreen, caps = capsGreen) =>
+// M4h §5.2 的三份新文件：托盘项表、声明面 plist、前端事件名镜像。
+// 各配一份绿与一份「只改一处」的红，红档由下面的新判据逐条钉。
+const desktopGreen = [
+  'pub const INTAKE_SCHEME: &str = "oschat";',
+  'pub const TRAY_OPEN_ID: &str = "oschat-tray-open";',
+  'pub const TRAY_CLIPBOARD_ID: &str = "oschat-tray-clipboard";',
+  'pub const TRAY_QUIT_ID: &str = "oschat-tray-quit";',
+  'pub fn tray_menu_items() -> [(&\'static str, &\'static str); 3] {',
+  '    [',
+  '        (TRAY_OPEN_ID, "打开 oschat"),',
+  '        (TRAY_CLIPBOARD_ID, "发送剪贴板文本到 oschat"),',
+  '        (TRAY_QUIT_ID, "退出 oschat"),',
+  '    ]',
+  '}',
+  '',
+].join('\n')
+
+const plistGreen = [
+  '<?xml version="1.0" encoding="UTF-8"?>',
+  '<plist version="1.0">',
+  '<dict>',
+  '\t<key>CFBundleURLTypes</key>',
+  '\t<array><dict><key>CFBundleURLSchemes</key><array><string>oschat</string></array></dict></array>',
+  '\t<key>CFBundleDocumentTypes</key>',
+  '\t<array><dict><key>LSHandlerRank</key><string>Alternate</string></dict></array>',
+  '</dict>',
+  '</plist>',
+  '',
+].join('\n')
+
+const ipcJsGreen = [
+  "export const EV_PEERS = 'peers:changed'",
+  "export const EV_SHARE = 'share:arrived'",
+  '',
+].join('\n')
+
+const judgeAll = (
+  lib,
+  plat,
+  sup,
+  cmd = commandsGreen,
+  cargo = cargoGreen,
+  conf = confGreen,
+  caps = capsGreen,
+  desk = desktopGreen,
+  plist = plistGreen,
+  ipcjs = ipcJsGreen,
+) =>
   judgeDesktopResidency(files(
+    { name: 'desktop.rs', text: desk },
+    { name: 'Info.plist', text: plist },
+    { name: 'ipc.js', text: ipcjs },
     { name: 'lib.rs', text: lib },
     { name: 'platform.rs', text: plat },
     { name: 'supervisor.rs', text: sup },
@@ -178,13 +260,14 @@ const failsText = (r) => r.fails.join('\n')
 
 // —— 先钉「判据自己会红」 ——
 
-test('九档判据全绿时不报错，且每条都产出读数', () => {
+test('十六档判据全绿时不报错，且每条都产出读数', () => {
   const r = judgeAll(libGreen, platformGreen, supervisorGreen)
   assert.equal(r.fails.length, 0, failsText(r))
-  // 18 条读数：桌面/android 两条链各三次（single-instance + notification + autostart）+ 命令名单一条
-  // + 托盘一条 + 桌面发射 + Kotlin 通道 + 桌面自启两个实现 + 命令登记 + 两个泵各一处
-  // + Cargo 段归属 / bundle 字段 / capabilities 各一条
-  assert.equal(r.readings.length, 18, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
+  // 25 条读数：M4g 那 18 条（桌面/android 两条链各三次 + 命令名单 + 托盘 + 桌面发射 +
+  // Kotlin 通道 + 桌面自启两个实现 + 命令登记 + 两个泵各一处 + Cargo 段归属 / bundle 字段 / capabilities）
+  // + M4h 的七条（Opened 分支、deliver_intake 的写槽+发事件、Ignore 一支的固定事件名、
+  // take_pending_share 回槽、托盘三项、plist 的 scheme+rank、事件名两端逐字同）。少一条就是那条判据没跑。
+  assert.equal(r.readings.length, 25, `读数少了就是某条判据没跑：\n${r.readings.join('\n')}`)
 })
 
 test('桌面链没注册 notification 插件判红', () => {
@@ -253,6 +336,7 @@ test('Android 实现被改成不发 notifyMessage 判红', () => {
 
 test('两处发射都塞在同一个泵里判红（M4e 的形状，总数 2 救不了）', () => {
   const sup = [
+    'pub const EV_SHARE: &str = "share:arrived";',
     'fn spawn_pumps(handle: AppHandle) {',
     '    crate::platform::notify_new_message(&h, &dto);',
     '    crate::platform::notify_new_message(&h, &dto);',
@@ -293,9 +377,9 @@ test('泵函数改名判红：判据不猜「换了个名字也没关系」', ()
   assert.ok(r.fails.some((f) => /找不到 spawn_lan_pump/.test(f)), failsText(r))
 })
 
-test('少一个文件判红（七条判据分别读七份文件）', () => {
+test('少一个文件判红（十条判据分别读十份文件）', () => {
   const r = judgeDesktopResidency({ schema: SCHEMA, files: [{ name: 'lib.rs', text: libGreen }] })
-  assert.equal(r.fails.length, 6, failsText(r))
+  assert.equal(r.fails.length, 9, failsText(r))
   assert.ok(r.fails.every((f) => /少了要扫的文件/.test(f)), failsText(r))
 })
 
@@ -488,6 +572,7 @@ test('判据契约对不上判红', () => {
 test('格式串里的花括号不许参与函数体配平', () => {
   // `tracing::warn!("id={}", n.id)` 的 `{}` 若参与配平，函数体会被算短，后面的发射点就数不到
   const sup = [
+    'pub const EV_SHARE: &str = "share:arrived";',
     'fn spawn_pumps(handle: AppHandle) {',
     '    tracing::warn!("收件事件找不到行 id={}", n.id);',
     '    crate::platform::notify_new_message(&h, &dto);',
@@ -502,9 +587,119 @@ test('格式串里的花括号不许参与函数体配平', () => {
   assert.equal(r.fails.length, 0, failsText(r))
 })
 
-// —— 真代码：这一条才是「M4g-T3/T4 已落地」的判据 ——
+// —— M4h §5.2：桌面分享接入面的四条判据（各自先钉「会红」） ——
 
-test('仓库现状：桌面常驻面判据全绿', () => {
+// 删掉一行源码 = 造一处红。比替换整份 fixture 诚实：绿的那份与红的那份只差那一行。
+const cutLine = (text, needle) => {
+  const out = text.split('\n').filter((l) => !l.includes(needle))
+  if (out.length === text.split('\n').length) throw new Error(`合成红档失败：源码里没有含「${needle}」的行`)
+  return out.join('\n')
+}
+// 删掉**一整块**（含结尾的 `}`）：整块缺席那种红不能靠逐行 cutLine 造——留一个孤 `}` 在文件尾，
+// 后面的花括号配平就读了假源码。正则没命中就抛，理由同 cutLine：不许造出没发生的红。
+const cutBlock = (text, re) => {
+  if (!re.test(text)) throw new Error(`合成红档失败：源码里没有匹配 ${re} 的块`)
+  return text.replace(re, '')
+}
+
+test('Opened 分支整块缺席判红：深链与「打开方式」都到不了判据层', () => {
+  const lib = cutBlock(
+    libGreen,
+    /#\[cfg\(target_os = "macos"\)\]\nif let tauri::RunEvent::Opened \{ urls \} = &event \{\n[\s\S]*?\n\}\n/,
+  )
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /Opened/)
+})
+
+test('Opened 分支没被 #[cfg(target_os = "macos")] 包住判红：这个变体在 Linux/Windows 上不存在', () => {
+  const lib = libGreen.replace(`${MACOS_CFG}\n`, '')
+  const r = judgeAll(lib, platformGreen, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /macos/)
+})
+
+test('deliver_intake 只发事件不写槽判红：冷启动那一发会丢（前端还没订阅）', () => {
+  const plat = cutLine(platformGreen, 'stash_desktop_share(json.clone());')
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /stash_desktop_share/)
+})
+
+test('deliver_intake 只写槽不发事件判红：热启动那一发要有人推给前端', () => {
+  const plat = cutLine(platformGreen, 'crate::supervisor::emit_event(handle, crate::supervisor::EV_SHARE')
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /emit_event/)
+})
+
+// ⑯ 拒绝面的固定事件名。交付门对 URL 内容一个字都不打（§3.1 第一条纪律），所以 Ignore 那一支
+// 那条 warn 是接入面在日志里唯一的痕迹——U117 的「界面无变化」这半截只能靠它旁证。
+test('Ignore 一支不打固定事件名判红：U117 那句「日志里只有固定事件名」没有载体', () => {
+  const plat = cutLine(platformGreen, 'tracing::warn!("{}", crate::desktop::INTAKE_IGNORED);')
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /INTAKE_IGNORED/)
+})
+
+test('Ignore 一支现拼文案判红：与 notify_copy 同一条纪律，两处各写一份就会漂移', () => {
+  const plat = platformGreen.replace(
+    'tracing::warn!("{}", crate::desktop::INTAKE_IGNORED);',
+    'tracing::warn!("接入面没收下这一发");',
+  )
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /INTAKE_IGNORED/)
+})
+
+test('deliver_intake 没有 Intake::Ignore 那一支判红：不认识的形状静默 return', () => {
+  const plat = cutBlock(platformGreen, /crate::desktop::Intake::Ignore => \{\n[\s\S]*?\n\s*\}\n/)
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /Intake::Ignore/)
+})
+
+test('桌面 take_pending_share 还是恒 None 的 stub 判红：槽写了没人取', () => {
+  const stub = platformGreen.replace('    take_desktop_share()', '    None }')
+  const r = judgeAll(libGreen, stub, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /take_desktop_share/)
+})
+
+test('托盘项数不是三条判红：M4h 加的那一项被删掉就是回到两项', () => {
+  const desk = cutLine(desktopGreen, 'TRAY_CLIPBOARD_ID, "')
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, confGreen, capsGreen, desk)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /托盘/)
+})
+
+test('Info.plist 的 scheme 与 INTAKE_SCHEME 不逐字同判红：声明面与判据面各写一份就是漂移', () => {
+  const desk = desktopGreen.replace('"oschat";', '"oschat-x";')
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, confGreen, capsGreen, desk)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /INTAKE_SCHEME/)
+})
+
+test('Info.plist 的 LSHandlerRank 不是 Alternate 判红：Owner 会把 oschat 报成默认编辑器', () => {
+  const plist = plistGreen.replace('<string>Alternate</string>', '<string>Owner</string>')
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, confGreen, capsGreen, desktopGreen, plist)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /LSHandlerRank/)
+})
+
+test('ipc.js 的 EV_SHARE 与 supervisor 不逐字同判红：错一个字符就是静默丢分享', () => {
+  const ipcjs = ipcJsGreen.replace("'share:arrived'", "'share:arrived2'")
+  const r = judgeAll(
+    libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, confGreen, capsGreen,
+    desktopGreen, plistGreen, ipcjs,
+  )
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /EV_SHARE/)
+})
+
+// —— 真代码：这一条才是「M4g-T3/T4 + M4h-T1..T5 已落地」的判据 ——
+
+test('仓库现状：桌面常驻面与分享接入面判据全绿', () => {
   const read = (n) => ({ name: n, text: fs.readFileSync(SRC + n, 'utf8') })
   const APP = new URL('../../../../crates/app/', import.meta.url).pathname
   const r = judgeDesktopResidency(files(
@@ -512,19 +707,24 @@ test('仓库现状：桌面常驻面判据全绿', () => {
     read('platform.rs'),
     read('supervisor.rs'),
     read('commands.rs'),
+    read('desktop.rs'),
     { name: 'Cargo.toml', text: fs.readFileSync(APP + 'Cargo.toml', 'utf8') },
     { name: 'tauri.conf.json', text: fs.readFileSync(APP + 'tauri.conf.json', 'utf8') },
     { name: 'default.json', text: fs.readFileSync(APP + 'capabilities/default.json', 'utf8') },
+    { name: 'Info.plist', text: fs.readFileSync(APP + 'Info.plist', 'utf8') },
+    { name: 'ipc.js', text: fs.readFileSync(APP + 'ui/src/ipc.js', 'utf8') },
   ))
   assert.equal(r.fails.length, 0, failsText(r))
   // 不钉行号：这几份文件在本档后续任务里还要动，钉行号只制造无意义 diff。
   // 钉的是每条判据都真跑出了读数（少一条就是那条判据没执行）。
-  assert.equal(r.readings.length, 18, r.readings.join('\n'))
+  assert.equal(r.readings.length, 25, r.readings.join('\n'))
   for (const want of [
     'notification 插件', 'Kotlin 渠道', 'notify_copy', 'notifyMessage',
     'autostart 插件', 'autostart_enabled', 'autostart_apply', 'generate_handler',
     'spawn_pumps', 'spawn_lan_pump',
     'single_instance 插件', 'build_tray', 'bundle', 'capabilities', 'Cargo.toml',
+    // M4h §5.2 的四组
+    'Opened', 'deliver_intake', 'INTAKE_IGNORED', 'take_pending_share', 'tray_menu_items', 'Info.plist', 'EV_SHARE',
   ]) {
     assert.ok(r.readings.some((x) => x.includes(want)), `读数里没有「${want}」：\n${r.readings.join('\n')}`)
   }

@@ -1,7 +1,7 @@
-// M4g（桌面常驻面）的离线静态判据。spec §8.1 第 3 条把「通知两个平面一处都不能漏」钉成字节判据——
+// M4g（桌面常驻面）+ M4h（macOS 分享接入面）的离线静态判据。spec §8.1 第 3 条把「通知两个平面一处都不能漏」钉成字节判据——
 // 这条纪律的由来是 M4e：那次只改了一个平面，另一个平面安静地没有通知，肉眼门很难抓。
 //
-// 用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs> <Cargo.toml> <tauri.conf.json> <default.json>
+// 用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs> <desktop.rs> <Cargo.toml> <tauri.conf.json> <default.json> <Info.plist> <ipc.js>
 // 全绿才打 stdout（一行一条读数），失败只走 stderr、stdout 保持 0 字节——口径同 manifest_checks.mjs：
 // 门里那句「stdout 非空 ⇔ 判据全过」的不变量得留着，否则第二个调用方拿到的就是假绿。
 //
@@ -30,6 +30,34 @@
 // ⑨ capabilities/default.json 的 permissions 与 M2 定版**逐字相同**：多一条是放宽权限面
 //    （spec §8.1 第四条防的「顺手加个 plugin:default」），少一条是把那三条既有能力删了。
 //
+// —— 以下是 M4h（分享接入面）的七条，spec §5.2 + §3.1 的拒绝面 ——
+// ⑩ lib.rs 的 `RunEvent::Opened` 分支：**每一处**都要在 `#[cfg(target_os = "macos")]` 下
+//    （这个变体在 Linux/Windows 上不存在，裸写就是那两个平台编不过），且紧邻的几行里要同时把
+//    urls 交给 `desktop::intake_from_urls` 并交给 `platform::deliver_intake`——分支在而没接线，
+//    深链进来了没人交付，症状与整块缺席一样（分享静默不上屏），所以两处都得判。
+//    spec §3.2 原话是「Opened 分支体内同时有写槽与发事件两发调用」；本仓的分层纪律把判据放在
+//    判据层（desktop.rs）、动作放在接线层，那一发被拆成 ⑩（分支→交付门）+ ⑪（交付门→两发动作）。
+// ⑪ platform.rs 的桌面 `deliver_intake` 体内**两发动作都在**：`stash_desktop_share(`（冷启动靠槽，
+//    那一刻前端还没有订阅者）与 `emit_event(` + `EV_SHARE`（热启动靠事件，槽是给下一次取用的）。
+//    少一发就是少一个平面——与 M4e 同一种漏法。写槽与发事件的**先后**判不了（要读两条语句的顺序），
+//    spec §3.2 把顺序钉在注释里；这一条只保证两发都存在。
+// ⑫ platform.rs 的桌面 `take_pending_share` 必须真读那个槽（体内要有 `take_desktop_share(`）：
+//    这一发原来是个恒回 `None` 的 stub，stub 留着的话槽写了没人取，冷启动那发永远上不了屏。
+// ⑬ desktop.rs 的 `tray_menu_items()` 表里必须正好三项（打开 / 发送剪贴板文本 / 退出）。
+//    数的是体内引用的 `TRAY_*_ID`，不是数组字面量的逗号：菜单文案与 id 都从这一张表出，项数就是接入面本身。
+// ⑭ Info.plist 的 `CFBundleURLSchemes` 里要有 `desktop::INTAKE_SCHEME` 那个 scheme，**按字节比**
+//    （不是「含 oschat」：声明面写 oschat、判据面写 oschat-x 也能过「含」），且 `LSHandlerRank` 是
+//    `Alternate`（`Owner` 会让 LaunchServices 把 oschat 报成这类文件的默认编辑器）。
+//    这一条读的是 plist 原文：XML 里没有 Rust 的注释与字符串规则，拿代码扫描器扫它是假读数。
+// ⑮ `EV_SHARE` 的事件名在 supervisor.rs 与 ui/src/ipc.js 两边**逐字同**：错一个字符不报错、
+//    不红日志，只是前端永远收不到——这是本仓最难肉眼抓到的一类漏法（同 manifest_checks 的单源判据）。
+// ⑯ 桌面 `deliver_intake` 的 `Intake::Ignore` 那一支要有一条 `tracing::warn!`，且文案取自
+//    `desktop::INTAKE_IGNORED`（现拼字符串就是第二张表，与 notify_copy 同一条纪律）。
+//    为什么这一发值得单独判：交付门对 URL 内容一个字都不打（§3.1 第一条纪律——文本可能就是用户
+//    刚复制的密码），所以 Ignore 那条 warn 是接入面在日志里**唯一**能留下的痕迹。U117 判的
+//    「界面无变化 + 日志里只有固定事件名」，后半个从句要有载体，前半个从句才有旁证；
+//    静默 return 的话，「拒绝面」与「深链根本没进来」在日志里长得一模一样。
+//
 // 离线回归：crates/app/ui/test/desktop-residency-checks.test.js。
 //
 // 扫描器已知边界（照着 android_io_checks.mjs 的口径写清，不假装普适）：
@@ -38,10 +66,13 @@
 // Cargo.toml 只抹**整行 `#`** 的注释，行内 `#`（值里带 #）不管——本仓没有那种写法。
 import fs from 'node:fs';
 
-export const SCHEMA = 2;
+export const SCHEMA = 3;
 
 const DESKTOP_CFG = '#[cfg(not(target_os = "android"))]';
 const ANDROID_CFG = '#[cfg(target_os = "android")]';
+// 深链事件这一条要的是**精确**平台 cfg：RunEvent::Opened 只在 macOS 上有这个变体，
+// 用 ① 那条的 `not(android)` 包住就等于让 Linux/Windows 编一个不存在的变体（M4h spec §3.2）。
+const MACOS_CFG = '#[cfg(target_os = "macos")]';
 
 // 一次扫描产出两份**等长**文本（长度与换行位置都不动，偏移↔行号映射不漂移）：
 // - noComments：注释抹成空格、字符串**原样保留**。找 token、读 #[cfg] 属性看这份。
@@ -197,6 +228,9 @@ function countOccurrences(text, needle) {
 // 一个 `fn 名字(…)`（`pub` 可选——`build_tray` 是私有的，判据照样要能扫它）的**每个声明**：
 // 偏移、紧邻属性、以及体的两份文本。
 // 体区间在 noStrings 上配平（格式串里的 `{}` 不参与），取内容时按同区间切 noComments（保留字符串）。
+// 属性要按**行首**往上数：`pub async fn` 的正则命中点是 `fn`（`pub\s+fn` 中间隔了 async，匹配不 starting），
+// 直接从命中点往上就会把同一行的 `    pub async ` 当成上一行读到，属性永远为空——
+// take_pending_share 就是这条形状（桌面那条 `pub async fn` 在 cfg(not(android)) 下）。
 function decls(file, name) {
   const re = new RegExp(`\\b(?:pub\\s+)?fn\\s+${name}\\s*\\(`, 'g');
   const out = [];
@@ -219,7 +253,7 @@ function decls(file, name) {
     }
     out.push({
       offset: m.index,
-      attrs: attrsAbove(file.noComments, m.index),
+      attrs: attrsAbove(file.noComments, file.noComments.lastIndexOf('\n', m.index) + 1),
       body: end === -1 ? '' : file.noStrings.slice(open + 1, end),
       bodyWithStrings: end === -1 ? '' : file.noComments.slice(open + 1, end),
     });
@@ -283,7 +317,7 @@ export function judgeDesktopResidency(input) {
   const files = new Map(input.files.map((f) => [f.name, f]));
   const need = (name) => {
     if (!files.has(name)) {
-      fails.push(`少了要扫的文件 ${name}——七份文件各有一条判据（lib.rs / platform.rs / supervisor.rs / commands.rs / Cargo.toml / tauri.conf.json / default.json），缺一个就是判据没跑全`);
+      fails.push(`少了要扫的文件 ${name}——十份文件各有一条判据（lib.rs / platform.rs / supervisor.rs / commands.rs / desktop.rs / Cargo.toml / tauri.conf.json / default.json / Info.plist / ipc.js），缺一个就是判据没跑全`);
       return null;
     }
     const text = files.get(name).text;
@@ -586,6 +620,158 @@ export function judgeDesktopResidency(input) {
     }
   }
 
+  // —— ⑩ lib.rs：外部接入的交付门（M4h §3.2）——每一处 Opened 都要在 macos cfg 下且真的接了线 ——
+  // 窗口口径同 builderChains 的 400 字符回看：接线就写在紧邻的几行里，超出这一格算「分支在、没接线」。
+  // 这一条判的是「有没有交给那两道门」，不判交付门内部（那是 ⑪）——分层判据各管一段，注释里写清了为什么。
+  const INTAKE_WINDOW = 400;
+  if (lib) {
+    const beforeIntake = fails.length;
+    const opens = [];
+    for (let at = lib.noStrings.indexOf('RunEvent::Opened'); at !== -1; at = lib.noStrings.indexOf('RunEvent::Opened', at + 1)) {
+      opens.push(at);
+    }
+    if (opens.length === 0) {
+      fails.push('lib.rs 里没有 tauri::RunEvent::Opened 分支：深链与 Finder「打开方式」都到不了判据层，分享会静默不上屏');
+    } else {
+      for (const off of opens) {
+        const line = lineOf(lib.raw, off);
+        if (!attrsAboveStmt(lib.noComments, off).includes(MACOS_CFG)) {
+          fails.push(`lib.rs:${line} 的 RunEvent::Opened 没被 ${MACOS_CFG} 包住——这个变体在 Linux/Windows 上不存在，那两条链编不过`);
+        }
+        const win = lib.noStrings.slice(off, off + INTAKE_WINDOW);
+        if (!win.includes('intake_from_urls(')) {
+          fails.push(`lib.rs:${line} 的 Opened 分支没把 urls 交给 desktop::intake_from_urls：判据层被绕过，语法与隐私门（§3.1）就没人执行`);
+        }
+        if (!win.includes('deliver_intake(')) {
+          fails.push(`lib.rs:${line} 的 Opened 分支没调 platform::deliver_intake：URL 进来了没人交付（症状与整块缺席一样）`);
+        }
+      }
+      if (fails.length === beforeIntake) {
+        readings.push(`lib.rs:${lineOf(lib.raw, opens[0])} Opened 分支在 macos cfg 下，交付走 intake_from_urls + deliver_intake（${opens.length} 处）`);
+      }
+    }
+  }
+
+  // —— ⑪⑫ platform.rs：交付门的两发动作 + 挂起槽真的有人取 ——
+  const SHARE_INTAKE_TOKENS = [
+    ['stash_desktop_share(', '冷启动那一发会丢：RunEvent::Opened 可以早于 setup，那一刻前端还没有订阅者（spec §3.2）'],
+    ['emit_event(', '热启动那一发没人推给前端，只能等下一次 start() 从槽里取'],
+    ['EV_SHARE', '事件名必须取自 supervisor::EV_SHARE，在发射点现拼字符串就是第二张表（漂移了不报错，只是收不到）'],
+  ];
+  if (plat) {
+    const deliver = decls(plat, 'deliver_intake').find((x) => x.attrs.includes(DESKTOP_CFG));
+    if (!deliver) {
+      fails.push('platform.rs 里没有带桌面 cfg 的 deliver_intake：深链 / 打开方式 / 拖 Dock 三个入口没有共同的交付门');
+    } else if (!deliver.body.trim()) {
+      fails.push(`platform.rs:${lineOf(plat.raw, deliver.offset)} 桌面 deliver_intake 是空 stub：接入的分享不会上屏`);
+    } else {
+      const missing = SHARE_INTAKE_TOKENS.filter(([t]) => !deliver.body.includes(t));
+      if (missing.length) {
+        fails.push(
+          `platform.rs:${lineOf(plat.raw, deliver.offset)} 桌面 deliver_intake 缺 ${missing.map(([t, why]) => `${t}（${why}）`).join('、')}`,
+        );
+      } else {
+        readings.push(`platform.rs:${lineOf(plat.raw, deliver.offset)} deliver_intake 两发都在：写槽 stash_desktop_share + 发事件 EV_SHARE`);
+      }
+    }
+
+    // —— ⑯ Ignore 那一支的固定事件名 ——
+    // arm 体 = 从 `Intake::Ignore =>` 到下一发 `=>`（同一层 match 的下一个分支）之间的那段。
+    // 只在交付门不是空 stub 时判：那种时候上面已经红过一条，这里再报「没有 Ignore 支」是同一件事报两遍。
+    if (deliver && deliver.body.trim()) {
+      const IGNORE_ARM = 'Intake::Ignore =>';
+      const ignoreAt = deliver.body.indexOf(IGNORE_ARM);
+      if (ignoreAt === -1) {
+        fails.push(
+          `platform.rs:${lineOf(plat.raw, deliver.offset)} 桌面 deliver_intake 没有 ${IGNORE_ARM} 那一支：不认识的形状要静默 return，拒绝面与「深链根本没进来」在日志里就长得一模一样（U117 判不了）`,
+        );
+      } else {
+        const nextArm = deliver.body.indexOf('=>', ignoreAt + IGNORE_ARM.length);
+        const arm = deliver.body.slice(ignoreAt, nextArm === -1 ? undefined : nextArm);
+        if (!arm.includes('tracing::warn!') || !arm.includes('INTAKE_IGNORED')) {
+          fails.push(
+            `platform.rs:${lineOf(plat.raw, deliver.offset)} deliver_intake 的 Ignore 一支没有固定事件名（体内要有 tracing::warn! 与 desktop::INTAKE_IGNORED）——文案单源在判据层，现拼一份就是第二张表；不打就是 U117 那句「日志里只有固定事件名」没有载体`,
+          );
+        } else {
+          readings.push(`platform.rs:${lineOf(plat.raw, deliver.offset)} deliver_intake 的 Ignore 一支打 desktop::INTAKE_IGNORED（固定事件名，不含 URL 任何片段）`);
+        }
+      }
+    }
+
+    const pend = decls(plat, 'take_pending_share').find((x) => x.attrs.includes(DESKTOP_CFG));
+    if (!pend) {
+      fails.push('platform.rs 里没有带桌面 cfg 的 take_pending_share：commands.rs 那条 pending_share 命令在桌面没有实现');
+    } else if (!pend.body.includes('take_desktop_share(')) {
+      fails.push(
+        `platform.rs:${lineOf(plat.raw, pend.offset)} 桌面 take_pending_share 没读 DESKTOP_SHARE 槽（体内缺 take_desktop_share(）——恒回 None 的 stub 留着，槽写了没人取`,
+      );
+    } else {
+      readings.push(`platform.rs:${lineOf(plat.raw, pend.offset)} take_pending_share 取的就是桌面那个 DESKTOP_SHARE 槽（取即清）`);
+    }
+  }
+
+  // —— ⑬ desktop.rs：托盘菜单三项（M4h §3.4 加的那一项要在）——
+  const TRAY_ITEMS = 3;
+  const desk = need('desktop.rs');
+  if (desk) {
+    const table = decls(desk, 'tray_menu_items')[0];
+    if (!table) {
+      fails.push(`desktop.rs 里没有 fn tray_menu_items：托盘菜单没有单源表，接线层现拼文案与 id 就是第二张表`);
+    } else {
+      // 数的是体内引用的 TRAY_*_ID（id 单源），不是逗号：加一项少一项都会体现在这一行上
+      const n = (table.body.match(/\bTRAY_[A-Z]+_ID\b/g) ?? []).length;
+      if (n !== TRAY_ITEMS) {
+        fails.push(`desktop.rs:${lineOf(desk.raw, table.offset)} 的托盘菜单表 tray_menu_items 是 ${n} 项，应为 ${TRAY_ITEMS} 项（打开 / 发送剪贴板文本到 oschat / 退出）`);
+      } else {
+        readings.push(`desktop.rs:${lineOf(desk.raw, table.offset)} 托盘 tray_menu_items ${n} 项，id 取自 desktop::TRAY_*_ID`);
+      }
+    }
+  }
+
+  // —— ⑭ Info.plist：scheme 与 desktop::INTAKE_SCHEME 逐字同，rank 是 Alternate ——
+  // 两份都要（缺哪份由 need() 各报一条，这一档就不重复报）：基准在判据层，声明在 plist。
+  const plist = need('Info.plist');
+  if (desk && plist) {
+    const schemeAt = desk.noComments.match(/pub const INTAKE_SCHEME\s*:\s*&str\s*=\s*"([^"]*)"/);
+    if (!schemeAt) {
+      fails.push('desktop.rs 里找不到 pub const INTAKE_SCHEME: &str = "…"：声明面没有可比的基准，scheme 判不了');
+    } else {
+      const scheme = schemeAt[1];
+      const at = plist.raw.indexOf('<key>CFBundleURLSchemes</key>');
+      const found =
+        at === -1 ? [] : [...plist.raw.slice(at, at + INTAKE_WINDOW).matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
+      if (!found.includes(scheme)) {
+        fails.push(`Info.plist 的 CFBundleURLSchemes 里没有 desktop::INTAKE_SCHEME 那个 scheme（plist=[${found.join(',')}] vs INTAKE_SCHEME="${scheme}"）——LaunchServices 不会把 oschat:// 投给这个 .app`);
+      }
+      const rank = (plist.raw.match(/<key>LSHandlerRank<\/key>\s*<string>([^<]*)<\/string>/) ?? [])[1];
+      if (rank !== 'Alternate') {
+        fails.push(`Info.plist 的 LSHandlerRank 是 ${JSON.stringify(rank)}，要的是 Alternate——Owner 会让 LaunchServices 把 oschat 报成这类文件的默认编辑器`);
+      }
+      if (found.includes(scheme) && rank === 'Alternate') {
+        readings.push(`Info.plist：scheme="${scheme}"（与 desktop::INTAKE_SCHEME 逐字同）、LSHandlerRank=${rank}`);
+      }
+    }
+  }
+
+  // —— ⑮ 事件名两端逐字同：supervisor.rs 的 const 与 ui/src/ipc.js 的 export ——
+  // 这是本仓最难肉眼抓到的一类漏法：不报错、不红日志，只是前端永远收不到那一发。
+  const supEv = sup ? (sup.noComments.match(/pub const EV_SHARE\s*:\s*&str\s*=\s*"([^"]*)"/) ?? [])[1] : undefined;
+  const ipc = need('ipc.js');
+  const feEv = ipc ? (ipc.noComments.match(/export const EV_SHARE\s*=\s*'([^']*)'/) ?? [])[1] : undefined;
+  // 两份文件都在才比（缺文件已经由 need() 各报一条，这里不再重复报「找不到 const」——
+  // 一条缺档配一条判据红，读数才对得上「十份文件各有一条判据」）
+  if (sup && ipc) {
+    if (!supEv) {
+      fails.push('supervisor.rs 里找不到 pub const EV_SHARE: &str = "…"：后端没有那个通道级事件名（发射点现拼就是第二张表）');
+    } else if (!feEv) {
+      fails.push('ui/src/ipc.js 里找不到 export const EV_SHARE = \'…\'：前端没订阅分享入向，深链那一发到了 Rust 就断');
+    } else if (supEv !== feEv) {
+      fails.push(`EV_SHARE 两端不逐字同（supervisor.rs="${supEv}" vs ipc.js='${feEv}'）——错一个字符不报错，只是分享静默丢失`);
+    } else {
+      readings.push(`EV_SHARE 两端逐字同（supervisor.rs 与 ipc.js 都是 "${supEv}"）`);
+    }
+  }
+
   return { fails, readings };
 }
 
@@ -593,7 +779,7 @@ if (process.argv[1] && process.argv[1].endsWith('desktop_residency_checks.mjs'))
   const paths = process.argv.slice(2);
   if (paths.length === 0) {
     console.error(
-      '用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs> <Cargo.toml> <tauri.conf.json> <default.json>',
+      '用法：node scripts/m4/desktop_residency_checks.mjs <lib.rs> <platform.rs> <supervisor.rs> <commands.rs> <desktop.rs> <Cargo.toml> <tauri.conf.json> <default.json> <Info.plist> <ipc.js>',
     );
     process.exit(2);
   }
