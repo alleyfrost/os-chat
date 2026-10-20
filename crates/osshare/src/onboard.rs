@@ -169,6 +169,16 @@ pub fn gen_secret() -> String {
         .collect()
 }
 
+/// 匹配码形态：恰好 6 位 ASCII 数字——`intro-svc/src/codes.rs::gen_code` 的 `{:06}` 只会发这一种。
+/// 客户端先判这一条有两个理由：一位 typo 不该落成 catch-all「服务暂时不可用」（那是假话，
+/// 错在输入不在服务），含 `#` 或空格的输入更会把请求打到 URL 上的别处去。
+pub fn code_shape_ok(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 形态不对时的那句人话。服务端对形态错没有专属响应（它只会说「不存在」），所以这句只在客户端有。
+const BAD_CODE_COPY: &str = "匹配码要正好 6 位数字，请核对后重试";
+
 /// `OSCHAT_INTRO_URL`（测试注入点）或 `DEFAULT_INTRO_URL`；去尾斜杠、空串回落默认。
 pub fn intro_base() -> String {
     let raw = std::env::var("OSCHAT_INTRO_URL").unwrap_or_else(|_| DEFAULT_INTRO_URL.to_string());
@@ -249,6 +259,10 @@ pub async fn join(dir: &Path, code: &str, display_name: &str) -> Result<SavedCon
 
 /// 用匹配码入网：先验本地、redeem → 落盘 → 回凭证（契约行 `joined as <host> <ipv4>` 由调用方打）。
 pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> Result<SavedConfig> {
+    // M4j-T2：形态判据排在最前——先于目录预检、更先于 redeem（理由见 `code_shape_ok`）。
+    if !code_shape_ok(code) {
+        return Err(anyhow!(BAD_CODE_COPY));
+    }
     // F-4：匹配码是一次性的，烧不起本地失败——目录建不出来就在发 redeem 之前停手，
     // 错误文案与 config.rs 的 save 同源（同一句话，两个时机说）。
     std::fs::create_dir_all(dir).context("无法创建数据目录")?;
@@ -316,9 +330,15 @@ pub async fn revoke_code(dir: &Path) -> Result<()> {
 }
 
 fn require_code(cfg: &SavedConfig) -> Result<String> {
-    cfg.current_code
+    let code = cfg
+        .current_code
         .clone()
-        .ok_or_else(|| anyhow!("这台设备上没有保存匹配码——刷新/吊销要用本机盘上的那串码（加入圈子的那台不留这串码）"))
+        .ok_or_else(|| anyhow!("这台设备上没有保存匹配码——刷新/吊销要用本机盘上的那串码（加入圈子的那台不留这串码）"))?;
+    // 同一判据、同一句话，守的是**盘上**那串码（`oschat.toml` 是用户能编辑的文件）。
+    if !code_shape_ok(&code) {
+        return Err(anyhow!(BAD_CODE_COPY));
+    }
+    Ok(code)
 }
 
 /// refresh = POST {base}/{code}/refresh；revoke = DELETE {base}/{code}。都带 Bearer。

@@ -6,8 +6,8 @@
 
 use osshare::config::SavedConfig;
 use osshare::onboard::{
-    create_at, epoch_to_rfc3339, friendly_error, gen_network_name, gen_secret, join_at, kick,
-    refresh_code, revoke_code,
+    code_shape_ok, create_at, epoch_to_rfc3339, friendly_error, gen_network_name, gen_secret,
+    join_at, kick, refresh_code, revoke_code,
 };
 use osshare::user_copy;
 use osshare_proto::ShareToken;
@@ -297,6 +297,78 @@ async fn create_does_not_post_when_data_dir_unwritable() {
         "本地前提不成立时 create 一次都不许发——不能让服务端留下一个本机记不住的圈子"
     );
     std::fs::remove_dir_all(&parent).ok();
+}
+
+/// M4j-T2：服务端只会发恰好 6 位 ASCII 数字（`intro-svc/src/codes.rs::gen_code` 的 `{:06}`），
+/// 而 `join_at` 把用户手输的任意串直接拼进 URL 路径。今天一位 typo（7 位/含空格）报的是
+/// catch-all「服务暂时不可用，请稍后重试」——那是句假话，故障在输入不在服务；
+/// 含 `#` 的那一类更会把请求打到别的端点上。判据在发请求之前，且只能在客户端做
+/// （服务端对形态错的码没有任何专属响应，它只会说「不存在」）。
+#[test]
+fn code_shape_judge_is_six_ascii_digits() {
+    assert!(code_shape_ok("123456"));
+    assert!(code_shape_ok("000000"), "前导零合法：gen_code 均匀覆盖 000000..999999");
+    assert!(!code_shape_ok("12345"), "少一位不合法");
+    assert!(!code_shape_ok("1234567"), "多一位不合法——这就是用户最常敲错的那一位");
+    assert!(!code_shape_ok(""));
+    assert!(!code_shape_ok("12 3456"), "空格会把 URL 折成两截");
+    assert!(!code_shape_ok("12345a"), "非数字");
+    assert!(!code_shape_ok("12345_"), "非 ASCII 数字");
+    assert!(!code_shape_ok("123456/"), "路径分隔符");
+    assert!(!code_shape_ok("１２３４５６"), "全角数字不是 ASCII 数字");
+}
+
+/// 判据里那句「含 `#` 的输入会把请求打到 URL 上的别处」不是推测，是 reqwest 背后 URL 解析的实测：
+/// `format!` 拼出的整串里 `#` 之后一律进 fragment，path 只剩到 `#` 之前——
+/// 也就是说 `join_at` 原先那句 `format!("{base}/v1/circles/{code}/redeem")` 会**换一个端点**发出去。
+/// 这条钉的是上游语义：哪天 reqwest 改了它的行为，这一条会红，而那正是需要知道的时候。
+#[test]
+fn unencoded_hash_in_path_segment_moves_the_request_off_the_intended_path() {
+    let base = "http://127.0.0.1:59999";
+    let code = "12#34";
+    let u = reqwest::Url::parse(&format!("{base}/v1/circles/{code}/redeem")).unwrap();
+    assert_eq!(u.path(), "/v1/circles/12", "redeem 那一段整个掉进 fragment 了");
+    assert_eq!(u.fragment(), Some("34/redeem"));
+}
+
+#[tokio::test]
+async fn join_rejects_bad_code_shape_without_request() {
+    let (base, seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles/1234567/redeem".into(),
+        200,
+        REDEEMED.into(),
+    )])
+    .await;
+    let d = dir("join-shape");
+    let err = join_at(&base, &d, "1234567", "Air").await.unwrap_err().to_string();
+    srv.abort();
+    assert_eq!(err, "匹配码要正好 6 位数字，请核对后重试", "{err}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "形态就不对时一次 redeem 都不许发——连「不存在」都不该替它背"
+    );
+    std::fs::remove_dir_all(&d).ok();
+}
+
+/// 同一判据也守**盘上**那串码（refresh/revoke 的咽喉 `require_code`）：`oschat.toml` 是用户能编辑的文件，
+/// 一串被改坏的码今天会读成「服务暂时不可用」。两句必须同一句——文案表只留一处事实。
+#[tokio::test]
+async fn refresh_rejects_bad_saved_code_shape() {
+    let (base, seen, srv) = fake_intro(vec![(
+        "POST".into(),
+        "/v1/circles/1234/refresh".into(),
+        200,
+        "{\"code\":\"222222\",\"expires_at\":1700003600}".into(),
+    )])
+    .await;
+    let d = dir("refresh-shape");
+    seed_into(&d, &base, "1234").await;
+    let err = refresh_code(&d).await.unwrap_err().to_string();
+    srv.abort();
+    assert_eq!(err, "匹配码要正好 6 位数字，请核对后重试", "{err}");
+    assert!(seen.lock().unwrap().is_empty(), "盘上的码形态不对时不许发 refresh");
+    std::fs::remove_dir_all(&d).ok();
 }
 
 #[tokio::test]
