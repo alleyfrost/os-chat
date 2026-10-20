@@ -165,6 +165,6 @@ macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autost
 | 自启登记指向 dev 路径 | 默认关 + 只在 .app 里由用户点头；U105 的 plist 内容要抄 `ProgramArguments` 一格（T6 已抄：指的就是 `.app/Contents/MacOS/oschat`） |
 | 首次 `show()` 自带系统授权框 | 这枚 adhoc 产物从没请求过通知权限，U103/U104 首跑时那一下要点「允许」，否则读到的是「没通知」这个假红。本轮没有第二台设备，这一格未证 |
 | 「下次登录真自启」未证 | T6 只判到 plist 落盘/消失（`Label=oschat`、`RunAtLoad=true`），没注销登录复启 |
-| 大文件 `Range` 续传（spec §7） | 仍是未实现的旧账，与本档无关，继续登记 |
+| ~~大文件 `Range` 续传（sync spec §7）~~ 已实现，本行只是更正 | T6 收尾复查发现这条旧账不成立——续传早就落地并进了 M2 的 G3 门：发送端协商偏移（`client.rs:233-253` 发 `ResumeFor`→读 `Resume{offset}`→`stream_file(..., offset, ...)`，`offset > total_size` 判 `StorageIo`），接收端答 `Resume` 且成功后才清 tmp（`server.rs:420-427`、`server.rs:637`），孤儿 tmp 7 天清理（`store.rs:17 TMP_TTL_MS` + `store.rs:438 prune_tmp`，经 `outbox.rs:344 prune()` / `plane.rs:233 spawn_prune` 起），单测钉两头（`tests/store.rs:157`「整 7 天即清」、:165「刚写的 tmp 不得被清」）。G3 实测读数：512MB 半截 kill -9 接收端 → 重启 →「界后首个 sending sent=8716288B ≥ 6356992B」+ sha256 一致 + 收件箱单行 + tmp 已清（`scripts/m2/integration_local.sh:434-467`）。<br>口径差一处：§7 写的是「`Range` 游标」，实现是私有协议里的 `ResumeFor`/`Resume` 协商，不是 HTTP Range——语义等价（从 tmp 前缀续，不从 0 重传），引用这条时按实现口径说。 |
 
 T6 首跑（构建门 + U100–U107 读数 + 判定工具口径）见 `docs/superpowers/m4-desktop-acceptance.md`（2026-10-20）。
