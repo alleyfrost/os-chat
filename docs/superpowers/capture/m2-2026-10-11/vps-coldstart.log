@@ -1,9 +1,9 @@
 === VPS 公网复跑 · setup 2026-10-11 19:12:08 CST ===
 $ env OSCHAT_DATA_DIR=/tmp/m2vps/a /Users/alleyfrost/projects/apps/os-chat/target/release/osctl create --name MBA-VPS   # intro 用编译期默认 https://oschat.alleyfrost.cn/intro，零 URL env
 circle created
-code: 275741 (expires 2026-10-12T11:12:08Z)
+code: <匹配码已脱敏> (expires 2026-10-12T11:12:08Z)
 CREATE_EXIT=0
-CODE_PARSED=275741
+CODE_PARSED=<匹配码已脱敏>
 $ grep '^bootstrap_peers' /tmp/m2vps/a/oschat.toml   # 自检双出口（仅该行入档，其余字段不读）
 bootstrap_peers = [
 $ env OSCHAT_DATA_DIR=/tmp/m2vps/b /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 275741 --name Studio-VPS

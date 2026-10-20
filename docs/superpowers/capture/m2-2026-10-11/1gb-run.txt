@@ -15,9 +15,9 @@ $ INTRO_BOOTSTRAP_PEERS=tcp://127.0.0.1:11010 INTRO_URL=http://127.0.0.1:17540 /
 SVC_PID=11271
 $ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl create --name MBA-1GB
 circle created
-code: 194039 (expires 2026-10-12T11:08:10Z)
+code: <匹配码已脱敏> (expires 2026-10-12T11:08:10Z)
 CREATE_EXIT=0
-CODE_PARSED=194039
+CODE_PARSED=<匹配码已脱敏>
 $ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 194039 --name Studio-1GB
 joined as dev-2 10.77.0.3
 JOIN_EXIT=0
@@ -86,9 +86,9 @@ $ INTRO_BOOTSTRAP_PEERS=tcp://127.0.0.1:11010 INTRO_URL=http://127.0.0.1:17540 /
 SVC_PID=11544
 $ env OSCHAT_DATA_DIR=/tmp/m2-1gb/a OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl create --name MBA-1GB
 circle created
-code: 558774 (expires 2026-10-12T11:10:15Z)
+code: <匹配码已脱敏> (expires 2026-10-12T11:10:15Z)
 CREATE_EXIT=0
-CODE_PARSED=558774
+CODE_PARSED=<匹配码已脱敏>
 $ env OSCHAT_DATA_DIR=/tmp/m2-1gb/b OSCHAT_INTRO_URL=http://127.0.0.1:17540 /Users/alleyfrost/projects/apps/os-chat/target/release/osctl join 558774 --name Studio-1GB
 joined as dev-2 10.77.0.3
 JOIN_EXIT=0
