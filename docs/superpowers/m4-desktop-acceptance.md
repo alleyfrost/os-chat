@@ -1,12 +1,16 @@
-# M4g–M4h — 桌面发布、常驻与分享接入面 · 验收记录
+# M4g–M4i — 桌面发布、常驻与分享接入面 · 验收记录
 
 日期：2026-10-20 · 分支 `main` · 依据 `specs/2026-10-19-m4g-desktop-residency-design.md`（§0–§5）
-与 `specs/2026-10-20-m4h-macos-share-intake-design.md`（§6 续段）
+与 `specs/2026-10-20-m4h-macos-share-intake-design.md`（§6 续段）。
+§7 是 M4i 那一档，**没有自己的 spec**：它收的是上面两档登记下来的「未证边界」+ 一条按路线图重编的 Android 产物，
+判据口径仍回到这两份 spec。
 
 这一档收的是 **M4g-T6**：`scripts/m4/desktop_bundle.sh` 构建门 + 首次打包产物 + 肉眼门 U100–U107 的实跑读数。
 判据层（`desktop.rs` 四条纯判据 + 文案表 + tray id 表）、接线（关窗即隐藏 / Reopen / 单实例 / 托盘 / 两平面通知发射 /
 自启两条命令）与 bundle 配置在 T1–T5 已提交，由本档的 ①② 两步复量，不在这里重述。
 §6 是 **M4h-T7** 的续段：分享接入面（`oschat://` / `file://` / 托盘剪贴板）的离线门 + U113–U120 实跑读数。
+§7 是 **M4i-E** 的续段：屏幕解锁后把 §6 那六格「环境阻塞」重跑成读数，并把读码读出来的一格真缺陷
+（交付门只交付不唤窗）走完整 TDD、重编产物、跑前后对照。
 
 **跑的是打包产物**，不是 `cargo tauri dev`：`open ./oschat.app`（LaunchServices 拉起），日志用
 `open --env RUST_LOG=debug --stdout/--stderr` 收进 `/tmp/m4g-app2.log`。release 默认 filter 是裸 `warn`，
@@ -306,8 +310,154 @@ sentinel 用 `M4HV2SENT9k3`；下面所有「命中」都是 `grep -cF` 的**固
 
 | 项 | 缺什么 | 下一档怎么跑 |
 | --- | --- | --- |
-| 弹层六格（U113/U115/U116/U117 的界面半截 + U118 整条 + U114 的弹层半截） | **会话解锁**（本机屏幕锁着；`AXManualAccessibility` 写不进去，托盘菜单弹不开） | 屏解后按 §6.3 同一批腿重跑 `/tmp/m4h_sheet.swift`：接受腿读 `needle 命中节点≥1`、U115 读文件名+大小、U118 读菜单第三项与空剪贴板那一发，再跑 U119 补上 `桌面剪贴板是空的` 那个正对照 |
-| U114 挂起槽的下游 | 「进程被这一发生出 + 没走 Ignore」已读；「槽里的 payload 被 `take_pending_share` 取走并渲染成弹层」没读 | 同上；这一格专钉 spec §7 表里「`Opened` 早于 `setup`」那行排序不确定 |
-| U116 的「不弹层」 | 隐藏态与可见态在窗口服务器里同形（count 恒 1） | 屏解后读 DOM：`oschat://open` 之后 `取消按钮=0 发送给按钮=0`，而 `oschat://send?text=` 之后各 1 |
+| 弹层六格（U113/U115/U116/U117 的界面半截 + U118 整条 + U114 的弹层半截） | **会话解锁**（本机屏幕锁着；`AXManualAccessibility` 写不进去，托盘菜单弹不开） | 屏解后按 §6.3 同一批腿重跑 `/tmp/m4h_sheet.swift`：接受腿读 `needle 命中节点≥1`、U115 读文件名+大小、U118 读菜单第三项与空剪贴板那一发，再跑 U119 补上 `桌面剪贴板是空的` 那个正对照 **→ §7.2 已全部读到，这一格结** |
+| U114 挂起槽的下游 | 「进程被这一发生出 + 没走 Ignore」已读；「槽里的 payload 被 `take_pending_share` 取走并渲染成弹层」没读 | 同上；这一格专钉 spec §7 表里「`Opened` 早于 `setup`」那行排序不确定 **→ §7.2 读到弹层，这一格结** |
+| U116 的「不弹层」 | 隐藏态与可见态在窗口服务器里同形（count 恒 1） | 屏解后读 DOM：`oschat://open` 之后 `取消按钮=0 发送给按钮=0`，而 `oschat://send?text=` 之后各 1 **（这句里「发送给按钮」那格是探针写错的判据，UI 里没有「发送给」三个字——正确三格见 §7.2 开头与 §7.3 第 1 条）** |
 | 接受面在日志里没有正对照 | 不是缺陷，是 §3.1 的设计（见 §6.5 裁决） | 需要时单开一档判「要不要留一枚固定事件名」 |
 | release 的 warn 噪音 | 载体修好后才看得见量：约 2 行/s（61 行/11 s；六条腿各 18 s 里新增 5–6 行），全是 easytier 的 warn | 不是缺陷；但归档口径要留一句：**新增行数不是命中数** |
+
+---
+
+## 7. M4i-E 续段（会话解锁后重跑六格 + 读码读出的一格真缺陷）
+
+日期：2026-10-20 · 依据 `specs/2026-10-20-m4h-macos-share-intake-design.md` §7 的 U113–U120。
+§6.6 那张表里六格「环境阻塞」在这一段全部重跑成读数，另外新增判据 ⑱ 与一次真缺陷的前后对照。
+§7.5 是 **M4i-B**：这一档唯一一次合法重编（debug APK）的桌面插件泄漏读数复量，含一条取证方法更正。
+
+### 7.0 前置：屏解判据 + 产物是新的
+
+会话状态用 `CGSessionCopyCurrentDictionary()` 读，不猜：`onConsole=1 locked=nil`（上一段是 `locked=Yes`）。
+同场探针 `m4h_sheet.swift` 对 oschat 读出 `role=AXWindow` 的子树、`AXManualAccessibility` 写得进去
+——§6.2 那四条症状一起消失，才把界面六格从「环境阻塞」改判为「可跑」。
+
+| 载体 | 大小 / mtime | 来源 |
+| --- | --- | --- |
+| 修前 `.app` 二进制 | 49,895,168 B / `Oct 20 11:35:32` | §6.0 那枚（判据 ⑱ 之前） |
+| 修后 `.app` 二进制 | **49,895,264 B** / `Oct 20 12:20:08` | `bash scripts/m4/desktop_bundle.sh` rc=0，六步全绿（⑤/⑥ 各报「scheme oschat 命中 1 次、文档类型 Alternate 命中 1 次、内嵌 assets 命中 6 次」）；`.app` 48M、dmg 18M、`127.0.0.1:1420` 字面量 1 次（只抄，不是 U107 判据） |
+
+「前后并排」不是同一份字节自比：大小差 96 B、mtime 差 44 分 36 秒，两枚各自可辨。
+
+提交前同轮复量：`node --test test/desktop-residency-checks.test.js` **54/54**（桌面常驻那份，新增一条红测）；
+十文件离线判据 **27 条读数、rc=0**（26→27，多的正是 ⑱）；`cargo test -p app --lib` 全绿（收尾复量：**125 passed / 0 failed**）。
+（口径更正：这一发 54/54 的载体是**那一个文件**，不是 `test/*.test.js`。归档收尾时另跑了一次全套
+`npm test`（= `node --test test/*.test.js`）：**340 pass / 0 fail**，13 个文件各自计数
+7/6/16/54/29/5/9/9/9/54/37/48/57，加总即 340。）
+
+### 7.1 缺陷：交付门只交付、不唤窗（读码读出 → TDD → 前后对照）
+
+M4g-T2「关窗即隐藏」之后，桌面常态是**进程在、窗看不见**。`platform.rs` 的 `deliver_intake`
+`Payload` 一支只做两发（写挂起槽 + 发 `EV_SHARE`），唤窗只在 `Reveal` 一支——于是关窗态下深链/托盘
+交付的弹层落在一扇看不见的窗里：用户点完什么都没发生，而日志里两发动作都在、一个字不红。
+交付不等于可见，这一格缺的是第三发。
+
+| 面 | 落点 | 证据 |
+| --- | --- | --- |
+| 判据 | `desktop_residency_checks.mjs` 新增 ⑱：只切 `Payload` 那一支的臂内文本（marker → 下一个 `=>` → 下一个 `Intake::`），要求臂内有 `reveal_main_window(` | **不能整块 `includes`**——`Reveal` 一支永远调它，整块判据是永久绿的 |
+| 红测 | `desktop-residency-checks.test.js` 新增「Payload 一支只交付不唤窗判红」（`cutLine` 剪掉那一行，断言恰好 1 条 fail 匹配 `/reveal_main_window/`）；27 条读数断言同步抬起 | 先观察到三条预期失败（合成 fixture 26≠27、红测 fails.length 0≠1、仓库现状 26≠27），落判据后仍红一次（`platform.rs:332` 那条就是生产 RED），落 Rust 后 54/0 |
+| 生产码 | `crates/app/src/platform.rs` 的 `Payload` 一支三发，顺序**写槽 → 发事件 → 唤窗** | 唤窗必须排在后两发**之后**：序列化失败那条早退路不该闪窗，交付没落定就唤窗唤出来是空弹层 |
+
+真机前后对照（同一台、同一批探针、各自独立日志载体）：
+
+| | 修前 pid 59493（`/tmp/m4h-run3.log`） | 修后 pid 1578（`/tmp/m4i-post.log`） |
+| --- | --- | --- |
+| 关窗后 | 合成窗口 0 / AX 窗口 0 | 合成窗口 0 / AX 窗口 0 |
+| `oschat://send?text=<sentinel>` | **仍 0 / 0**（交付落了看不见的窗） | **立刻 1 / 1**（`#11091 1040x721 at 236,103 layer=0`、`AXWindow title=oschat`） |
+| 之后的 `oschat://open` | 1 / 1，且 DOM 里**已经**带着那张弹层：`needle 命中节点=1`、`取消按钮=1` | —（不必再补这一发） |
+| 日志 | 新增 5 行、`接入面没收下这一发` 0、哨兵 0 | 新增 5 行、`接入面没收下这一发` 0、哨兵 0 |
+
+⇒ 修前那一发证明的是缺陷本身（交付成功但看不见，日志一字不红）；修后同一腿第一次读到「深链自己把窗唤回来」。
+提交 `cb1a806`（4 文件 +68/−11）。
+
+### 7.2 U113–U120 · 界面半截的读数（本轮全部可读）
+
+sentinel 每腿一枚、互不重复：`M4IPOST9xk4`（U113）/ 文件 `m4h-u115.txt`（U115）/ `M4ICOLD5xk7`（U114）/
+`M4ITRAY6xk8`（U118）。`m4h_sheet.swift` 那对「取消按钮 / 发送给按钮」计数里，**后者是探针的判据写错了**：
+弹层的发送出口是设备名按钮（`ShareSheet.vue:48`，标签=对端显示名），UI 里根本没有「发送给」三个字——
+改写成 `m4i_sheet.swift` 的三格：`弹层标题命中`（h2=「要发给谁」）、`发送出口(设备名按钮)`、`无在线设备句`。
+
+- **U113 深链文本** — **PASS**：`needle 命中节点=1`、`含 needle 的文本（前 60）：M4IPOST9xk4`、
+  `文本节点=7 按钮=5`、`取消按钮=1`、`弹层标题命中=1`。同一发把窗从 0/0 唤回 1/1（§7.1）。
+- **U115 打开方式** — **PASS**：`needle 命中节点=1`（文件名 `m4h-u115.txt` 出现在文件行）、
+  `弹层文本：要发给谁 | 1 个文件 | 73 B | 圈里没有在线的设备——等它上线，或先取消这次分享。`
+  文件名与大小都在，摘要那格走 `shareSummary` 的「N 个文件」。
+- **U116 `oschat://open`** — **PASS**：关窗态 0/0 → 该发之后 1/1，且 `弹层标题命中=0 取消按钮=0`
+  ——只唤窗不弹层。§6.4 第 3 条那句「不能靠 `CGWindowList` 的 count 判」在这一发上成立：
+  区分靠的是 DOM，不是窗数。
+- **U117 拒绝面** — **PASS**：三条形状各 `Ignore名=1 哨兵入日志=0 弹层标题命中=0`，界面维持 1/1 不变。
+  新增行各 6（比接受腿多的正好那 1 行 warn）。
+- **U118 托盘剪贴板** — **PASS，两半都读到**：托盘菜单**右键**才弹（`show_menu_on_left_click(false)`，
+  `lib.rs:426`；左键=唤窗，`lib.rs:172-183`），落点从 AX 取：`AXPosition=(910.0,4.5) AXSize=36.0x24.0` → 中心 `(928,16.5)`。
+  菜单三项照表：`打开 oschat / 发送剪贴板文本到 oschat / 退出 oschat`。
+  (a) 剪贴板有文本 → `AXPress(「发送剪贴板文本到 oschat」)=ok` → 窗 0/0→1/1、`needle 命中节点=1`、
+  `含 needle 的文本：M4ITRAY6xk8`，同发日志 `空剪贴板句=0 哨兵=0`；
+  (b) 清空剪贴板 → 窗 0/0→1/1、`弹层标题命中=0`、`桌面剪贴板是空的` 命中 **1**。
+  取证副作用登记：这两发**改写并清空了本机剪贴板**（`pbcopy` 只写不读，全程没 `pbpaste`）。
+- **U119 隐私实测** — **PASS ×4**：载体是**同一条 U113–U118 序列**的两份 stderr 拼起来的
+  `/tmp/m4i-all.log`（429 + 388 = **817 行**；分两份只因 U114 那发要冷启动重启进程、`--stderr` 只能开机时给）。
+  四个 sentinel 各跑一遍探针，固定事件名两条同传：每次都是
+  `① sentinel 命中 0 次（日志 817 行）` + `② 接入面没收下这一发 命中 3 次` + `② 桌面剪贴板是空的 命中 1 次`
+  + `M4h PRIVACY PROBE PASS`，rc=0。**§6.6 缺的那个第二正对照本轮补齐了。**
+  同轮载体卫生：`ESC 字节数=0`（99,079 B 全篇，判据 ⑰ 的运行时半截）、`ERROR=0`、`panic=0`。
+- **U120 不自动发** — **PASS**：`outbox=15 inbox=7` 在本段全部腿之后仍是 `15 / 7`；
+  更硬的一格是文件层——主库 `data.sqlite` mtime 停在 `Oct 17 17:40:08`、`-wal` **0 B**
+  ⇒ 今天这些腿一条都没往存储里写过行。
+- **U114 深链冷启动** — **PASS**：`osascript -e 'quit app "oschat"'` 退干净（`pgrep` 空，走的是退出而不是 `kill -TERM`，
+  §6.3 那句「TERM 是探针路径不是用户路径」本轮补上了用户路径），随后
+  `open -a "$APP" --stderr /tmp/m4i-part2.log "oschat://send?text=M4ICOLD5xk7"` 生出 pid **6445**；
+  `lsof` 那行 `2u /private/tmp/m4i-part2.log`；合成窗 1、`needle 命中节点=1`、`弹层文本：要发给谁 | 圈里没有在线的设备…`、
+  哨兵入日志 0。⇒ spec §7 表里「`Opened` 早于 `setup` 的排序不假定」那一格，由进程级 static 槽兜住了：
+  两种顺序都能把 payload 交到界面（读数，不是机制证明）。
+
+### 7.3 本档带回的更正与规则
+
+1. **§6.6 的 U116 那行判据要改口径**：原文写「`取消按钮=0 发送给按钮=0`」，其中「发送给按钮」这个计数
+   在 UI 里没有对应物（见 §7.2 开头）。正确三格是 `弹层标题命中=0` + `取消按钮=0` + `无在线设备句=0`。
+2. **新增离线判据 ⑱**（`Payload` 一支要唤窗）+ 一条红测；M4h spec §5.2 的「七条 ⑩–⑯」原话已不作数，
+   现为 ⑩–⑱、读数 25→26→27。
+3. **桌面常驻档的交付契约是三发不是两发**：写槽 → 发事件 → 唤窗，顺序不能倒（后两发之前唤窗会闪空弹层，
+   完全省掉唤窗则是「点了没反应」）。这条已写进 `platform.rs` 的文档注释与判据头。
+4. **Android 字节面不受本次修复影响**：`deliver_intake` 整块在 `#[cfg(not(target_os = "android"))]` 里，
+   所以 §7.5 那批 M4i-B 泄漏读数（APK 早于 `cb1a806`）仍然有效，不必为重编 APK 破一次「本档只重编一次」的规矩。
+
+### 7.4 未证边界（M4i，登记不在本档修）
+
+| 项 | 读数 | 下一档怎么跑 |
+| --- | --- | --- |
+| M4i-C 装机 + 手机面回归 U121–U126 | **环境阻塞（≠ PASS ≠ FAIL）**：`adb install -r -t -g app-universal-debug.apk` 报 `INSTALL_FAILED_ABORTED: User rejected permissions`，同场 `dumpsys window policy` `showing=true`、`dumpsys trust` `deviceLocked=1`——即 §6 之外的老坑「锁屏 install 假报权限红」。机上仍是 `versionName=0.2.0 lastUpdateTime=2026-10-19 17:20:55` | 人工解锁手机（华为这台要输入 PIN，探针代不了）→ 重跑同一条 `adb install -r -t -g` → `lastUpdateTime` 变今天 → U121–U126 |
+| 双设备下的弹层出口 | 本机圈内**没有在线对端**，所以每条接受腿读到的都是 `发送出口=0` + 「圈里没有在线的设备」那句；设备名按钮那一格从未在桌面上点过 | 第二台设备入圈且在线 → U113 那一发之后读 `发送出口≥1` 并点它，验「不自动发」在桌面也成立（同 §6.3 的 outbox 计数法） |
+| U105 半截：下次登录真自启 | 仍未证（要注销登录） | 打开自启 → 注销/重启 → 桌面出 `oschat` 且 `lsof` 两口在它名下；验完关掉 |
+| U103/U104 圈子面与 LAN 面通知 | 仍缺第二台设备 | 同 §5，屏解状态下跑，通知授权那一下要手点「允许」 |
+
+### 7.5 M4i-B 泄漏读数复量 + 一条取证方法更正
+
+M4i-B 那发重编的是 **debug APK**（`app-universal-debug.apk` **1,290,460,772 B** / `Oct 20 12:07:16`，
+sha256 `c4719f160e7c70fb9be67dd8cd08171d33d61c5119637978bbaf304150645578`）。包内
+`lib/arm64-v8a/libapp.so` **652,389,344 B**、sha256 `10243180a74790c62d021c6830d0331b7f42c3f6ce92b1b78b51190c4de0ba70`
+——与 `target/aarch64-linux-android/debug/libapp.so`（mtime `12:07:08`）**逐字同**，所以「读的是产物里那份」成立。
+
+**更正（本档自己踩的坑）**：中文常量不能用 `strings -a | grep -cF` 数。`strings` 默认只提可打印 ASCII，
+中文字的 UTF-8 字节根本不会被吐出来 ⇒ 桌面与 Android **两边都恒 0**，那一版「桌面固定事件名 0/0」是
+**不可证伪的绿**，不是读数。改成字节级计数（直接读文件数 UTF-8 原文出现次数）之后，对偶才有形状：
+
+| 桌面独有字面量（M4g/M4h 才该有的） | 桌面 `.app` 二进制 | Android `libapp.so` |
+| --- | --- | --- |
+| `接入面没收下这一发`（`INTAKE_IGNORED`） | 1 | **0** |
+| `桌面剪贴板是空的`（`CLIPBOARD_EMPTY`） | 1 | **0** |
+| `发送剪贴板文本到 oschat`（托盘项文案） | 1 | **0** |
+| `oschat-tray`（ASCII，`strings` 也能数） | 4 | **0** |
+| `oschat-tray-clipboard` | 1 | **0** |
+| `reveal_main_window`（符号名，本就不指望命中） | 0 | 0 |
+
+同一把尺子的反向对照：`com.oschat.app` 两边各 2（同源 identifier，两边都该有）、`开机自启` Android 1（两端共用的文案表，
+`platform.rs` 里那份）、`autostart` 桌面 51 / Android 19。⇒ 桌面接入面**没有**跟着 `cfg` 漏进 Android 产物。
+
+manifest 侧（载体 `intermediates/merged_manifest/universalDebug/…/AndroidManifest.xml`，mtime `Oct 19 13:40:10`、
+sha 前 16 `eecbc8cd11c689b3`；Gradle 今天没重跑合并，这枚 manifest 就是上一档那份未变的）：
+`android:scheme="oschat"` **0**、`android.intent.action.VIEW` **0**、`scheme` 属性总数 **0**、
+`RECEIVE_BOOT_COMPLETED` **0**（`platform.rs:3` 那条「路线 B 不带它」的口径在产物里成立）；
+权限名五条照旧：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_REMOTE_MESSAGING`、`INTERNET`、`POST_NOTIFICATIONS`、
+`com.oschat.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`。
+
+**为什么这发 APK 早于 `cb1a806` 仍然算数**：那条修复整块在 `#[cfg(not(target_os = "android"))]` 的
+`deliver_intake` 里，Android 字节面一行没变——上面那五个「Android=0」的计数就是这件事的读数，
+不必为本档破一次「只重编一次桌面产物」的规矩去重编 APK。

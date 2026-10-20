@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # M4g 桌面发布门 + M4h 分享接入面复量（spec §8.2 / M4h §5）：六步串行，任何一步红即非零退出。
 #   ① cargo test -p app --lib —— 桌面常驻的纯判据、通知文案表、自启结果表、tray id 表、深链语法表都跑在这一发
-#   ② 离线判据：desktop_residency_checks.mjs 吃十份源码文件（判据 ①–⑯ 见脚本头），再加既有四判据复量
+#   ② 离线判据：desktop_residency_checks.mjs 吃十份源码文件（判据 ①–⑱ 见脚本头），再加既有四判据复量
 #   ③ npm run build + ui_budget（gzip 预算）+ es_floor_judge（产物下限门，它吃 dist，所以只能排在 build 后）
 #   ④ cargo tauri build --features custom-protocol --bundles app —— 产 .app
 #   ⑤ 产物结构断言：Contents/MacOS/oschat 在位且可执行、Info.plist 五条（identifier/executable/icon/
