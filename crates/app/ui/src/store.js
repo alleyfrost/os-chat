@@ -172,11 +172,13 @@ export function createStore(ipc) {
         const a = await attempt(() => ipc.autostartState())
         if (a.ok) state.autostart = !!a.value
       }
-      // M4o：关于那一格的产品号，两边都读（版本不是平台状态，Android 上一样要说得出这是哪一版）。
-      // 读失败就留空串——Scene.vue 的 v-if 会把那一行收掉，界面上不出现「空着的版本号」。
-      const v = await attempt(() => ipc.appVersion())
-      if (v.ok && typeof v.value === 'string') state.appVersion = v.value
     }
+    // M4o：关于那一格的产品号。M4q：这一发**不挂在 circle_status 的成功面上**——版本是包自带的属性，
+    // 不是圈子状态；而入网失败那一屏恰恰是最需要说得出「我装的是哪一版」的一屏。
+    // 排在 if 之后而不是之前：booted 的判据不能被这发 IPC 拖晚一帧。
+    // 读失败就留空串——Scene.vue 的 v-if 会把那一行收掉，界面上不出现「空着的版本号」。
+    const v = await attempt(() => ipc.appVersion())
+    if (v.ok && typeof v.value === 'string') state.appVersion = v.value
   }
 
   // spec §7 的未读角标要能自己收掉：进入某个会话 = 读完它。

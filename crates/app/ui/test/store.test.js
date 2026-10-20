@@ -894,6 +894,19 @@ test('启动读一发 app_version：关于那格显示的是包里带的号，�
   assert.equal(s.state.appVersion, '9.9.9', '屏上是 IPC 的哨兵回包，证明这一格没有第二张版本号')
 })
 
+// M4q：版本号的来源是包，不是圈子。它挂在 circle_status 的成功面上，等于让「入网失败了」
+// 这台设备连自己装的是哪一版都说不出口——而那正是最需要用版本号说话的一屏。
+test('circle_status 读失败照样读产品号：关于那一格不跟入网状态一起消失', async () => {
+  const { ipc } = fakeIpc({
+    circleStatus: () => Promise.reject(new Error('hub 不在')),
+    appVersion: () => Promise.resolve('9.9.9'),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.appVersion, '9.9.9', '把 appVersion 那两行搬回 if (r.ok) 里面，这一句就会红')
+  assert.equal(s.state.booted, false, '入网失败仍是未 boot：这一发只修版本号，不改 boot 的判据')
+})
+
 test('setAutostart 落账成功：开关位写回的是回包里的真值', async () => {
   const seen = []
   const { ipc } = fakeIpc({

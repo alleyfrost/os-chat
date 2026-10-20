@@ -451,12 +451,15 @@ watch(nodes, (list) => {
             <button class="act" :disabled="busy" @click="toggleAutostart">{{ state.autostart ? '关闭' : '开启' }}</button>
           </span>
         </div>
-        <!-- M4o：产品号只有一处源——start() 那一发 app_version 回的是 Rust 的 PackageInfo，
-             与 Info.plist / APK 的 versionName 同一个数；读不到就整行不出现，界面上不留空的版本号。 -->
-        <div v-if="state.appVersion" class="kv"><span class="muted">版本</span><span>{{ state.appVersion }}</span></div>
         <p class="muted">局域网设备不在圈子里也能直传：点外圈的设备开面板，那里有「互联」和「邀请入圈」。</p>
         <button class="act leave" :disabled="busy" @click="leave">退出圈子</button>
       </template>
+
+      <!-- M4o：产品号只有一处源——start() 那一发 app_version 回的是 Rust 的 PackageInfo，
+           与 Info.plist / APK 的 versionName 同一个数；读不到就整行不出现，界面上不留空的版本号。
+           M4q：这一行在浮层的**公共尾**，不在 joined 分支里。版本号是包自带的属性，跟这台设备
+           有没有入网无关；而未入网 / 入网失败恰恰是最需要说得出「我装的是哪一版」的那两屏。 -->
+      <div v-if="state.appVersion" class="kv"><span class="muted">版本</span><span>{{ state.appVersion }}</span></div>
 
       <p v-if="state.circle.errorCopy" class="status">{{ state.circle.errorCopy }}</p>
       <!-- F-4（spec §9）：局域网降级人话在圈状态卡片的常驻一行——circle_status.lanError 单源。 -->
