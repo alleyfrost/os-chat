@@ -16,7 +16,9 @@
 `open --env RUST_LOG=debug --stdout/--stderr` 收进 `/tmp/m4g-app2.log`。release 默认 filter 是裸 `warn`，
 debug 是本次取证显式 opt-in（`RUST_LOG=debug`）——下面 §4 会说明为什么这件事本身是一格读数。
 
-拓扑：一台 macOS arm64（本机）。**U103/U104 要第二台设备**，本轮不可跑（见 §5）。
+拓扑：一台 macOS arm64（本机）+ 一台 HarmonyOS 手机。**U103/U104 那两格要第二台设备**，
+M4g–M4x 各轮都记的是「本轮不可跑」；**双设备夹具在 §21.6 才第一次成立，两格的判定落在 §22**
+（U103 PASS、U104 环境阻塞）。
 
 ---
 
@@ -118,8 +120,12 @@ Info.plist=not bound
   `2026-10-20T01:13:29.022909Z DEBUG 单实例：第二实例已交出控制权，唤回主窗`；
   窗 #10602 回到前台；`7445/7444` 仍属 54489（第二进程没抢到口）。
 
-- [ ] **U103 通知（圈子面）** — **未跑（阻塞：要第二台设备）**，处置见 §5。
-- [ ] **U104 通知（LAN 面）** — **未跑（阻塞：同上，且 LAN 面同机造不出广播域）**。
+- [x] **U103 通知（圈子面）** — **PASS（2026-10-21，双设备夹具第一次成立后实跑；判定与读数在 §22.1）**
+  本条原记的「未跑（阻塞：要第二台设备）」是 §4 那一轮的现状，不是最终态。
+- [ ] **U104 通知（LAN 面）** — **环境阻塞（≠PASS ≠FAIL；四条读数在 §22.3）**。
+  原记的阻塞理由「同上，且 LAN 面同机造不出广播域」**两句都不准**：
+  第二台设备这半截已经补齐，真正的拦路是**现网同 /16 但客户隔离**（单播 ICMP 全丢 ⇒ 广播同样过不去），
+  而「同机造不出广播域」说反了因果——同机替代是被**固定端口绑定 + 单实例插件**挡住的，与广播域无关（§22.3 第 4 条）。
 
 - [x] **U105 自启开关** — **PASS（两半）**
   前置：这台机器原本**未入圈**，而开机自启那一行只画在「已入圈」分支里
@@ -209,8 +215,8 @@ Info.plist=not bound
 
 | 项 | 缺什么 | 下一档怎么跑 |
 | --- | --- | --- |
-| U103 圈子面通知 | 第二台设备/对端发一条文本 | 对端发文本 → 本机看通知：标题=对端显示名、正文=「发来了一条消息」；**首次 `show()` 会先弹系统授权框**（这枚 adhoc 产物从没请求过通知权限），那一下要点「允许」，否则这一格读不到东西 |
-| U104 LAN 面通知 | 同网段对端发来一个文件 | 通知正文带文件名；这一格专钉 M4e 那类「只接了一个平面」 |
+| ~~U103 圈子面通知~~ | — | **已由 §22.1 结掉（PASS，2026-10-21）**。本行原写「**首次 `show()` 会先弹系统授权框**…那一下要点「允许」」——**这句是错的**：这套 feature 组合下这条路径从不请求授权，插件在桌面直接硬返 `Granted`，等不到那一下（机制五条与出处在 §22.2） |
+| U104 LAN 面通知 | **真·同广播域的两台机器**（现网被 AP 客户隔离挡死，见 §22.3） | 通知正文带文件名（预期形状：标题=对端显示名、正文=「发来了文件 <文件名>」，来自 [desktop.rs:75-92](../../crates/app/src/desktop.rs) 那张文案表）；这一格专钉 M4e 那类「只接了一个平面」。**下一档取法**：手机开热点、Mac 连进去 ⇒ 两台在同一个 AP 下 ⇒ 广播腿才有域可广播 |
 | U105 半截：下次登录真自启 | 没注销登录复验 | 打开自启 → 注销/重启 → 桌面出 `oschat` 进程且 `lsof` 两口在它名下；验完关掉 |
 | 分发签名 | 只 adhoc，`Info.plist=not bound` | Developer ID + notarize 一档（spec 已声明不在范围内） |
 | Android 门复量 | `mainBinaryName` 改动后没重跑 Android 侧门 | 该字段只在桌面路径被读；仍应在下次接手机时随门复量一次 |
@@ -2510,7 +2516,136 @@ M4i 这一档剩下的开放格只有 **U135 / U136**（桌面，环境阻塞）
 
 ⇒ 这条夹具一旦成立，**§5 那份「要第二台设备」的未证边界里，U103（圈子面通知）与 U104（LAN 面通知）第一次具备取法**，
 只剩通知授权那一下要人点「允许」（§5 原话：adhoc 产物从没请求过，首次 `show()` 会弹框）；
+**这一句下一轮就被证伪了**——那一下永远不会来，见 §22.2；两格的判定与 §21.6 这份收尾的更正一并见 **§22**。
 U105 那半截「下次登录真自启」仍要注销/重启登录会话，本轮不做。
 **M4i 这一档 U 序列至此只剩 U137**（要上游发新 tag 才能演练，§11.5 登着），加 §8.3 那两格与上面这份 §5 尾巴。
+
+---
+
+## 22. M4i-H 续段（U103 / U104 两格通知）· 2026-10-21 双设备夹具实跑
+
+### 22.0 载体与夹具
+
+* 桌面：**release 载体**，`Contents/MacOS/oschat` **32,183,296 B**、sha256 前 8 **`92467fd6`**、mtime `10-21 11:57:33`
+  （就是 §18 表里 M4z-B3 那一发；本轮 `shasum -a 256` + `lsof -p 37315` 复量：在跑的 pid 37315 吃的就是这条路径的这份字节）。
+  pid **37315**，ASN `0x0-0xb04b04`；日志 `/tmp/m4i_u103_desktop.log`（本轮复量时 **2349** 行，一直在长）。
+* 手机：**debug APK** pid **9839**，`adb forward --list` 复量 `<手机序列号> tcp:9222 localabstract:webview_devtools_remote_9839`
+  （沿用本档惯例：设备序列号不落档，见上文 `dev-1` 这个代号；序列号本轮只出现在命令回显里，没有别的用途）。
+  forward 的 localabstract 与在跑 pid 同号，能直接接 CDP。
+* 圈子：`oschat-62c0d76d`；手机 `dev-1` 圈主、桌面 `dev-2` 显示名 `Mac-host`；手机顶栏读到 `Mac-host · 26–32ms`。
+* 取证边界：本轮**全程没写过盘上产物**，也没有第二发实例（U102 那条单实例判据仍然成立）。
+
+### 22.1 U103 圈子面通知 — **PASS（2026-10-21，release 载体）**
+
+判据就是 §5 那两条：**标题=对端显示名**、**正文=「发来了一条消息」**。
+
+读数：手机 17:29:50 在圈子面发了一条形如 `M4I-U103BG` 的文本（桌面此刻在**后台**，前景是 Finder）。
+NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library/CoreServices/NotificationCenter.app`）
+的 AX 树里，从 poll **#12** 到 poll **#24** 连续 **13** 发读到同两行：
+
+```
+1 AXStaticText desc='' title='' value='华为手机'
+2 AXStaticText desc='' title='' value='发来了一条消息'
+```
+
+时间戳从 `17:29:50` 铺到 `17:29:55`（`/tmp/m4i_u103_poll2.log`，共 150 发轮询、339 行）——
+**标题那一枚正是对端显示名 `华为手机`，正文那一枚正是文案表里 `MSG_NOTIFY_BODY` 的原字**，两枚判据各自命中。
+送达另有一证：手机侧会话里那条的 chip 读回「已送达」（17:43 前后 CDP 再读那一屏，**14 枚 chip 全「已送达」**）。
+
+### 22.2 桌面通知这条路径的机制面五条（全部只读源码，未改任何库）
+
+链路上每一段都读了实现，不是从行为倒推的：
+
+1. 发射：[platform.rs:129-145](../../crates/app/src/platform.rs) 桌面分支算完文案就 `tauri::async_runtime::spawn`，
+   里面 `h.notification().builder().title(&title).body(&body).show()`，`Err` 才打
+   `tracing::warn!("桌面通知未起来：{e}")`（`:142`）。
+2. 文案：[desktop.rs:75-92](../../crates/app/src/desktop.rs) `notify_copy` —— 标题取对端显示名，
+   空白时退 `NOTIFY_FALLBACK_SENDER`=「对端设备」（`:71`）；正文按 `kind` 查表，
+   `"text"` ⇒ `MSG_NOTIFY_BODY`，`"file"` ⇒ 「发来了文件 <名>」。
+3. 插件：`tauri-plugin-notification-2.7.0/src/desktop.rs:121 show(self)` **立刻返回**，真正的投递在
+   `:435` 那个 macos 分支里 `let _ = notification.show();`（`:438`）——注意那个 `let _ =`。
+   同文件 `:196-206`：`request_permission()` 与 `permission_state()` 在桌面**直接 `Ok(PermissionState::Granted)`**，
+   注释自己写明「always resolves to Granted without prompting the user」。
+4. 后端选型：`Cargo.lock:4560-4571` 里 `notify-rust 4.18.2` 的依赖有 `mac-notification-sys`、**没有** `mac-usernotifications` ⇒
+   `preview-macos-un`（notify-rust `Cargo.toml:67`，opt-in）没被打开，走的是 **NS（`NSUserNotificationCenter`，已废弃）后端**。
+   投递点是 `notify-rust-4.18.2/src/macos/nsusernotifications.rs:142 impl Drop for NotificationHandle`
+   → `:152 send_mac_notification(...).ok()`，`Options{ asynchronous: true }`。
+5. ObjC 层：`mac-notification-sys-0.6.15/objc/notify.m:79 defaultUserNotificationCenter`、`:158 deliverNotification:`、
+   `:244-308` 那个 delegate **没实现** `userNotificationCenter:shouldPresent:`
+   （`grep -rn shouldPresent` 在 notify-rust 与 mac-notification-sys 两棵树上**零命中**）。
+
+⇒ 三条后果，都是判据面事实，不是环境噪声：
+
+* **§5 那句「首次 `show()` 会先弹系统授权框、那一下要点允许」是错的**——这条路径从不请求授权，那一下永远等不到。
+  已把 §5 那一行与 §21.6 那句都就地更正（§22.4 登第 ①）。
+* **日志静默不是证据**：投递错误在 `:152` 被 `.ok()` 丢掉、插件侧又被 `let _ =` 丢掉，永远走不到 `platform.rs:142` 那条 warn。
+  本机日志里「桌面通知未起来」出现 **0** 次（`grep -c`，2349 行那份），**这一条不能拿来证明通知起来了**，
+  证明只能靠横幅本身（§22.1 那份 AX 读数）。
+* **应用在前景时不弹横幅**（第 5 条那个缺失的 `shouldPresent:`）。真机用户「正开着 oschat 收消息」= 收不到桌面横幅，
+  这是一条**产品面**未证边界，本轮不修（要重编 `.app`），登 §22.4 第 ④。
+  另外 `platform.rs:123` 那句注释「notify-rust 的 `show()` 是同步的（macOS 上还要 spawn 一个 helper 进程）」、
+  `:126-127` 那句「这一发是本机唯一的记录」**两句都与第 3/4 条读到的实现不符**——登 §22.4 第 ②。
+
+### 22.3 U104 LAN 面通知 — **环境阻塞（≠PASS ≠FAIL）**
+
+这一格要的前置是「**同网段对端发来一个文件**」。四条读数说明前置在现网造不出来：
+
+1. **同 /16，但单播全丢**：Mac `en0` = `10.9.37.191`，手机 `wlan0` = `10.9.36.38/16 brd 10.9.255.255`
+   （`ipconfig getifaddr en0` + `adb shell ip -4 addr show wlan0`，17:42 复量）。
+   `ping -c 2 -t 5 10.9.36.38` → **2 packets transmitted, 0 packets received, 100.0% packet loss**
+   （本轮 17:31 与 17:42:51 两次同读数，另有一发 `3 packets / 100.0%`）。同 AP 客户隔离 ⇒ 广播腿同样过不去。
+2. **手机侧看不到 Mac（LAN 面）**：CDP 点 LAN 节点回显 `clicked lan node: Mac class=dev-node lan offline friend`
+   （17:43:03），抽屉里是 `Mac（局域网）` + chip `局域网直连` + composer 提示
+   **`对方不在局域网里`**（17:43:04 读回）。节点在表里但 `offline friend` ⇒ 互联好友表有、广播发现没有。
+3. **桌面侧扫不到手机**：`/tmp/m4i_click 37315 8`（点顶栏「扫描局域网」，回显 `已点击中心 (1163.5,787.0)`）后
+   3 s 再读 `m4g_ui 37315 fields`，12 条里圆环节点只有 `华为手机`（圈子面那一枚），
+   **没有任何 LAN 源节点**（屏锁之前复量）。
+4. **同机替代结构性排除**（这条是本轮把 §2 那句「同机造不出广播域」改判时读出来的）：
+   生产腿绑的是**固定**端口 [lan/mod.rs:138-139](../../crates/app/src/lan/mod.rs)
+   （`SocketAddr::from((Ipv4Addr::UNSPECIFIED, lan_udp_port()))` / `lan_tcp_port()`），
+   只有测试缝收显式 bind；再叠 §2 U102 已证的单实例插件 ⇒ 第二发同机实例既拿不到口、也起不来。
+   **拦路的是固定 bind + 单实例，不是广播域。**
+
+⇒ 这一格既不能记 PASS（从没在同广播域弹出过 LAN 文件通知），也不能记 FAIL（三条产品腿谁都没被证伪）。
+下一档唯一现成取法：**手机开热点、Mac 连进去** ⇒ 两台落在同一个 AP 下 ⇒ 广播腿才有域可广播。
+换的是这台机器的网络，属于本工作树外的副作用，**不在本轮擅自切**；要切先问。
+
+### 22.4 登记（五条，都挪下一档；其中 ①②③⑤ 是文案/注释面，不重编就能修）
+
+| # | 位置 | 问题 |
+| --- | --- | --- |
+| ① | 本档 §5 原 U103 行、§21.6 倒数第二行 | 已就地更正为「这条路径不弹授权框」。原话让用户去等一个永不到来的「允许」点击 |
+| ② | [platform.rs:123](../../crates/app/src/platform.rs)、`:126-127` | 注释两处假话：「还要 spawn 一个 helper 进程」（NS 后端在同一个 spawn 里 `Drop` 投递）、「这一发是本机唯一的记录」（投递错误被上游 `.ok()` / `let _ =` 吞掉，那条 warn 根本到不了） |
+| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口 |
+| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app` |
+| ⑤ | 本档 §2 U104 行 | 原记阻塞理由「同上，且 LAN 面同机造不出广播域」两句都不准，已就地改写成 §22.3 那两条真拦路 |
+
+### 22.5 本轮新增取证口径三条
+
+1. **判通知之前必须两读**：`/tmp/m4lock`（`CGSessionCopyCurrentDictionary` → `CGSSessionScreenIsLocked`）为 `locked=0`，
+   **且** `lsappinfo front` 的 ASN **不等于** oschat 的 ASN（后者用 `lsappinfo info -only asn -app oschat` 拿，
+   `-only name` 在这台机上回空，别再走那条）。本轮 17:36 那发对照失败就是屏锁（`locked=1`，17:41 复量），
+   不是产品没弹——**这一条把「没弹」和「看不见弹了」分开**。屏锁还会连带毒化别的读数：
+   `m4g_ui 37315 fields` 回空、`m4m_ax_text 37315` 报「AXWebArea 不在位」（§21.4 第 3 条那个冷启动解释**不适用于屏锁**）。
+2. **横幅探测器**：`/tmp/m4g_ui <NotificationCenter pid> fields`，命中形状是 `AXStaticText value=标题 / value=正文`。
+   不要用 `screencapture`（这台机不可用）、不要读 usernoted 的 sqlite（不可 permitted）、不要 `log show --predicate process=="usernoted"`
+   （本轮实测那 25 s 窗口只回 **1** 行，等于没有）。
+3. **串扰排除**（这条是探测器可信度的关键）：`发来了一条消息` 全仓只在
+   [platform.rs:21](../../crates/app/src/platform.rs) 的 `MSG_NOTIFY_BODY` 与一处单测里出现，
+   `grep -rl` 打 `crates/app/dist/assets` **零命中** ⇒ 那枚串不可能来自桌面自己的 WKWebView 文案，
+   只能来自通知本身。（`strings -a` 数这份二进制里那个中文串会得到 0，那是 `strings` 只打 ASCII 段，不是产物缺字。）
+
+### 22.6 卫生与收尾状态
+
+匹配码本轮**没有再被读出来过**：CDP dump 那次（17:3x）里回显过一枚活的六位数，没落档、没进日志、没进这节；
+`adb forward tcp:9222` **仍挂着**（下次用之前先 `adb forward --remove-all`，
+[[reference-device-probe-hygiene]] 那条「挂着旧 socket 会取出过期 target」）。
+两端现态：同一个圈 `oschat-62c0d76d`，手机 `dev-1` 圈主、桌面 `dev-2`（`Mac-host`，pid 37315）**在线**，
+手机侧 RTT 26–32 ms；桌面日志里「桌面通知未起来」0 次（这一条按 §22.2 不算证据）。
+**这台机器现在屏锁**（`locked=1`，17:41/17:42 两次同读数），下一轮任何通知格都得先解锁再开跑。
+
+**M4i 这一档至此的账**：U103 结掉（PASS）；U104 环境阻塞（不占 PASS/FAIL）；
+剩 U137（要上游发新 tag，§11.5 登着）、U105 那半截「下次登录真自启」（要注销/重启登录会话）、
+§8.3 那两格，以及 §5 尾巴上换网络之后的 U104。
 
 
