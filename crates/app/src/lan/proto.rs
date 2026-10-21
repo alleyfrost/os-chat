@@ -34,8 +34,33 @@ pub enum LanFrame {
         #[serde(default)]
         sha256: Option<String>,
     },
-    Ack { v: u8, id: String, ok: bool },
+    /// U145 钉（codec 面）：`why` 是拒收**类别**，不是文字——理由只回三档枚举，
+    /// 人话文案永远由发送侧的单源常量表出（对端写什么都不进本机的界面与日志）。
+    /// 与 U141 同一套兼容口径：字段在末尾 + `#[serde(default)]`，旧对端的 ack 没这一格解成 `None`，
+    /// `None` 映射回原来那条合并文案；旧对端收到带新格的 ack 靠「多余字段要容忍」那条。
+    Ack {
+        v: u8,
+        id: String,
+        ok: bool,
+        #[serde(default)]
+        why: Option<AckWhy>,
+    },
     Invite { v: u8, host: String, disp: String, network_name: String, code: String },
+}
+
+/// 拒收理由的封闭集。形状刻意只有三档：
+/// - 用户点拒与确认窗超时**不拆**——拆开发送侧就多知道一件「对面那个人主动按了拒绝」，
+///   这是确认门要留给收件人的隐私（spec §5.2）。
+/// - 每一档都对应发送侧**下一步动作不同**，这才是值得拆的理由：重发 / 让对方腾磁盘 / 重试连接。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum AckWhy {
+    /// 声明摘要与收到的字节不符：字节在途中坏了，重发有可能成。
+    Corrupt,
+    /// 收件方本机写不下去（建 tmp、落盘、rename、入库）：重发也白搭，得先腾磁盘或权限。
+    Storage,
+    /// 字节流在到达声明长度之前断了：连接掉了，不是对面不想要。
+    Interrupted,
 }
 
 pub fn udp_encode(f: &LanFrame) -> Vec<u8> {
@@ -114,7 +139,7 @@ mod tests {
     #[tokio::test]
     async fn tcp_frame_len_prefix_roundtrip_and_eof() {
         let (mut client, mut server) = tokio::io::duplex(1024);
-        let frame = LanFrame::Ack { v: PROTO_V1, id: "x1".into(), ok: true };
+        let frame = LanFrame::Ack { v: PROTO_V1, id: "x1".into(), ok: true, why: None };
         write_frame(&mut client, &frame).await.unwrap();
         assert_eq!(read_frame(&mut server).await.unwrap(), Some(frame));
         drop(client);
@@ -208,5 +233,40 @@ mod tests {
         // text 帧不声明摘要：这一格恒 None，不许因为加了字段就变成 Some("")
         let t = br#"{"t":"msg","v":1,"id":"x3","kind":"text","body":"hi","name":null,"size":0}"#;
         assert!(matches!(udp_decode(t), Some(LanFrame::Msg { sha256: None, .. })));
+    }
+
+    /// U145 钉（codec 面）：拒收**理由**也是可选格，口径与上面那条一致——
+    /// 旧对端的 ack 没有 `why`，解出来必须是 `None`（映射回原来那条合并文案），不许整帧判坏。
+    /// 三档枚举走 snake_case 线上形状：这一格是对端与人都会读到的档，别留 CamelCase。
+    #[test]
+    fn ack_frame_reason_is_optional_and_snake_case() {
+        let old = br#"{"t":"ack","v":1,"id":"x1","ok":false}"#;
+        match udp_decode(old) {
+            Some(LanFrame::Ack { ok: false, why, id, .. }) => {
+                assert_eq!(why, None, "旧 ack 没有这一格，要解成 None");
+                assert_eq!(id, "x1");
+            }
+            other => panic!("旧形状的 ack 解不出来: {other:?}"),
+        }
+        for w in [AckWhy::Corrupt, AckWhy::Storage, AckWhy::Interrupted] {
+            let f = LanFrame::Ack { v: PROTO_V1, id: "x2".into(), ok: false, why: Some(w) };
+            assert_eq!(udp_decode(&udp_encode(&f)), Some(f.clone()), "{f:?} 要逐字回来");
+        }
+        let wire = udp_encode(&LanFrame::Ack {
+            v: PROTO_V1,
+            id: "x3".into(),
+            ok: false,
+            why: Some(AckWhy::Corrupt),
+        });
+        let needle = b"\"why\":\"corrupt\"";
+        assert!(
+            wire.windows(needle.len()).any(|w| w == needle),
+            "线上形状要认得出 snake_case 的 why"
+        );
+        // 接受的那一枚恒不带理由
+        assert!(matches!(
+            udp_decode(br#"{"t":"ack","v":1,"id":"x4","ok":true}"#),
+            Some(LanFrame::Ack { ok: true, why: None, .. })
+        ));
     }
 }

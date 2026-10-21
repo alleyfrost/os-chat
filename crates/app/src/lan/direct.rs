@@ -156,7 +156,7 @@ impl DirectServer {
 }
 
 fn ack(id: &str, ok: bool) -> LanFrame {
-    LanFrame::Ack { v: PROTO_V1, id: id.to_string(), ok }
+    LanFrame::Ack { v: PROTO_V1, id: id.to_string(), ok, why: None }
 }
 
 /// 拒收 ack：入站校验的每条失败路径都走这一个出口。
@@ -698,7 +698,7 @@ mod tests {
             // 假对端按协议终结回答，让发送侧走完整条腿（否则断言的是一半截流上的帧）
             let _ = super::proto::write_frame(
                 &mut s,
-                &LanFrame::Ack { v: PROTO_V1, id: "w1".into(), ok: true },
+                &LanFrame::Ack { v: PROTO_V1, id: "w1".into(), ok: true, why: None },
             )
             .await;
             (hello, msg)
