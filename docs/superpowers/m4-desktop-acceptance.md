@@ -1991,9 +1991,9 @@ JNI 22 绿、`/index.html` 6 绿、载体指纹 1/0 → `gate-exit=1`。
 
 | 门 | 读数 |
 | --- | --- |
-| `cargo test --workspace` | 见本节末（台账正文每改一句都得再补一份——`archive_hygiene.rs` 读 `docs/` 全量） |
-| `cargo clippy --workspace --all-targets -- -D warnings` | 见本节末 |
-| `scripts/m5/lan_e2e.sh`、`scripts/m2/integration_local.sh` | **本轮未复量**。理由同 §17.4 那一行反过来用：本轮没有 `.rs` 改动，那两扇门判的是 workspace 字节 + 跑起来的形状，它们上次全绿（§17.4）对的就是这批 Rust 字节。本轮真正新增的证据是**三扇门各跑了一发全绿**（§18.3），比复量那两道离线门更强 |
+| `cargo test --workspace` | `exit 0`，35 个 `test result:` 块加总 **342 passed / 0 failed**，`^warning` 行 **0**。与 §17.4 同数不是抄来的：**本轮没有 `.rs` 改动**，两个数不同才需要解释；这一发跑的是写完本节正文之后的最终字节，`archive_hygiene` 那 5 条读的就是这一版台账 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | `exit 0`，日志**全文只有 1 行**（`Finished dev profile … in 0.45s`）、`Checking` **0 条**——整轮命中缓存。缓存命中本身就是「Rust 字节自 §17.4 那一发之后一字未动」的读数；**不写成「全部 crate 重新检过」** |
+| `scripts/m5/lan_e2e.sh`、`scripts/m2/integration_local.sh` | **本轮未复量**。理由同 §17.4 那一行反过来用：本轮没有 `.rs` 改动，那两扇门判的是 workspace 字节 + 跑起来的形状，它们上次全绿（§17.4）对的就是这批 Rust 字节。本轮真正新增的证据是**三扇载体门各跑了一发全绿**（§18.3）+ 判据四条出口实跑（§18.1），比复量那两道离线门更强 |
 
 ### 18.5 本节改判与登记的边界
 
