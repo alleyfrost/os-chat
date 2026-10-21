@@ -105,7 +105,7 @@ pub fn autostart_outcome(requested: bool, readback: Option<bool>) -> Result<bool
             if actual { "开启" } else { "关闭" }
         )),
         None => Err(format!(
-            "自启{want}之后读不回系统状态：无法确认登记是否生效（macOS 看 ~/Library/LaunchAgents/com.oschat.app.plist 在不在）。"
+            "自启{want}之后读不回系统状态：无法确认登记是否生效（macOS 看 ~/Library/LaunchAgents/oschat.plist 在不在）。"
         )),
     }
 }
@@ -676,6 +676,12 @@ mod tests {
         // 读不回来同样不许绿：这一格是「不知道系统状态」，不是「状态是关」。
         let e = autostart_outcome(true, None).unwrap_err();
         assert!(e.contains("读不回"), "{e}");
-        assert!(e.contains("com.oschat.app.plist"), "{e}");
+        // 指路的文件名必须与系统真落盘那份同字。名字不是常量：auto-launch 写的是
+        // `~/Library/LaunchAgents/{app_name}.plist`，`app_name` 取 `app.package_info().name`
+        // = tauri.conf.json 的 `productName`（M4i §21.3 实测过一回落错文件的代价）⇒ 从产物配置推，别硬写。
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let plist = format!("{}.plist", conf["productName"].as_str().unwrap());
+        assert!(e.contains(&plist), "文案指的文件名应为 {plist}，实际 {e}");
     }
 }

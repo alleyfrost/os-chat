@@ -119,12 +119,13 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
 
 /// 桌面收件通知（M4g spec §5）：正文只从 `desktop::notify_copy` 那张表来，两处发射点共用一份。
 ///
-/// 为什么不在调用线程直接 `show()`：这一发是被两条事件泵的收件分支**同步**调用的（supervisor.rs），
-/// 而 notify-rust 的 `show()` 是同步的（macOS 上还要 spawn 一个 helper 进程）。泵循环被堵住，
-/// 卡住的是那一平面的上屏，不只是通知——所以与 Android 那条同形：算完文案就 spawn。
+/// 与 Android 那条同形：算完文案就 spawn。但别把这句读成「不 spawn 就会堵泵」——插件的 `show()`
+/// 本来就不阻塞：它的 doc 写明投递在后台任务上（plugin desktop.rs:115），macOS 分支里它自己还
+/// `spawn` 了一发（`:435-438`），所以这里这层在桌面是第二层，留着只图为让两条发射路径同形。
 ///
-/// 日志留异常原文：桌面没有 Kotlin 侧那条 logcat 可对照，这一发是本机唯一的记录
-/// （Android 那条不留原文是因为异常在 logcat 里本来就在）。
+/// 下面那条 warn 只能证明「builder 层没报错」，**不是成功侧证据**：投递返回值在插件里被 `let _ =`、
+/// 在 notify-rust 里被 `.ok()` 各吞一层，投递失败到不了这一行，而桌面没有 logcat 那样的对照面
+/// ⇒ 判成只能读横幅本身（M4i 台账 §22.1；这两处旧注释为何失实、链路上五段各自做了什么，见 §22.2）。
 #[cfg(not(target_os = "android"))]
 pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     use tauri_plugin_notification::NotificationExt;
