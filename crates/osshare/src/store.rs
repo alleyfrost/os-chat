@@ -187,6 +187,8 @@ impl Store {
             if p.exists() {
                 let to = PathBuf::from(format!("{}.corrupt-{ts}{suffix}", db.display()));
                 std::fs::rename(&p, &to).map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
+                // 隔离腿：目录项没落成不值得让程序开不了库——备份名丢了，原件也已经不叫原名。
+                let _ = crate::durability::sync_dir_of(&to);
             }
         }
         Ok(())

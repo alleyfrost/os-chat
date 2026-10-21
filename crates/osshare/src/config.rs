@@ -86,7 +86,13 @@ impl SavedConfig {
         {
             std::fs::write(&tmp_path, content.as_bytes()).context("写入临时配置文件失败")?;
         }
+        // U140：rename 前把内容刷到介质——这一腿还能干净失败（最终名没换上，调用方按既有
+        // 错误路径处理）。rename 后的目录项那一腿尽力而为：配置已经在盘上了，此刻回手报
+        // 「保存失败」是假话，而 create/join 的 save 排在服务端建圈/兑换**之后**，返 Err
+        // 会让用户重跑一次、白烧一个圈子或一个一次性匹配码。
+        crate::durability::sync_file(&tmp_path).context("写入临时配置文件失败")?;
         std::fs::rename(&tmp_path, &final_path).context("原子替换配置文件失败")?;
+        let _ = crate::durability::sync_dir_of(&final_path);
         Ok(())
     }
 

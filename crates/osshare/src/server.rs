@@ -654,7 +654,17 @@ impl ShareServer {
         if let Some(parent) = blob.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
         }
+        // U140：rename 两侧各一步 fsync。SQLite 那侧每次 commit 自己落盘（WAL + 默认
+        // synchronous=FULL），数据块这侧不补就留下「行在、块没了」——而且修不了：重发在
+        // server.rs:399 的 inbox_has 判重（纯按 DB 行）就短路了，字节根本不再收一遍。
+        crate::durability::sync_file(&tmp).map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
         std::fs::rename(&tmp, &blob).map_err(|e| ShareError::io(e.kind(), e.to_string()))?;
+        // 目录项没落成就回滚：此刻 insert 还没跑，删掉刚改名的块是干净的——留下块而没有行
+        // 才是下一轮对账要处理的孤儿。
+        if let Err(e) = crate::durability::sync_dir_of(&blob) {
+            let _ = std::fs::remove_file(&blob);
+            return Err(ShareError::io(e.kind(), e.to_string()));
+        }
         let path = blob.to_string_lossy().to_string();
         let inserted = self
             .insert_json(id, "file", from, display,

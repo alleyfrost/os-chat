@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod config;
+pub mod durability;
 pub mod error;
 pub mod onboard;
 pub mod outbox;

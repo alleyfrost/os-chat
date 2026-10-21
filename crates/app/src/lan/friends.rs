@@ -56,7 +56,12 @@ impl FriendStore {
             Ok(bytes) => serde_json::from_slice::<FriendsFile>(&bytes).unwrap_or_else(|e| {
                 let bad = dir.join(format!("lan.json.bad-{}", osshare::store::now_ms()));
                 match std::fs::rename(&path, &bad) {
-                    Ok(()) => tracing::warn!("lan 好友表损坏，已备份为 {:?} 并重建空表: {e}", bad),
+                    Ok(()) => {
+                        // 隔离腿的目录项落盘尽力而为：这张备份只是排障素材，为一个 fsync 的
+                        // 失败去放弃重建空表（下一行照样 save）没道理。
+                        let _ = osshare::durability::sync_dir_of(&bad);
+                        tracing::warn!("lan 好友表损坏，已备份为 {:?} 并重建空表: {e}", bad)
+                    }
                     Err(re) => tracing::warn!("lan 好友表损坏且备份未成: {e} / {re}"),
                 }
                 FriendsFile::default()
@@ -173,7 +178,12 @@ impl FriendStore {
                 &tmp,
                 std::os::unix::fs::PermissionsExt::from_mode(0o600),
             )?;
-            std::fs::rename(&tmp, &self.path)
+            osshare::durability::sync_file(&tmp)?;
+            std::fs::rename(&tmp, &self.path)?;
+            // 名字已经换上，目录项的 fsync 失败只影响掉电后这条目录项的可见性；回手打一条
+            // 「落盘失败」的 warn 反而是假话（表就在盘上），所以这腿静默尽力。
+            let _ = osshare::durability::sync_dir_of(&self.path);
+            Ok(())
         })();
         if let Err(e) = write {
             tracing::warn!("lan 好友表落盘失败: {e}");

@@ -322,8 +322,23 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         if let Some(par) = blob.parent() {
             let _ = std::fs::create_dir_all(par);
         }
+        // U140：rename 两侧各一步 fsync——行是 fsync 过的（SQLite WAL + 默认 FULL），块不补
+        // 就会留下「行在、块没了」。源数据没落成就按既有失败路径退出：此刻还没改名、也没入库。
+        if osshare::durability::sync_file(&p).is_err() {
+            let _ = std::fs::remove_file(&p);
+            reject(w, &id).await;
+            return;
+        }
         if std::fs::rename(&p, &blob).is_err() {
             let _ = std::fs::remove_file(&p);
+            reject(w, &id).await;
+            return;
+        }
+        // 目录项那一腿**不回滚**：局域网臂没有覆盖层那道 `inbox_has` 前置短路，同名重发时
+        // 这个路径正是现行行指向的文件，删掉等于毁掉对方已经收到的一条消息。所以这里只把
+        // 这一条判失败、字节留着：要么它本来就是现行行的文件（不是孤儿），要么留下一个
+        // 「块在、行不在」的孤儿——仓里还没有 blob↔行的对账出口，这一格记在验收台账 §14.6。
+        if osshare::durability::sync_dir_of(&blob).is_err() {
             reject(w, &id).await;
             return;
         }
