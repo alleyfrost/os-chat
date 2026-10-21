@@ -102,7 +102,7 @@ impl DirectServer {
     ) -> Result<(), String> {
         Store::check_id(&id).map_err(|_| DIRECT_BAD_ID.to_string())?;
         let msg =
-            LanFrame::Msg { v: PROTO_V1, id, kind: "text".into(), body: Some(body), name: None, size: 0 };
+            LanFrame::Msg { v: PROTO_V1, id, kind: "text".into(), body: Some(body), name: None, size: 0, sha256: None };
         client_send(ip, tcp, ident, msg, None, ack_to).await
     }
 
@@ -121,7 +121,15 @@ impl DirectServer {
         if size <= 0 || size > MAX_BODY {
             return Err(DIRECT_NO_FILE.to_string());
         }
-        let msg = LanFrame::Msg { v: PROTO_V1, id, kind: "file".into(), body: None, name: Some(name), size };
+        let msg = LanFrame::Msg {
+            v: PROTO_V1,
+            id,
+            kind: "file".into(),
+            body: None,
+            name: Some(name),
+            size,
+            sha256: None,
+        };
         client_send(ip, tcp, ident, msg, Some(path), ack_to).await
     }
 
@@ -182,7 +190,7 @@ async fn handle(srv: Arc<DirectServer>, stream: TcpStream) {
             let _ = srv.tx.send(LanEvent::Invite(InviteMeta { host, disp, network_name, code }));
             let _ = timeout(FRAME_IO, proto::write_frame(&mut w, &ack("", true))).await;
         }
-        LanFrame::Msg { v, id, kind, body, name, size } if v == PROTO_V1 => {
+        LanFrame::Msg { v, id, kind, body, name, size, .. } if v == PROTO_V1 => {
             ingest(&srv, &mut r, &mut w, hello, id, kind, body, name, size).await;
         }
         _ => {}

@@ -18,6 +18,12 @@ pub enum LanFrame {
     Bye { v: u8, host: String },
     Hello { v: u8, host: String, disp: String },
     /// kind: "text"（body 必 Some）| "file"（name/size 必给，body 为 None，字节随后走裸流）
+    ///
+    /// `sha256`（U141）：文件字节体的**声明摘要**——发送侧读一遍源文件算出来，先于字节到达，
+    /// 收件方比对完自己那份增量哈希才入库。没有它，收件方存进去的 sha 只是「我对收到的字节算的」，
+    /// 途中的损坏会被记成一条校验通过的摘要（自证）。旧对端不发这一格 → `None` → 退回自证行为，
+    /// 所以字段必须带 `#[serde(default)]`：少了它，旧帧在新版本这边直接解不出来，
+    /// 兼容窗口就变成「升级即断链」。
     Msg {
         v: u8,
         id: String,
@@ -25,6 +31,8 @@ pub enum LanFrame {
         body: Option<String>,
         name: Option<String>,
         size: i64,
+        #[serde(default)]
+        sha256: Option<String>,
     },
     Ack { v: u8, id: String, ok: bool },
     Invite { v: u8, host: String, disp: String, network_name: String, code: String },
@@ -125,6 +133,7 @@ mod tests {
             body: Some("a".repeat(70 * 1024)),
             name: None,
             size: 0,
+            sha256: None,
         };
         let e = write_frame(&mut client, &big).await.unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "超帧=本地前置校验不过");
@@ -168,5 +177,36 @@ mod tests {
         drop(client);
         let e = read_frame(&mut server).await.unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "截断体要报错不是吞掉");
+    }
+
+    /// U141 钉（codec 面）：`Msg` 的声明摘要格是**可选**的，两个方向都要兼容。
+    /// 旧对端的帧里根本没有 `sha256` 这一格——解出来必须是 `None`，而不是整帧判坏
+    /// （判坏等于把「对端版本旧」变成「消息丢了」，那是回归）。新格加在末尾且带
+    /// `#[serde(default)]` 正是为了这一条；旧对端收到带新格的帧靠的是上面那条「多余字段要容忍」。
+    #[test]
+    fn msg_frame_declared_sha_is_optional_in_both_directions() {
+        let old = br#"{"t":"msg","v":1,"id":"x1","kind":"file","body":null,"name":"a.bin","size":10}"#;
+        match udp_decode(old) {
+            Some(LanFrame::Msg { sha256, id, size, .. }) => {
+                assert_eq!(sha256, None, "旧帧没有这一格，要解成 None");
+                assert_eq!(id, "x1");
+                assert_eq!(size, 10);
+            }
+            other => panic!("旧形状的文件帧解不出来: {other:?}"),
+        }
+        let declared = "ab".repeat(32);
+        let f = LanFrame::Msg {
+            v: PROTO_V1,
+            id: "x2".into(),
+            kind: "file".into(),
+            body: None,
+            name: Some("a.bin".into()),
+            size: 10,
+            sha256: Some(declared.clone()),
+        };
+        assert_eq!(udp_decode(&udp_encode(&f)), Some(f), "声明出去的帧要能逐字回来");
+        // text 帧不声明摘要：这一格恒 None，不许因为加了字段就变成 Some("")
+        let t = br#"{"t":"msg","v":1,"id":"x3","kind":"text","body":"hi","name":null,"size":0}"#;
+        assert!(matches!(udp_decode(t), Some(LanFrame::Msg { sha256: None, .. })));
     }
 }
