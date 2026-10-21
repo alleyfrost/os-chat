@@ -1326,7 +1326,206 @@ M1/M2 归档里那些已抄进去的真值不轮换、不删档（§12.4 的裁�
 | --- | --- | --- |
 | **U138** G2 公网慢 4.6× 的解释面 | §13.3 的 RTT 切片把方向指向链路，但**没有并排基线**就排除不了数据面回归 | 下一次现网跑 `scripts/m2/vps_e2e.sh` 时同链路加一条非 easytier 的吞吐基线（或换第二台机器）；两条同涨同落才算结 |
 | **U139** 打包载体上的公网路 | 本轮跑的是 **osctl CLI**，`.app` 与 APK 里同一条公网路（M4g/M4h 的桌面常驻、M3c 的手机面）自 M4j 起没在现网复跑过；§8/§9 那几格也全都跑在 localhost 上 | 手机解锁 + USB 恢复后，与 U121–U126、U135 那批真机腿同批跑一轮打包态公网 |
-| **U140** 断电后的损坏块没有修复路径 | 收件顺序是 rename→入库→尽力 Ack（`crates/osshare/src/server.rs:657` 起），六处 tmp+rename 站点**零 fsync**；掉电可以留下「DB 行在、blob 被截断」。查过三处都没有出口：`inbox_delete` 是软删保 blob（`crates/app/src/commands.rs:393`）、`already_had` 只按 DB 行判（`server.rs:514` `insert_json`）、sha 只在发送端算、读路径不复验。**不是本轮发现，是本轮审计登记**，修它要先量 fsync 的代价再定方案 | 开一档专门做：先本地量 `sync_all`（macOS 走 `F_FULLFSYNC`=51，会刷整盘缓存，代价必须实测不能假设）在 256MiB 腿上的开销，再在「rename 前落盘 / 重传时复验 / 配置腿单独落盘」三种里定 |
+| **U140** 断电后的损坏块没有修复路径 | **M4v 已收口，见 §14**：新增 `crates/osshare/src/durability.rs`（rename 前刷源 + rename 后刷父目录），六处 rename 站点逐腿接完（§14.2 讲为什么只有覆盖层那一腿在目录刷失败时删块、其余五腿都不删），形状由静态门 `crates/osshare/tests/durability.rs` 钉住、并用四轮注入证明它会被漂移判红（§14.3/§14.4）。**本行原文有四处口径不准，§14.5 逐条更正**：①「六处 tmp+rename 站点」——六处里 4 处是写腿、2 处是把已在盘上的文件改名挪走的隔离腿；②「sha 只在发送端算」——覆盖层收件臂在 rename 之前就比对声明摘要，坏态的准确形状是**校对了、然后掉电**；③`server.rs:514` 那条引用——`:514` 是 `insert_json` 定义行，判重在 `:390` 取数、`:399` 短路；④「零 fsync」这半句在改之前是成立的。登记时机仍按原文：**不是本轮发现，是上一轮审计登记、本轮修掉** | 已结。转出三格：U141 局域网臂不携带声明摘要、U142 打包载体（.app/APK）里还没有这一条、U143 Android 侧调用映射与代价未证；「断电本身不可证」与「局域网臂不回滚」各留一格，见 §14.6 |
 | 公网续传（G3/G4 那两档） | 断流后半截续传仍只在本地脚本证明过，本采集器不含那两步 | 与 U139 同批；或给采集器加一条中途 kill 的腿 |
 
 
+## 14. M4v 续段：U140 落盘收口——先量代价，再给六处 rename 补上两侧 fsync，并钉成静态门
+
+U140 是 §13.6 登记的一格：**掉电之后，收件箱里可以留下一条「行在、块没了」的消息，而且没有任何出口**。
+本轮把它修掉。改动全在落盘纪律上，产品界面一个字节没动——但**它改了产品代码**（osshare 四处 + app 两处），
+所以盘上的 `.app` 与 APK 里**没有**这一条，要等下一次合法重编才落地（见 §14.6 那一格）。
+
+### 14.0 前置复量（三门全在最终这棵树上重跑，一枪一枪串行）
+
+| 一门 | 读数 |
+| --- | --- |
+| `cargo clippy --all-targets` | `CLIPPY_EXIT=0`，日志里 `^warning` 行 **0** |
+| `cargo test --workspace` | `CARGO_TEST_EXIT=0`，35 个 `test result:` 块加总 **335 passed / 0 failed**；其中新门 `tests/durability.rs` 4 条全过（含那条行为判据） |
+| `scripts/m2/integration_local.sh` | `INTEGRATION_EXIT=0`，`GATES: G1 G2 G7 G3 G4 G6 G5` 七门全 PASS、`CLEANUP OK: 无残留进程`。逐项：G1 双向文本 15B/15B、**G2 256MB+64MB 送达 2s**、G7 RSS 27680KB / 28112KB（门槛 ≤46080KB）、G3 续传 4s、G4 整传 **124s**、G5 补达 1s |
+
+G2 本地腿仍是 2s（历史 2s），G4 124s（历史 118s/124s/124s）——**这两格看不出 0.1s 的量**，
+本地腿的分辨率就是这个数，所以「代价可以接受」这句**只由 §14.1 的探针读数支撑**，不拿 G2 当证据。
+
+串行顺序按「最后跑的才算最终那棵树」记账：集成门跑在六处全部接线、四轮注入逐字节还原（`cmp` 验）之后。
+那之后树上又动过两次**注释**：09:26 改 `durability.rs` 的模块注释（两处措辞 + 一条本机目录打开探针的读数），
+09:38 改 `direct.rs` 那条把孤儿说成「由下面入库分支的 F-9 清理收拾」的注释——那条腿在 `sync_dir_of`
+失败处就 `return`，根本走不到入库分支，那句是假话；孤儿那一格以 §14.6 的行为准。
+表里前两行取的是**判据那两份**：clippy 取 09:38 那份（代码字节自那之后没再动过），workspace 取落盘前最后一次
+（`CLIPPY_EXIT=0` + 0 条 `^warning`，那份日志里有 `Checking app` 一行——09:38 的改动确实被重新检过，不是靠缓存蒙过去；
+`CARGO_TEST_EXIT=0` + 35 块 335/0，新门 4 条全 ok，含判据④那条行为判据）。
+「哪几份算最终字节」是读出来的不是凭印象：先前那份写到「各跑到第五份、表里取那第五份」，把 09:18 的第 4 份
+也算了进去，而 09:26 的改动在它之后——第 4 份**不**算，本轮更正。
+份数为什么比改动次数多：workspace 那道门里有一条读 `docs/` 全量（归档卫生门），所以**台账正文每改一句就得再跑一份**；
+clippy 不读 docs，那种轮次只补 workspace。到这次回填为止是 workspace 九份、clippy 七份，而按这条规则，
+本档落盘那一刻 workspace 的份数只会不少于这个数——**份数不是判据，代码字节上那一份才是**；
+各份同数（35 块 335/0）、clippy 各份同净（0 条 `^warning`）是逐份 grep 复出来的，两边第 3 份的日志没有出口回显，只当旁证。
+
+### 14.1 代价先量（U140 那一格写的是「必须实测不能假设」）
+
+探针是本轮临时编的一次性 bin（**不进仓**，跑完即删），跑在本机 Apple M5 Pro / MacBook Pro Mac17,9 / APFS，
+写点落在 `/System/Volumes/Data`（与系统卷同一容器，也就是收件 blob 所在的那一侧）：
+写形状取收件路径同形（64KiB 一块 `write_all`、
+xorshift 伪随机内容避开去重/压缩短路），四臂 `none / sync_data / sync_all / 裸 fcntl(51)`，
+每腿 rep×3；小文件档另配一条**空转对照**（同一形状不 fsync）。按 §3 的口径——**读数进档、日志原文不进档**——
+下面那张表就是归档本体，探针与原始日志随 scratch 一起清了。大腿跑了**两轮**（每格 n=6 = 两轮 × rep×3）：
+第一轮与 `integration_local.sh` 撞在同一分钟（存在并发干扰），第二轮是没有任何并发时的重跑，
+表里取的是两轮的并集；小文件同样两轮（n=40）。两轮同带，所以干扰没改变结论，但这一点是读出来的不是假设的。
+
+| 一腿 | 写本体 | `sync_all` | `sync_data` | 裸 `fcntl(51)` | `rename` | 父目录 `sync_all` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 MiB | 28.9–39.2ms | **92.6–113.2ms** | 42.1–211.5ms | 91.1–108.4ms | 0.1ms | 3.1–5.0ms |
+| 1024 MiB | 107.8–131.6ms | **29.6–71.1ms** | 12.1–41.6ms | 27.7–33.3ms | 0.1ms | 3.2–3.5ms |
+| 2 KiB ×20 | — | 2.70–4.07ms（p50 3.00 / 3.72） | — | — | — | — |
+| 64 KiB ×20 | — | 2.79–5.88ms（p50 3.68 / 3.75） | — | — | — | — |
+| 1 MiB ×20 | — | 2.72–10.65ms（p50 3.66 / 3.73） | — | — | — | — |
+| 空转对照 ×20（三档各） | — | **恒 0.00ms** | — | — | — | — |
+
+大腿每格 n=6（两轮 × rep×3），小文件每格 n=40（两轮 × 20）；「写本体」取的是 `sync_all` 那一臂的写耗时
+（也就是真正会被采用的那条腿），不是四臂里的最大值。
+
+三条翻转直觉的读数，都是本轮才看到的：
+
+1. **代价不随本文件大小走，甚至反向**：1GiB 那一腿的 `sync_all`（30–71ms）比 256MiB 的（93–113ms）便宜，
+   而 2KB 和 1MB 落在同一个 2.7–10.7ms 带里。原因是 `F_FULLFSYNC` 刷的是**整卷脏页**，不是「我那几个字节」——
+   写 1GiB 时缓存早被顶到回写线，轮到 fsync 已没多少可刷。
+   后果是这条门的代价**不能用「文件多大」估**，只能像这样实测。
+2. **`sync_data` 不比 `sync_all` 省**（42–212ms，比 `sync_all` 还散）。这条不是量出来的结论，是从源码核出来的：
+   本机 rust-src（toolchain `stable-aarch64-apple-darwin`）的 `library/std/src/sys/fs/unix.rs` 里，
+   `fsync`（`:1391`，apple 分支体 `:1397`）与 `datasync`（`:1405`，apple 分支体 `:1411`）
+   在 `target_vendor="apple"` 下**都**是 `libc::fcntl(fd, F_FULLFSYNC)`——同一个系统调用，抖动而已；
+   裸 `fcntl(51)` 91–108ms 落进 `sync_all` 同一带，两半互相印证。
+   同一份文件里 `not(apple)` 的 `os_fsync` 是 `libc::fsync`（`:1401`）、含 android 那一族的 `os_datasync`
+   是 `libc::fdatasync`（`:1425`）——这正是 §14.6 里 U143 那格「手机侧语义更弱、代价更低」的出处，
+   源码层能核到这一句，本机证不了另一半。
+   **这一条更正的是本轮自己的初稿**：我先把选 `sync_all` 写成「因为 `sync_data` 噪」，核过 rust-src 才发现
+   那句话的因果是假的——macOS 上根本没有第二条更便宜的合法调用可选。选 `sync_all` 的理由只剩语义（数据 + 元数据都要落）。
+3. **空转对照恒 0.00ms**：2KB 档那 3ms 全花在 fsync 那一趟上，不是 `open`/`write`/`close` 的税。
+
+合起来：**每个文件多约 0.1s、每份配置多约 10ms**（`sync_file` 2.7–10.7 + `sync_dir_of` 3.1–5.0）。
+对照 §13 的公网读数——256MiB 一轮 753s——多的是 0.013%。配置腿的调用面就五条，都是 `cfg.save(dir)`：
+`create_at`（`crates/osshare/src/onboard.rs:252`）、`join_at`（`:305`）、`refresh_code`（`:319`）、
+`revoke_code`（`:332`）、`rename`（`:389`）——一次入网存一遍、约 10ms，不可感知。
+U140 原文里那句「代价必须实测不能假设」到这里才算结：假设过的是「大文件 fsync 很贵」，实测把它推翻了。
+
+### 14.2 裁决与逐腿失败处理
+
+方案在 U140 登记的三种里选**预防**（rename 前刷源 + rename 后刷父目录），不选「重传时复验」：
+后者要在每次 `inbox_has` 命中后把 blob 读回来算一遍 sha——256MiB 的读+哈希是秒级，
+而它治的是已经发生过的损坏、且**必须先把块读干净才知道坏**，等于把修复成本压到用户点开那一刻。
+预防这一腿的代价是每文件 0.1s，且能由静态门判（§14.3），「重传复验」没法钉成同一条形状的判据。
+
+落点是 `crates/osshare/src/durability.rs` 两个函数，两个打开形状各按各的实测：
+`sync_dir_of` 以**只读**打开父目录——本轮在本机探针量过 `OpenOptions::new().write(true).open(目录)`
+返回 `IsADirectory`（raw errno 21 = EISDIR），而 `File::open(目录)?.sync_all()` 成功（门里判据④钉的就是后半句）；
+`sync_file` 以**可写**打开源文件，与调用点「刚写完这个文件」那条腿同形——
+「只读 fd 的 fsync 在部分文件系统上不保证数据落盘」只是通用口径，本机没实测，**不作为选它的理由**。
+Linux 侧两半句都按 POSIX 同论、未实测（§14.6 的 U143 那格管这个缺口）。六处 `fs::rename` 逐腿接线。
+**失败处理不按「腿的种类」分，按「这一刻删掉最终名会不会伤到别人的现行行」分**：
+
+| 一腿 | 站点 | `sync_dir_of` 失败时 |
+| --- | --- | --- |
+| 覆盖层 blob | `crates/osshare/src/server.rs:664` | **删块再报错**：`inbox_has`（`:399`）排在收字节之前，走到改名就意味着没有任何行（含软删行）指向这个路径，删了回到「行与块都不在」这个可重传的真态；留着才是下一轮对账要处理的孤儿 |
+| 局域网 blob | `crates/app/src/lan/direct.rs:341` | **只判失败、不删块**：这一臂没有那道前置短路，且 F-9 的同名重发分支里这个路径正是现行行指向的文件，删它等于毁掉对方已经收到的一条消息 |
+| 配置写腿 | `crates/osshare/src/config.rs:95` | **尽力而为**（`let _ =`）：名字已经换上、后面没有可对账的提交，为一个目录项去删一份校验通过的配置、报一句假「保存失败」，代价大于收益 |
+| 两处隔离（`.corrupt-` / `.bad-`） | `crates/osshare/src/store.rs:191`、`crates/app/src/lan/friends.rs:62` | **尽力而为**：被挪的那个文件本来就通不过校验，为它的目录项拦住程序启动没有意义 |
+| 好友表写腿 | `crates/app/src/lan/friends.rs:181-185` | 写腿同配置腿：`sync_file` 失败按 IO 失败上抛，目录刷尽力而为 |
+
+`sync_file` 那一腿失败一律走既有失败路径（这一刻还没提交，不需要回滚判断）。
+
+### 14.3 门本体：把「每条写腿都带落盘」钉成静态判据
+
+`crates/osshare/tests/durability.rs`（新，254 行，rustfmt 只过这一个文件）。形状与 `dep_pin.rs`、
+`archive_hygiene.rs` 同族：**一张登记表 + 三条形状判据 + 一条行为判据**，锚点找不到就判红、绝不当跳过。
+
+- `SITES: [Site; 6]`：每格记 `file` / `anchor`（该 rename 调用行的稳定片段，在本文件内必须**恰好命中一次**）
+  / `write_leg`（true = 源是刚写完还没落盘的文件，除目录刷还要求 rename 前刷源；false = 隔离腿，只要目录刷）。
+  六格里 4 格写腿、2 格隔离腿。
+- 判据①`the_rename_site_table_is_exhaustive`：扫 `crates/*/src/**/*.rs` 数 `fs::rename(` 的**总数**，
+  必须等于表长 6，再逐格验锚点唯一。多一行 = 新增了一条没有落盘判据的写腿，这条门必须响。
+- 判据②`every_write_leg_rename_is_preceded_by_a_source_sync_in_its_own_segment`：
+  「本段」= 上一次 rename 之后到本次 rename 之前。不这么切会把上一条写腿的刷盘算到这一条头上——
+  **同一文件两处 rename 是常态**（`friends.rs` 就是），只按「往上找」判会假绿。
+- 判据③`every_rename_is_followed_by_a_parent_dir_sync`：rename 之后 `DIR_WINDOW_LINES=12` 行内必须有
+  `sync_dir_of(`，且窗口**不越过下一次 rename**、末尾按文件实际长度收口（越界 panic 不算判红）。
+  12 行是站点里 rename 后紧跟的几行错误映射宽度，取窗口而非「紧邻下一行」是为了不把注释/映射当判据。
+- 判据④`std_can_fsync_a_directory_fd_so_rename_can_be_made_durable`：**这条不判本仓代码形状，判平台事实**——
+  对真实目录 fd 调 `sync_all()` 必须成功。整条目录刷判据的依据就是这一句；哪天 std 或平台把它变成
+  unsupported，这一判先红，上面那条就得换成裸 `fcntl`。放在门里而不是注释里，是因为注释会被读完就忘。
+
+**扫描面为什么只取 `crates/*/src`、不取 `tests/`（一条负读数）**：门自己那份文件里字面写着
+`fs::rename(` **3 处**（注释 1 + `contains` 判据 1 + 失败文案 1），`crates/*/src` 里 **6 处**——
+把 tests/ 扫进来判据①就变成「共 9 处、登记表 6 处」，自己把自己判红。
+这是同族自指坑的又一次实撞，所以口径写进门头部注释，不只写在这里。
+
+另有一条写码约束：`durability.rs` 的模块文档**不能出现 `fs::rename(` 这个字面**（要写就写成
+「rename 两侧」），否则同样把判据①顶成 7 vs 6。本轮的文档措辞是按这条改过的。
+
+工具口径一条（本轮实测，不是转述）：新测试文件与新模块都用 `rustfmt --edition 2021 --check <文件>` 单独验，
+两份都 **0 diff**；**没跑过 `cargo fmt --all`**——仓里本来就有几十处历史 diff（`client.rs`/`outbox.rs`/`plane.rs`/多处 `tests/*`），
+全仓重排会把无关字节一起改掉、行号跟着漂，所有引用它们的读数一起作废。也试过 `cargo fmt --check -- <单个文件>`，
+它照样吐出 `crates/app/src/commands.rs` 的 diff：**cargo 仍按 target 全枚举，`--` 后面那份文件表不是过滤器**，
+所以别拿它当「只检一个文件」的门用。
+
+### 14.4 门会不会骗人：四轮注入 + 一个坏探针
+
+改树→跑门→逐字节还原（`cmp` 验），四轮各判一条，且**只**判它该判的那条：
+
+| 注入 | 动了什么 | 读数（原文，含 panic 点） |
+| --- | --- | --- |
+| A | 删掉 `config.rs` 写腿 rename 前的 `sync_file` | `every_write_leg_rename_is_preceded_by_a_source_sync_in_its_own_segment ... FAILED`，panicked at `crates/osshare/tests/durability.rs:198`：`这些 rename 之前没有 \`sync_file(\`（源文件落盘）：[("crates/osshare/src/config.rs", "rename(&tmp_path, &final_path)")]——掉电可以留下「DB 行在、blob 数据块没了」，见本文件头部`，`3 passed; 1 failed` |
+| B | 删掉 `store.rs` 隔离腿 rename 后的 `sync_dir_of` | `every_rename_is_followed_by_a_parent_dir_sync ... FAILED`，panicked at `…tests/durability.rs:233`：`这些 rename 之后 12 行内没有 \`sync_dir_of(\`（父目录落盘）：[("crates/osshare/src/store.rs", "rename(&p, &to)")]——rename 不刷目录等于没做完`，`3 passed; 1 failed` |
+| C | 在 `server.rs` 多插一处没登记的 rename（新写腿） | `the_rename_site_table_is_exhaustive ... FAILED`，panicked at `…tests/durability.rs:165`：``assertion `left == right` failed: `crates/*/src` 里 `fs::rename(` 共 7 处、登记表 6 处——两者必须同数：多出来的是没落盘判据的新写腿，少一行说明站点被搬走或改名了``（`left: 7 / right: 6`），`3 passed; 1 failed` |
+| D | 把 `friends.rs` 的写腿 rename 重排成锚点取不到的多行形状 | **三条判据同响**，三条都停在 `crates/osshare/tests/durability.rs:145`（`anchor_line` 里那句 `assert_eq!(hits.len(), 1, …)`）：`crates/app/src/lan/friends.rs 里锚点 "rename(&tmp, &self.path)" 命中 0 次（期望恰好 1 次）——锚点没了或不唯一，这一格判不了`（`left: 0 / right: 1`），`1 passed; 3 failed` |
+
+D 这一轮**第一枪是废的**，废得正好值得记：我用 `sed` 改这行，替换串里 `rename(&tmpX, &self.path)` 的
+`&` 没转义——`sed` 把 `&` 展开成**整个匹配**，于是替换出来的行仍然把锚点原文带着，门 4 条全绿、
+`test result: ok. 4 passed; 0 failed`。**这份读数不作证据**：它证明的是探针没改成
+想要的形状，不是判据不响——锚点还在，判据本来就取不到漂移。那一刻我差点把它读成「注入没生效」并接着往下走。
+`cmp` 逐字节还原后改用编辑工具真把它拆成多行，才有了上面 D 的三响。
+与 §12/§13 记的那族 sed/perl 坑同源：**凡是靠字符串替换造 RED，必须先证明替换后的字节确实是想要的字节**。
+
+四轮还原后重跑：`CLIPPY_EXIT=0`（0 条 `^warning`）、`cargo test --workspace` `CARGO_TEST_EXIT=0`、
+35 块 **335 passed / 0 failed**。本轮 workspace 门跑了**九份**、clippy **七份**，九份同数（35 块 / 335 passed / 0 failed）、
+七份同净（`^warning` 全 0）——这个数是逐份 grep 加总复出来的，不是拿最后一份外推。两处按 §14.0 的口径降级为旁证：
+注入前那一份与另一条 `cargo test` 并发共用同一个 `target/`；workspace 与 clippy 各自的第 3 份日志没有出口回显。
+**判据**取 clippy 09:38 那份（代码字节自那之后没再动过——`find crates -name '*.rs' -newer <那份日志>` 出 0 个文件）
+与 workspace 各自最后一次。workspace 比 clippy 多的那两份全花在台账正文上：卫生门读 `docs/` 全量，
+正文每改一句就得补跑一份，而 clippy 不读 docs，那种轮次没有 clippy 的事。
+日志原文按 §3 不进档，随 scratch 一起清。
+
+### 14.5 口径更正：§13.6 那行 U140 里有两句我说重了，另两条是引用与因果
+
+登记时是为了「先记下来别丢」，前两句都比代码事实强，本轮改完才发现；后两条不是「说重了」，
+一条是行号引用不准，一条是本轮草稿里自己写反的因果：
+
+1. **「sha 只在发送端算、读路径不复验」——前半句不成立。** 覆盖层收件臂在 rename **之前**
+   就把收到的字节全量喂进 SHA-256，并与声明摘要比：`crates/osshare/src/server.rs:645` 的
+   `if got != want_sha || received != want_size` → 删 tmp、回 `Checksum` token、不入库。
+   真正成立的只有后半句（读路径不复验），而且坏态的准确形状因此是**「校对了，然后掉电」**，
+   不是「从来没校对过」——校验排在 rename 之前，护不住之后的那一次断电。
+   这一句写重了会让下一个人去找一个不存在的「接收端不校验」缺陷。
+2. **「六处 tmp+rename 站点零 fsync」——站点形状说错了，`零 fsync` 那半句在改之前是成立的。**
+   六处 `fs::rename` 里 **4 处是写腿**（`server.rs:661`、`direct.rs:332`、`config.rs:94`、`friends.rs:182`），
+   **2 处是隔离腿**——把已经在盘上的文件改名挪走：`store.rs:189` 的 `.corrupt-<ts>`（连 `-wal`/`-shm` 三件）
+   与 `friends.rs:58` 的 `lan.json.bad-<ts>`。隔离腿不需要刷源（没有「刚写的字节」可刷），
+   所以把它一起写成「tmp+rename 站点」会让补法看起来比实际宽，也会让 §14.2 的逐腿策略没有落点。
+3. 顺手一条引用不准：原文写「`already_had` 只按 DB 行判（`server.rs:514` `insert_json`）」——
+   `:514` 是 `insert_json` 的定义行，判重实际发生在 `crates/osshare/src/server.rs:390` 取数、
+   `crates/osshare/src/server.rs:399` 的 `if already` 短路（收字节之前）。
+4. 还有一条是本轮自审抓的，不是别人提的，也不是上一轮：初稿里我写「选 `sync_all` 是因为 `sync_data` 噪」，
+   那句因果是假的——apple 上两者是**同一个** `fcntl(F_FULLFSYNC)`（§14.1）。剩下的理由只有语义。
+   （`git log -S'sync_data'` 在这条上返回空，可以确证那句话从没进过仓，所以它只是本轮草稿里的一次口径错误，
+   不是对已归档读数的更正——归档里被更正的那两句是上面第 1、2 条。）
+
+§13.6 的 U140 那行已就地改写成「已收口，见 §14」，并把这四处更正各留了一句指针。
+
+### 14.6 本节登记的边界
+
+| 一格 | 现状 | 何时结 |
+| --- | --- | --- |
+| **U141** 局域网臂的 sha 是「自证」而非「验他」 | LAN 的 `PendingMeta` 只有 `id/host/disp/kind/name/size`（`crates/app/src/lan/mod.rs:38-45`），**不携带声明摘要**；收件方对收到的字节算 sha 再存进行（`crates/app/src/lan/direct.rs:252` 起的哈希循环）。于是传输途中的字节损坏会被记成「一条校验通过的 sha」——存进去的值就是坏数据的摘要，事后无从发现。覆盖层臂没这个问题（声明摘要先于字节到达，`:645` 能比出来） | 给 LAN 协议加一帧声明摘要（动协议形状，要与覆盖层同一套口径），或让 LAN 收件也走「先声明后校验」。开下一档时定 |
+| **U142** 打包载体里还没有这一条 | 本轮改的是产品代码（osshare 四处 + app 两处），盘上的 `.app` 与 APK 是改前的 bin——**修的是落盘纪律，不重装就等于手机侧没修** | 与 M4i-C 那批真机腿同车的下一次合法重编；重编后 §14.0 三门在打包态复量一次 |
+| **U143** Android 侧的调用映射与代价没证 | 源码只核到「非 apple 分支 `fsync`→`libc::fsync`、android `datasync`→`fdatasync`」，即手机上 `sync_all` 是 `fsync(2)` 而非 `F_FULLFSYNC`——**语义更弱、代价更低**，两个方向都没本机证据；且手机写的是应用私有目录，卷与回写策略与本机 APFS 不同 | 真机腿恢复后在装机上跑一次同形状探针（256MiB + 2KB 两档），或直接认「移动端代价更低、语义按 `fsync(2)` 论」并把它写回模块文档 |
+| 断电本身不可证 | 本轮证的是**三件事**：站点带上了 fsync（静态门）、fsync 的代价可以接受（探针）、门会被漂移判红（§14.4 四轮）。**没有证**「拔掉电源后块一定在」——那需要可控断电载体（可切电的外置盘 / dm-error 之类）。静态门判形状不判效果，这条边界是这类门的固有形状 | 若真要证：搭一条可断电的收件腿，掉电后校验「DB 行 ⇒ blob 可读且 sha 一致」的不变量 |
+| 局域网臂不回滚 | `direct.rs` 的 `sync_dir_of` 失败**只判失败、不删块**（§14.2 的理由）。代价是极端情况下留一个「块在、行不在」的孤儿文件 | 有对账出口再谈：目前 osshare 没有 blob↔行的孤儿清理路径，软删保 blob 也是同一族 |
