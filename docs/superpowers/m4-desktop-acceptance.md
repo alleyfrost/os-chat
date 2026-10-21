@@ -571,13 +571,15 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
 - [x] **U121 前端挂载取证（es2018 那份真的上屏了）** — **PASS**
   读数：rootChildren=1, typeof `window.__oschatShare`='function'。
   载体 sha256=`874fb237`，lastUpdateTime=2026-10-20 15:52:05。
+  **2026-10-21 在新载体上复量：同样两项**（rootChildren=1、钩子 'function'），载体 sha256=`1e238ef4`、
+  lastUpdateTime=2026-10-21 14:37:28；这一发是在 `Page.reload` 之后读的，不是冷启第一帧。
   操作：CDP `Runtime.evaluate`，表达式 `document.getElementById('root').children.length`
   与 `typeof window.__oschatShare`。
   期望：前者 > 0；后者 === `'function'`（[main.js:31](../../crates/app/ui/src/main.js#L31) 挂的那枚钩子在场
   ⇒ 挂载的是带分享入向的这份 bundle，而不是解析失败后的空壳）。
   判定：两项都对才 PASS。`children.length === 0` 且 console 有 `SyntaxError` ⇒ 下限回潮，头格即红、整轮停。
 
-- [x] **U122 入圈与在线态** — **PASS**
+- [ ] **U122 入圈与在线态** — **PASS（2026-10-20，载体 `874fb237`）→ 2026-10-21 在新载体上改判「待跑（夹具不成立）」**
   读数：`document.body.innerText` 不含「还没有连上圈子」与「还没连上圈子」；
   径向环可见「probe-mac」「mac-host」节点；顶栏「圈子在线」在场。
   操作：装机后直接打开 app，停在默认视图；CDP 读 `document.body.innerText`。
@@ -585,18 +587,27 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
   后者是 `composerHint` 的 state.js:322 那一支）；径向环上能看到另一台设备节点。
   判定：两条文案都零命中且节点在场 = PASS。只有顶栏绿字、环上 0 节点 ⇒ 是 roster 空，不是入网失败，
   分开记（roster 真轮询是 60s 一发，别在 10s 内判红）。
+  2026-10-21 新载体读数：两条文案仍**零命中**、顶栏「圈子在线」在场，但顶栏那枚计数是
+  `在线 0/0`，径向环上唯一一枚节点 class=`dev-node lan offline friend`（Mac 作为局域网好友、离线），
+  **没有** `circle` 源节点 ⇒ 按本格判据这一格**不可读**（roster 空那一支，判定句自己要求分开记）。
+  分开记的那一条已查到底：**不是代码缺陷，是夹具态**——手机与这台 Mac 现在**不在同一个圈子**
+  （服务端两张圈子，详见 §19.2）。环上那个 `lan offline friend` 恰恰说明 LAN 平面是活的、
+  只是 overlay 平面没有同圈对端可列。要跑这格得先把两端收进同一圈。
 
-- [ ] **U123 文本收发（双向）** — **环境阻塞**
+- [ ] **U123 文本收发（双向）** — **环境阻塞**（2026-10-21 阻塞项换了：Wi-Fi 那半截已解，卡在夹具）
   根因：手机当前 Wi-Fi（10.9.36.x/16 子网）封杀所有出站 TCP（easytier:11010 与 HTTPS:443 均 timeout，
   仅 ICMP 可通）。logcat 证据：每 3s `connect timeout after ~2s` 以及 `roster poll failed`。
   解法：换到允许 TCP 的网络（移动数据 / 桌面热点）后转待跑。
+  2026-10-21 复量：两端各自对 hub 有一条 ESTABLISHED 的 `:443`（手机 `ss -tn`、Mac `lsof -nP -iTCP`），
+  手机上另有一条卡在 `SYN-SENT` 的 `:11010`——**TCP 出口这条阻塞已经不成立**。
+  现在的阻塞是 §8.1 U122 那条：两端不同圈子，没有对端可发。
   操作：手机发一条带哨兵的文本到桌面，桌面回一条。
   期望：两端各自看到两条气泡，发送侧状态 chip 推进到已送达（M4-2 给文本也画三态）；
   手机输入框 placeholder 是「输入后点发送」（触屏上既没有 ⌘/Ctrl 也拖不进窗口）。
   判定：两条都在场 + `logcat` 那四个 tag 里没有「失败：」开头的行 = PASS。
   可选加读（不作判据）：`run-as` 数 `data.sqlite` 的 inbox/outbox 行数各 +1。
 
-- [ ] **U124 文件收发（`content://` 与多选）** — **环境阻塞**（同 U123 根因）
+- [ ] **U124 文件收发（`content://` 与多选）** — **环境阻塞**（2026-10-21 起同 U123：阻塞项从「TCP 出不去」换成「两端不同圈」）
   操作：附件入口进系统选择器，**一次选两个**，发送；桌面端收到后在手机上反向发一个。
   期望：两个条目各自推进且不互相覆盖（M4f-A 是 `pickPaths` + `attach` 串行循环）；
   手机侧发送前经 `content://` 暂存，桌面侧两个文件都落收件箱；收件条目「另存」按档位给
@@ -605,11 +616,23 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
   （M4e-F 的 canonicalize 判据）＋ 桌面两条都在 = PASS；只成一条 = FAIL（不是「多选没做」，
   要按两个条目分别读数）。
 
-- [ ] **U125 系统分享面板弹层** — **待跑（设备断连）**
-  本轮 `am start -f 0x10000000 -a android.intent.action.SEND -t 'text/plain' -e android.intent.extra.TEXT 'share-sheet-test'`
+- [x] **U125 系统分享面板弹层** — **PASS（2026-10-21，两腿各一发，载体 `1e238ef4`）**
+  本轮读数（冷启动腿，先 `am force-stop` 再发 intent，8s 后 CDP 读 DOM）：
+  `scrim--share`=1、`panel.share-sheet`=1、哨兵文案 `u125-cold-probe` 在 `body.innerText` 里、
+  按钮文本 `["取消"]`、「要发给谁」在场、「圈里没有在线的设备」在场（那一发圈里 0 对端，
+  正是 `ShareSheet.vue:46` 那句空目标文案，不是缺陷）。
+  本轮读数（热腿，app 已在最前台时再发一发）：`am start` 回
+  `Warning: Activity not started, intent has been delivered to currently running top-most instance`，
+  DOM 仍 scrim=1 / panel=1、`u125-warm-probe` 在场，且**冷腿那枚哨兵已不在 DOM 里**
+  ⇒ 第二发是**换掉**承接内容而不是叠一层。logcat 两条 `oschat-share: share intake files=0 bytes=0`
+  （纯文本载荷，没有文件），pid 9839。
+  取证口径（本轮踩出来的，下次别再照旧写法跑）：**这台华为上隐式 SEND 会被系统解析到别的 App**
+  （旧那条 `am start -f 0x10000000 -a android.intent.action.SEND …` 实测把
+  `com.tencent.mm/…SimpleLoginUI` 顶到了前台、oschat 侧 scrim=0）⇒ 这一格必须**指名组件**：
+  `am start -n com.oschat.app/.MainActivity -a android.intent.action.SEND -t 'text/plain' -e android.intent.extra.TEXT '<哨兵>'`。
+  旧登记（保留当过程）：上一轮 `am start -f 0x10000000 -a android.intent.action.SEND -t 'text/plain' -e android.intent.extra.TEXT 'share-sheet-test'`
   指令发出（退出码 0，`am start` 在 5s 内返回），但 CDP 读 DOM 时 adb 进入 offline
   （`cmd wifi set-wifi-enabled disabled` 触发 Huawei 安全弹窗 → `adb kill-server` 后设备需重新授权）。
-  待跑：恢复 USB 授权后重发 intent → CDP `document.querySelectorAll('.scrim--share').length > 0`。
   间接证据：U121 已证 `window.__oschatShare`='function'（EV_SHARE 订阅钩子在场）；
   M3c-T16 装机轮验证过 content:// 路径（logcat `share intake ok count=1`）。
   操作：从系统 App（相册/文件）选一个文件 → 分享 → 选 oschat。
@@ -620,7 +643,7 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
   判定：弹层出现且文件名对得上 = PASS。**冷启动那一发也算**：钩子还没注上时留在挂起槽，
   由 `store.start()` 取一次（main.js:27-34 的分工），所以「先进 app 再分享」和「分享才拉起 app」两条都要跑。
 
-- [x] **U126 桌面专属入口在手机上不出现** — **PASS**
+- [x] **U126 桌面专属入口在手机上不出现** — **PASS**（2026-10-21 在新载体 `1e238ef4` 上复量，读数见下）
   读数：`document.body.innerText` 里「开机自启」计数=0。
   对照组：Chrome 加载含「开机自启 已关闭」的合成 HTML 同表达式计数=1（选择器有效）。
   操作：CDP 读设置浮层的 DOM（打开态），表达式取 `document.body.innerText` 里「开机自启」这一枚计数。
@@ -630,6 +653,17 @@ M4j 两发（`0f50169` 建目录预检、`9728193` 匹配码形态判据）动�
   **对照组必跑**：桌面端同一发 CDP 读数里这一行**在场**（含「已开启/已关闭」与那颗按钮）——
   没有对照组，「手机 0 命中」可能只是选择器写错了，那是假绿。
   判定：手机 0 且桌面 ≥1 = PASS；手机 ≥1 = FAIL，说明白名单被取反写成了 `!= android`。
+  2026-10-21 新载体复量（`1e238ef4`）：点 `button.gear` 后 `.overlay.panel`=1，
+  浮层里读到的行是 `显示名 华为手机 / 主机名 dev-1 / 虚 IP 10.77.0.2 / 匹配码…刷新匹配码 / 版本 0.2.0`，
+  **「开机自启」计数=0**（匹配码那一位按本档口径不落档）。
+  对照组这一轮的取法换了，且要认：桌面是 WKWebView、**没有 CDP socket**，所以「桌面端同一发 CDP 读数」
+  这句在原判据里是取不到的——能取的是 §2 那一发 U105 的 **AX 面读数**
+  （`开机自启` / `已关闭` / 按钮 `开启`，line 129），同一枚文案单源、同一个 `canAutostart` 守卫。
+  再加本轮现跑的一道纯函数门：`node --test crates/app/ui/test/state.test.js crates/app/ui/test/autostart-row.test.js`
+  ⇒ 50 tests / 0 fail，其中 `offersAutostart：桌面三平台给这行开关，android 与还没拿到平台时不给`
+  与 `autostart-row.test.js`（那一行挂在 `v-if="canAutostart"` 上、只此一个守卫）两条直接把「白名单被写反」钉死。
+  ⇒ 手机 0 + 桌面那行在场（AX 面）+ 判据不反（门）= 这格按判据成立；
+  **桌面当前载体上的 DOM 级在场仍未复量**，那一半归 U136（仍环境阻塞），别让这格的 PASS 替 U136 作证。
   口径：托盘、「关窗即隐藏」、`oschat://` 深链**不是界面元素**，不在这一格的判据里
   （「关窗」在 `crates/app/ui/src/` 里 0 命中，拿它当 DOM 判据是不可证伪的）；
   那三条各有自己的门：U100–U107、U113–U120 与 `desktop_bundle.sh`。
@@ -754,8 +788,35 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
   且要先分清是「策略写窄了」还是「产物里新增了一份内联脚本/远程源」——前者改策略，
   后者是新增面必须显式登记，不能靠放开 `'unsafe-inline'` 蒙过去。
 
-- [ ] **U133 Android WebView 的 CSP 不白屏、零 violation** — **待跑**（与 U121–U126 同一发载体，解锁后一起跑）
-  前置：这一格要**新编**的 APK——当前在装的那份（2026-10-19 17:20）编于 M4m 之前，机上那份根本没有这条头。
+- [x] **U133 Android WebView 的 CSP 不白屏、零 violation** — **PASS（2026-10-21，载体 debug APK sha256 前 8 `1e238ef4`，11:44 编、14:37:28 装机）**
+  前置已满足：这一格要的是 M4m 之后**新编**的 APK，本轮装的就是那一发（旧登记留在下面当过程）。
+  取法：`pidof com.oschat.app`=8335 → `webview_devtools_remote_8335` → `adb forward tcp:9222 localabstract:…`
+  → `Runtime.enable` + `Log.enable` + `Network.enable` + `Page.enable` → **订阅到位后** `Page.reload`、等 6s →
+  点 `button.gear` 开设置浮层 → 读回。页内表达式全 es2018（跑完摘 forward）。
+  挂载半截（与 U121 同一次读数）：`rootChildren=1`、`typeof window.__oschatShare`='function' ⇒ 不白屏。
+  样式在场半截：`button.gear` 的 computed = `32px x 32px radius=8px bg=rgba(255,255,255,0.12)`、
+  `body` 的 font-family 是 glass.css 里那一串 ⇒ **外链样式表在这条头下照常生效**；
+  设置浮层 `.overlay.panel`=1。
+  零 violation 半截：这一趟 `Log.entryAdded` **0 条**、`Runtime.consoleAPICalled` **0 条**。
+  **这条 0 单独不构成判据**（事件通道若根本没接上，永远读到 0），所以加了一发正控制，同一次连接里跑：
+  ① 页内注入 `<style>#csp-probe{width:444px}</style>` → computed 宽度停在 **200px**（内联样式表被拦），
+  而随后 `el.style.setProperty('width','333px')` → **333px**（CSSOM 那条路通，界面自己的写路正是这条路）；
+  ② `fetch('https://example.invalid/…')` → `Failed to fetch`。
+  这两发打出 3 条 `Log.entryAdded`，**其中两条就是本档要的判据形状**：
+  `[error/security] Refused to apply inline style because it violates the following Content Security Policy directive: "style-src 'self'". Either the 'unsafe-inline' keyword, a hash ('sha256-…`
+  与
+  `[error/security] Refused to connect to 'https://example.invalid/…' because it violates the following Content Security Policy directive: "connect-src 'self' ipc: http://ipc.localhost"`（第 3 条是同一件事的 `[error/javascript]` 复述）。
+  ⇒ 三件事一起被钉住：**事件通道能作证**、**这条头确实贴在这发载体上**、
+  **机上生效的策略串就是 `tauri.conf.json:34` 那一串**（`connect-src` 里带着 `ipc: http://ipc.localhost` 这两格，
+  是 M4m 收紧后独有的形状）。静态面另有一读：`unzip -p <APK> lib/arm64-v8a/libapp.so | grep -aoF "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"` 命中 **1**。
+  两面差异那半截的读数：`location.href` = `http://tauri.localhost/`；`Network.responseReceived` 在这台 WebView 上
+  **一条都没有**（0 responses，含 reload 那一趟），所以「响应头里有没有这条头」走不了 Network 面，
+  上面那两条 violation 文本里的策略串才是这发载体的取值证据。
+  `cspMeta` 读回 **null**（页内没有 `<meta http-equiv>`，与桌面那面同为响应头/注入路，不作为判据）。
+  关于 `canUseCustomProtocol = osName !== 'android'` 那条退路：**本轮没有读到它的 console.warn**
+  （0 条 console 事件），也没有 `Refused to fetch …ipc.localhost`——手机这面的 IPC 走的是 `window.ipc.postMessage`，
+  在这条 `connect-src` 下不需要放行任何一条 fetch。
+  前置原句（保留）：这一格要**新编**的 APK——当时在装的那份（2026-10-19 17:20）编于 M4m 之前，机上那份根本没有这条头。
   操作：解锁手机 → `bash scripts/m3/android_apk.sh`（② 里就含 CSP 判据）→ 装机 →
   按 §8 那条「界面半截走 CDP」的路子拿 webview（`pidof com.oschat.app` → `webview_devtools_remote_<pid>` →
   `adb forward tcp:9222 localabstract:<sock>`，照 [scripts/m3/narrow_viewport.sh:60-75](../../scripts/m3/narrow_viewport.sh#L60)；
@@ -927,7 +988,7 @@ RED 读数 `自启行还在 joined 分支里面——未入网那一屏开不了
 | U135 / U136 界面半截 | 环境阻塞（屏锁），载体（18:38:25）与探针都已在位 | 屏解后按 §10.3 与 §10.4 那两条同场跑完 |
 | ~~`开机自启` 那一行只在已入网分支里~~ | **已在 M4r 修掉（§10.4）**，登记时那句「它不完全是同一件事」按 `dto.rs:115` 读实后更正 | — |
 | `circle_status` 那条 IPC 本身失败时（`state.booted` 起不来），平台串仍是空 ⇒ `data-platform` 落到 `'unknown'`、自启行不出现 | 不是本轮缺陷：`circle_status` 在生产里恒回 `Ok`（`commands.rs:163`），只有 IPC 层断（命令没登记、序列化失败、锁中毒致 panic）才会走到这一支，而命令登记表那一条已由 M4o 的交叉门钉住 | 若哪天真要「hub 全断也要说得出平台」，那是给平台串单开一条命令的活，先改口径再动界面 |
-| U133 / U123–U125 / U127–U131 | 手机面（华为 CDY-AN00 未上线） | 设备回到网内与 U121–U126 同批跑 |
+| U133 / U123–U125 / U127–U131 | 手机面（华为 CDY-AN00 未上线） | **2026-10-21 拆开**：U125、U133 这两格已在本档判 PASS（不需要对端）；U123/U124 与 U127–U131 仍不结，但**阻塞项换了**——设备已上线、TCP 出口也通了，卡的是「两端不在同一个圈子」这个夹具态（§19.2），要把两端收进同一圈才跑得动 |
 
 ## 11. M4s 续段：easytier 钉版漂移门 + 例行升级探针（主 spec §9 第一行落地）
 
@@ -2000,8 +2061,101 @@ JNI 22 绿、`/index.html` 6 绿、载体指纹 1/0 → `gate-exit=1`。
 | 一格 | 现状 | 何时结 |
 | --- | --- | --- |
 | §15.4 **U144**（改判：**半结**） | 那句「release 与桌面没有能判红的产物级判据」不再成立：文案面在 strip 之后仍可取，三枚载体各判过红与绿（§18.2 / §18.3），且判据单源上三门。U144 剩下的那半截是地板的性质——**它只在一批动了用户可见文案时才前进**：连着几批不动文案，`FP_BATCH` 不变，门就只守「不早于上一次文案改动」这一条下界 | 若要把地板变成「每批必进」，得给每批找一个非文案的稳定字节差（那基本等于回到符号面，而符号面 release 恒红）。**裁决已下：认这条下界**，口径写在 §1 判定工具那节末尾；真出现「载体旧但三门全绿」的读数时，说明这条下界不够，那时再开这一格 |
-| §16.5 / §17.5「本轮没有任何载体重编」（**结案半截**） | 重编那半截已结：三枚盘上载体各一发合法重编、三门全绿、包内字节经文案面判过，U141 + U145 现在**在盘上**。**未结的是装机 / 重启腿**：`adb devices` 仍 0（#286 整档待跑），桌面在跑的那个实例仍是重编前起的（本轮未擅自退掉用户的 app） | 手机接上跑 U121–U126；用户许可后退出旧实例 → `open` 新 `.app` → 走一次发/收文件 |
+| §16.5 / §17.5「本轮没有任何载体重编」（**结案半截**） | 重编那半截已结：三枚盘上载体各一发合法重编、三门全绿、包内字节经文案面判过，U141 + U145 现在**在盘上**。**未结的是装机 / 重启腿**：`adb devices` 仍 0（#286 整档待跑），桌面在跑的那个实例仍是重编前起的（本轮未擅自退掉用户的 app） | **2026-10-21 装机腿已结**（§19：debug APK 已装、`lastUpdateTime` 变今天、四格在无对端的前提下判过）；**桌面重启腿仍未结**——在跑的仍是 10-20 18:40 那一发，且 U127–U131 要的桌面侧两行是 `info!`（§8.0 前置 2），换 `.app` 不够、得另起 debug 那一发 |
 | 改文案会把门判红 | 这是特性不是 bug：若有人改了 `DIRECT_CORRUPT` 的字面而没换 `FP_BATCH`，release / 桌面 / debug 三扇门同时红，报的是「载体里没有本批文案」。那一次红要求做一次决定——要么把新串写进判据，要么承认这条文案不该动 | 每次动用户可见文案的那一档，顺手换 `FP_BATCH` 并记一行「为什么这条串代表这一批」 |
 | 新判据没有独立单测 | 四条出口是本轮手工实跑的（§18.1 那张表）。仓里的先例是 `.mjs` 判据配 node 单测（`crates/app/ui/test/*.test.js`），**shell 判据一直没有这层**；这条判据能不能判红，目前靠 §18.2 那发等长变异复现（可随时重跑）撑着 | 若再有 shell 判据要长期守着，值得给 `scripts/` 立一门离线自测；本轮不开这个面 |
 | 编号「断言 5」在两扇门里不是同一个序列 | 共用文件里那条叫断言 5，是为了避开 `android_apk.sh` 自己已有的断言 3（权限集 / service / intent-filter）与断言 4（durability 符号面）。**注意 release 门里的「断言 3 / 断言 4」是 spec §6.2 的条目号**（签名指纹、两份 manifest 都要指名），与门内序号撞名——读的时候别当成同一条轴 | 三门若合并成一份判据清单再统一理号；现在动它只是 churn，且改注释里的 spec 引用会断掉溯源 |
 | 两条臂的理由命名空间不一致 | 从 §17.5 带过来，本轮未动（本轮没碰 Rust） | 同 §17.5 那一行 |
+
+## 19. M4i-C 装机腿 + 无对端也能判的那四格——顺带把 `no-overlay-route` 钉回夹具态，不是代码缺陷
+
+设备 14:37 接上（华为 CDY-AN00，配对名 `dev-1`；adb 序列号这类硬件 ID 不进档）。本轮**没有 `.rs` 改动**，只做装机与真机读数，
+所以 §18.4 那两扇门不需要重跑（它们判的最终字节这一发一字未动）。
+
+### 19.0 载体身份（装机腿，§8.0 前置 1 结掉）
+
+- 装的是 §18.3 那一发 debug APK：盘上文件 sha256 前 8 **`1e238ef4`**、`1290853436` 字节、构建时间 10-21 11:44。
+- `adb install -r -t -g` → `Success`；`dumpsys package com.oschat.app` 的 `lastUpdateTime=2026-10-21 14:37:28`
+  ⇒ §8.0 前置 1 那条「`lastUpdateTime` 变今天」成立（10-20 那一发 `874fb237` 已被覆盖）。
+- 外网前置（§8.0 前置 3）**本轮没有做也过得去**：没开热点，两端各自对 hub 有真连接——
+  手机 `ss -tn` 有一条到 `47.98.111.161:443` 的 ESTABLISHED（另有一条卡在 `SYN-SENT` 的 `:11010`，
+  即 Karing/家用 Wi-Fi 那侧非 443 出不了门，与 §11 那条口径一致），Mac `lsof -nP -iTCP` 同一条 `:443` 也在。
+  ⇒ 「手机这轮不在网里」这句旧登记**作废**，阻塞项换了（§19.2）。
+
+### 19.1 逐格读数（四格判了，两格改判）
+
+| 格 | 判定 | 这一发的读数 |
+| --- | --- | --- |
+| U121 挂载 | **PASS（新载体复量）** | `Page.reload` + 6s 后 `rootChildren=1`、`typeof window.__oschatShare`='function' |
+| U122 入圈与在线态 | **改判：待跑（夹具不成立）** | 两条「连上圈子」文案零命中、顶栏「圈子在线」在场，但 `在线 0/0` 且环上唯一一枚是 `dev-node lan offline friend` ⇒ 这正是本格判据自己规定的「ring 空、要分开记」那一站，所以判不了而不是判红 |
+| U123 / U124 收发两格 | **仍不结，阻塞项换了** | 旧根因（Wi-Fi 封 TCP）已不成立（§19.0）；现在缺的是**同一圈里的对端**，与 U122 同一条 |
+| U125 分享弹层 | **PASS（两腿各一发）** | 冷：scrim=1 panel=1 哨兵在场 按钮 `["取消"]`；热：`delivered to currently running top-most instance`、scrim=1 panel=1、新哨兵在场**且旧哨兵已从 DOM 消失**；logcat 两条 `oschat-share: share intake files=0 bytes=0`（pid 9839） |
+| U126 桌面专属入口 | **PASS（手机半截复量）** | 齿轮点开 `.overlay.panel`=1，行是 显示名/主机名/虚 IP/匹配码(脱敏)/版本，「开机自启」计数 **0**；对照组的取法本轮更正为 **AX 面 U105 那一发 + `node --test` 50/0**，桌面 DOM 级在场仍归 U136 |
+| U133 Android CSP | **PASS（首次判定）** | 见 §9 那格正文：挂载 + 外链样式生效 + 零 violation，且**同一发连接里用两发自造 violation 证明事件通道能作证**；静态面 `libapp.so` 里那条策略串命中 1 |
+| U127–U131 C1 门 | **仍待跑** | 需要「一个能踢人的圈主 + 一个在线受害者」，本轮装完就撞在夹具上；另外 §8.0 前置 2（桌面 debug 构建）本轮也没满足——桌面在跑的是 10-20 18:40 的 **release** `.app`（pid 81704） |
+
+### 19.2 `no-overlay-route` + `在线 0/0` 的根因：两端各自在一个圈里（四步，全是本轮现跑）
+
+这一步值得单独写，因为这俩读数凑在一起**长得完全像缺陷**（手机每 ~20s 打一次 `NoOverlayRoute`，
+看起来像装配或路由出了问题），而真实原因是**服务端上根本只有一个设备在圈里**。
+
+1. **界面半截**：CDP `body.innerText` = `在线 0/0`；`[class*=dev-node]` 只有一枚，class `dev-node lan offline friend`
+   （局域网好友、离线）。圈友 0 不是被过滤掉了——`peers_dto`（[crates/app/src/dto.rs:59](../../crates/app/src/dto.rs#L59)）
+   把每一行都映射出去、只排序不筛，所以 `0/0` 说的是 `engine.peers()` 这个数组**本来就是空的**。
+2. **日志半截**：`logcat` 里手机在**反复拨号** `dial dev-2: unreachable: no-overlay-route` / `dial dev-3: …`，
+   两条 `osnet::error: dataplane upstream error: NoOverlayRoute`。⇒ roster 里确实有 dev-2 / dev-3 这两行，
+   但它们**不在 overlay 上**（设备早就不在了，行还留在服务端）。
+3. **盘上半截**（只取键、逐键加盐哈希，整份没看过也没落档）：
+   `hostname` 与 `virtual_ipv4` 两端**同**（都是 `dev-1` / `10.77.0.2`），
+   而 `network_name` 与 `secret` 两端**异**（加盐哈希前缀：手机圈 `1cc8fb06`、Mac 圈 `bcfeaac1`）。
+   ⇒ 这一轮**任何按 hostname 或虚 IP 的读数都不带区分力**，只有 network_name/secret 能分开两端。
+4. **服务端半截**（`intro.sqlite` 以 `mode=ro` 打开、只 SELECT，圈名一律换成同一个当日盐的哈希前缀）：
+   共 11 个圈、26 行 devices。与本会话有关的两条是——
+   `1cc8fb06`：`roster_v=9 code_state=active`，成员 `dev-1 华为手机`（seen 10-21 07:07 UTC，就是当下的心跳）、
+   `dev-2 probe-mac`（seen **10-19 04:38**）、`dev-3 probe-mac`（seen **10-19 07:17**）；
+   `bcfeaac1`：`roster_v=1 code_state=active`，成员只有 `dev-1 mac-host`（seen 10-21 07:07）。
+   ⇒ 两端**各自是自己圈里的独苗**，且**两端的心跳/轮询都是活的**（seen 就在几分钟内）。
+   手机那圈里那两行 `probe-mac` 是 10-19 两轮探针留下的**幽灵行**，正是第 2 步那两条拨号的目标。
+
+**结论**：`no-overlay-route` 在这里是**正确行为**——roster 说有你就要拨，拨不通就照实说；
+`在线 0/0` 也是**正确读数**——overlay 上确实没有别的成员。两件事合起来把 U122/U123/U124/U127–U131
+一起挡在了**夹具态**上，而不是挡在代码上。这一格按本档口径记 **待跑（≠ PASS ≠ FAIL）**。
+
+顺带一条**必须留下的告警**：那两个幽灵行使手机所在圈永远有两条拨不通的行。
+若走「Mac 加入手机那个圈」这条路，环上一开始就会挂着两枚离线节点，U122 的判据（「环上能看到另一台设备节点」）
+仍会满足，但 U128 那条「banner 出现」的等待窗口里会混进无关的 `dial dev-N unreachable` 日志——
+**读数时要把幽灵行的拨号噪声与受害者分开**，否则会把夹具的脏当成产品的红。
+
+### 19.3 收圈这一步为什么不自己动手，以及两条可选路
+
+要把 U122/U123/U124 与 U127–U131 跑起来，必须让两端进同一个圈。这需要**在用户的两台真设备上做退圈 + 入圈**，
+而本档 §8.0 与 §18.5 已经把桌面重启写成要授权的一件事；退圈还有一层不可逆：
+owner 退圈是**整圈删除**（`crates/intro-svc/src/db.rs:138` 那段口径：owner 退圈删 devices + circles），
+烧掉的匹配码是一次性的（`code_state` 兑换即 `used`）。所以本轮**只登记、不代做**，两条路各写清代价：
+
+| 路 | 做法 | 代价 / 后果 |
+| --- | --- | --- |
+| A：Mac 进手机的圈 | 手机（圈主）现刷一发匹配码 → Mac 先退自己的圈（`bcfeaac1` 整圈删）→ 输码入圈 | 手机那圈**保留**，但环上带两枚 10-19 的 `probe-mac` 幽灵（见 §19.2 告警）；Mac 这一发把 `dev-1 mac-host` 的行连同它自己的圈一起删掉 |
+| B：手机进 Mac 的圈 | 手机先退自己的圈（`1cc8fb06` 是圈主 ⇒ **整圈删**，含那两行幽灵）→ Mac 刷一发匹配码 → 手机输码入圈 | 得到的圈**干净**（只有 mac-host + 华为手机）；代价是手机那个 roster_v=9 的圈和它的历史行没了——圈里没有消息数据（消息在各端本地 sqlite），删的是服务端名单 |
+
+两条路之外还有一件共同前置：**桌面得换到 debug 那一发**才能读 U129/U130 要的 `info!` 两行
+（`supervisor.rs:204` / `:562`；§8.0 前置 2 已写明 release 结构性跑不了）。
+U127/U128 与 U131 在 release 上仍可跑，但那样这五格会**裂成两批读数**，不如一批跑完。
+
+### 19.4 本轮踩出来的四条取证口径（下次别再踩）
+
+1. **隐式 SEND 在这台华为上会被别的 App 抢走**：`am start -f 0x10000000 -a android.intent.action.SEND …`
+   实测把 `com.tencent.mm/…SimpleLoginUI` 顶到前台、oschat 侧 `.scrim--share`=0——那是**假红**。
+   这一格的 intent 必须**指名组件**：`am start -n com.oschat.app/.MainActivity -a android.intent.action.SEND
+   -t 'text/plain' -e android.intent.extra.TEXT '<哨兵>'`。
+2. **`Network.responseReceived` 在这台 WebView 上 0 条**（含 `Page.reload` 那一趟），
+   所以「这条 CSP 头在不在」走不了响应头面；能取值的是**violation 文本里被浏览器原样引用的策略串**
+   （`connect-src 'self' ipc: http://ipc.localhost` 这两格是 M4m 收紧后才有的形状），静态面另有一发 `grep -aoF`。
+3. **「零 violation」必须配正控制**：`Log`/`Runtime` 两条事件流读到 0 有两种成因——真没有、或通道根本没接上。
+   本轮的自造违规（注入 `<style>` 与一条跨源 `fetch`）在同一发连接里打出 3 条 `Log.entryAdded`，
+   才让那个 0 成了判据。**顺手还量到两面差异**：`<style>` 被拦（computed 停在 200px）而
+   `el.style.setProperty` 放行（333px）——界面自己的样式写路正是后者，所以这条头拦不到产品要用的路。
+4. **`run-as` 的手机配置在 `./oschat.toml`，不在 `./files/`**：本轮第一发按 `files/oschat.toml` 去 cat，
+   `files/` 里只有 `profileInstalled` ⇒ cat 的是**空输入**，哈希两端一样、差点把「两端同圈」当成结论。
+   改 `run-as com.oschat.app find . -maxdepth 3 -name oschat.toml` 先定位，再逐键取值做等值比对。
+
