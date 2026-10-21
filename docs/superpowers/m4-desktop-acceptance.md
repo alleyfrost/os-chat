@@ -2638,11 +2638,12 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
 ### 22.6 卫生与收尾状态
 
 匹配码本轮**没有再被读出来过**：CDP dump 那次（17:3x）里回显过一枚活的六位数，没落档、没进日志、没进这节；
-`adb forward tcp:9222` **仍挂着**（下次用之前先 `adb forward --remove-all`，
-[[reference-device-probe-hygiene]] 那条「挂着旧 socket 会取出过期 target」）。
+`adb forward tcp:9222` **本轮收尾已清**（`adb forward --remove-all` 后 `adb forward --list` 回空 = 只有一行 `\n`，17:49 复量）——
+下一轮要接 CDP 得重新 `adb forward`，别照着旧 socket 找 target（[[reference-device-probe-hygiene]] 那条「挂着旧 socket 会取出过期 target」）。
 两端现态：同一个圈 `oschat-62c0d76d`，手机 `dev-1` 圈主、桌面 `dev-2`（`Mac-host`，pid 37315）**在线**，
 手机侧 RTT 26–32 ms；桌面日志里「桌面通知未起来」0 次（这一条按 §22.2 不算证据）。
-**这台机器现在屏锁**（`locked=1`，17:41/17:42 两次同读数），下一轮任何通知格都得先解锁再开跑。
+**这台机器收尾时仍屏锁**（`locked=1`，17:41/17:42 两次同读数，落档前 17:49 复量仍 `locked=1 onConsole=1`），
+下一轮任何通知格都得先解锁再开跑。
 
 **M4i 这一档至此的账**：U103 结掉（PASS）；U104 环境阻塞（不占 PASS/FAIL）；
 剩 U137（要上游发新 tag，§11.5 登着）、U105 那半截「下次登录真自启」（要注销/重启登录会话）、
