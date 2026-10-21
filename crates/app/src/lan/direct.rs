@@ -1,8 +1,11 @@
 //! LAN 直连：绕圈子的唯一不可信入口，一切入站先过确认门（spec §5.2）。
 //!
-//! 连接序列 hello → msg(+字节体) → ack（终结回答）。发送侧四条固定文案对应四个失败面
-//! （不可达 / 拒绝或超时 / 协议谈不拢 / 本地前置校验不过）。服务端确认窗用 one-shot
-//! `tokio::time::timeout`——没有周期定时器，每条连接的寿命由帧与决策推动。
+//! 连接序列 hello → msg(+字节体) → ack（终结回答）。发送侧的固定文案一一对应失败面
+//! （不可达 / 拒绝或超时 / 对方拒收的理由 / 协议谈不拢 / 本地前置校验不过）。拒收理由走 ack 帧
+//! 的 `why` 类别（U145）：线上跑的是**类别**，人话由本机文案表生成——收件侧不把原始 io 错误
+//! 发出去，发送侧也不把对端递来的任何文字显示出来。
+//! 服务端确认窗用 one-shot `tokio::time::timeout`——没有周期定时器，
+//! 每条连接的寿命由帧与决策推动。
 
 use std::collections::HashMap;
 use std::io::Write as _; // std File 的 write_all（tokio 流走 AsyncWriteExt，两颗 trait 不同路）
@@ -19,7 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, oneshot};
 use tokio::time::timeout;
 
-use super::proto::{self, LanFrame, PROTO_V1};
+use super::proto::{self, AckWhy, LanFrame, PROTO_V1};
 use super::{InviteMeta, LanEvent, PendingMeta};
 use crate::state::lock;
 
@@ -27,6 +30,11 @@ use crate::state::lock;
 pub const DIRECT_UNREACHABLE: &str =
     "对方设备当前不可达（离线或局域网端口被拦），请让对方保持程序打开后重试";
 pub const DIRECT_DECLINED: &str = "对方拒绝接收，或在确认等待里超时";
+/// U145：拒收理由三档，各自对应发送侧**下一步不同的动作**——重发 / 让对方腾磁盘 / 重试连接。
+/// 「对方点了拒绝」与「对方没来得及点」合并在 `DIRECT_DECLINED` 里，是确认门要留给收件人的隐私。
+pub const DIRECT_CORRUPT: &str = "文件在传输途中损坏，对方已拒收——请重新发送";
+pub const DIRECT_STORAGE: &str = "对方本机存不下这个文件（磁盘已满或目录没有权限），未接收";
+pub const DIRECT_INTERRUPTED: &str = "传输中断，对方没有收全，未接收——请重试";
 pub const DIRECT_PROTO: &str = "对方程序版本过旧，谈不拢局域网直连协议";
 pub const DIRECT_BAD_ID: &str = "消息标识不合法，未能发送";
 pub const DIRECT_NO_FILE: &str = "源文件读不到（已被删除或没有权限），请重新选择后再试";
@@ -160,8 +168,15 @@ fn ack(id: &str, ok: bool) -> LanFrame {
 }
 
 /// 拒收 ack：入站校验的每条失败路径都走这一个出口。
+/// `why=None` 用于「原因落在对面那个人身上或根本无法归因」那一档——发送侧退回合并文案。
 async fn reject<W: AsyncWrite + Unpin>(w: &mut W, id: &str) {
-    let _ = timeout(FRAME_IO, proto::write_frame(w, &ack(id, false))).await;
+    reject_with(w, id, None).await;
+}
+
+/// U145：带理由的拒收出口。线上只走 `AckWhy` 封闭枚举，绝不把本机的 io 错误原文发出去。
+async fn reject_with<W: AsyncWrite + Unpin>(w: &mut W, id: &str, why: Option<AckWhy>) {
+    let frame = LanFrame::Ack { v: PROTO_V1, id: id.to_string(), ok: false, why };
+    let _ = timeout(FRAME_IO, proto::write_frame(w, &frame)).await;
 }
 
 /// 一条入站连接的完整寿命。任何错误 debug 留痕后 return（连接随 split  halves drop 关闭）。
@@ -248,7 +263,7 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         let p = match srv.store.new_tmp(&id) {
             Ok(p) => p,
             Err(_) => {
-                reject(w, &id).await;
+                reject_with(w, &id, Some(AckWhy::Storage)).await;
                 return;
             }
         };
@@ -256,24 +271,26 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             Ok(f) => f,
             Err(_) => {
                 let _ = std::fs::remove_file(&p);
-                reject(w, &id).await;
+                reject_with(w, &id, Some(AckWhy::Storage)).await;
                 return;
             }
         };
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; CHUNK];
         let mut written: i64 = 0;
-        let mut io_ok = true;
+        // 两半分别归因（U145）：读侧断流是「这条连接没了」，写侧失败是「这台机器存不下」——
+        // 合成一个 bool 就只能对发送侧说一句含混的话，而那句话会让人去做错事。
+        let mut why: Option<AckWhy> = None;
         while written < size {
             let want = std::cmp::min(CHUNK as i64, size - written) as usize;
             match timeout(BODY_IDLE, r.read(&mut buf[..want])).await {
                 Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
-                    io_ok = false;
+                    why = Some(AckWhy::Interrupted);
                     break;
                 }
                 Ok(Ok(n)) => {
                     if f.write_all(&buf[..n]).is_err() {
-                        io_ok = false;
+                        why = Some(AckWhy::Storage);
                         break;
                     }
                     hasher.update(&buf[..n]);
@@ -281,10 +298,12 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 }
             }
         }
-        if !io_ok || written != size {
+        // 任何 break 都必然留下 written < size（增量只在写成功之后发生），所以这一格同时兜住
+        // 两半：why 有值即归因，没值（读不满却从没报错）也只能是断流。
+        if written != size {
             drop(f);
             let _ = std::fs::remove_file(&p);
-            reject(w, &id).await;
+            reject_with(w, &id, Some(why.unwrap_or(AckWhy::Interrupted))).await;
             return;
         }
         sha_hex = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -297,7 +316,7 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 tracing::debug!("局域网直连声明摘要不符，拒收");
                 let p = tmp.take().expect("刚置过 tmp");
                 let _ = std::fs::remove_file(p);
-                reject(w, &id).await;
+                reject_with(w, &id, Some(AckWhy::Corrupt)).await;
                 return;
             }
         }
@@ -320,6 +339,8 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         if let Some(p) = tmp {
             let _ = std::fs::remove_file(p);
         }
+        // 理由刻意留 `None`：用户点拒与确认窗超时合并成一句发送侧文案——
+        // 对面那个人不该知道自己「被知道了没理」（U145 裁决，spec §5.2 的隐私半）。
         reject(w, &id).await;
         return;
     }
@@ -332,13 +353,15 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         ShareItem::Known(KnownShareItem::Text { body: text_body })
     };
     let meta_json = serde_json::to_string(&meta_json).expect("ShareItem 恒可序列化");
+    // 入库这一段的失败全是 U145 的 `Storage`：用户已经点了收，剩下的每条腿都是「本机写不下去」，
+    // 说成「对方拒绝接收」会让发送侧去求一个刚刚同意了的人。
     let blob = if is_file {
         let p = tmp.expect("is_file 路径里 tmp 必已置");
         let blob = match srv.store.blob_path(&id, name.as_deref().unwrap_or("unnamed")) {
             Ok(b) => b,
             Err(_) => {
                 let _ = std::fs::remove_file(&p);
-                reject(w, &id).await;
+                reject_with(w, &id, Some(AckWhy::Storage)).await;
                 return;
             }
         };
@@ -349,12 +372,12 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         // 就会留下「行在、块没了」。源数据没落成就按既有失败路径退出：此刻还没改名、也没入库。
         if osshare::durability::sync_file(&p).is_err() {
             let _ = std::fs::remove_file(&p);
-            reject(w, &id).await;
+            reject_with(w, &id, Some(AckWhy::Storage)).await;
             return;
         }
         if std::fs::rename(&p, &blob).is_err() {
             let _ = std::fs::remove_file(&p);
-            reject(w, &id).await;
+            reject_with(w, &id, Some(AckWhy::Storage)).await;
             return;
         }
         // 目录项那一腿**不回滚**：局域网臂没有覆盖层那道 `inbox_has` 前置短路，同名重发时
@@ -362,7 +385,7 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         // 这一条判失败、字节留着：要么它本来就是现行行的文件（不是孤儿），要么留下一个
         // 「块在、行不在」的孤儿——仓里还没有 blob↔行的对账出口，这一格记在验收台账 §14.6。
         if osshare::durability::sync_dir_of(&blob).is_err() {
-            reject(w, &id).await;
+            reject_with(w, &id, Some(AckWhy::Storage)).await;
             return;
         }
         Some(blob.to_string_lossy().into_owned())
@@ -412,12 +435,12 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             if let Some(b) = &row.blob_path {
                 let _ = std::fs::remove_file(b);
             }
-            reject(w, &id).await;
+            reject_with(w, &id, Some(AckWhy::Storage)).await;
         }
     }
 }
 
-/// 客户端公共骨架：dial → hello → msg(+裸字节体) → 读 ack。错误只分四类固定文案。
+/// 客户端公共骨架：dial → hello → msg(+裸字节体) → 读 ack。错误只落在上面的固定文案表里。
 async fn client_send(
     ip: &str,
     tcp: u16,
@@ -476,7 +499,15 @@ async fn client_send(
         Ok(Err(_)) => Err(DIRECT_PROTO.to_string()),
         Ok(Ok(None)) => Err(DIRECT_PROTO.to_string()),
         Ok(Ok(Some(LanFrame::Ack { ok: true, .. }))) => Ok(()),
-        Ok(Ok(Some(LanFrame::Ack { ok: false, .. }))) => Err(DIRECT_DECLINED.to_string()),
+        // U145：对端只给类别，人话在这张表里生成——对面写什么都进不了本机的界面。
+        // `why=None`（含旧对端根本没这一格）退回合并文案，与本改动之前的字节逐字同形。
+        Ok(Ok(Some(LanFrame::Ack { ok: false, why, .. }))) => Err(match why {
+            Some(AckWhy::Corrupt) => DIRECT_CORRUPT,
+            Some(AckWhy::Storage) => DIRECT_STORAGE,
+            Some(AckWhy::Interrupted) => DIRECT_INTERRUPTED,
+            None => DIRECT_DECLINED,
+        }
+        .to_string()),
         Ok(Ok(Some(_))) => Err(DIRECT_PROTO.to_string()),
     }
 }
@@ -490,6 +521,7 @@ mod tests {
     use osshare_proto::{KnownShareItem, ShareItem};
     use std::sync::Arc;
     use std::time::Duration;
+    use tokio::net::TcpStream;
     use tokio::sync::broadcast;
 
     fn tmp_dir(tag: &str) -> std::path::PathBuf {
@@ -771,12 +803,138 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(e, super::DIRECT_DECLINED, "摘要不符要回拒收，且不许占着确认窗等用户");
+        assert_eq!(
+            e,
+            super::DIRECT_CORRUPT,
+            "摘要不符要回拒收、不许占着确认窗等用户，而且**不许冒充「对方拒绝接收」**（U145）"
+        );
         // 短窗内不该冒出 Pending：坏消息在问人之前就已经判死了
         let gate = tokio::time::timeout(Duration::from_millis(300), recv_pending(&mut rx)).await;
         assert!(gate.is_err(), "比对发生在弹窗之前，Pending 一次都不许发");
         assert!(store.inbox_get("b1").await.unwrap().is_none(), "不符的字节不许入库");
         assert!(store.take_tmp("b1").is_none(), "拒收要把 tmp 清干净");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// U145 钉（字节流断在声明长度之前）：这类拒收的原因在**连接**上，不在对面那个人身上。
+    /// 裸客户端按协议发到一半 shut_down(Write)，读回收件方那枚 ack——断言的是线上理由，
+    /// 不是内部状态：把它记成「对方拒绝接收」会让发送侧去做一件没用的事（等对方同意）。
+    #[tokio::test]
+    async fn stream_cut_short_refuses_with_interrupted_not_a_refusal() {
+        use tokio::io::AsyncWriteExt;
+        let d = tmp_dir("cut");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, _rx) = broadcast::channel(16);
+        let (_srv, port) = DirectServer::start(
+            store.clone(),
+            tx,
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let (mut r, mut w) = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap()
+            .into_split();
+        super::proto::write_frame(&mut w, &LanFrame::Hello { v: PROTO_V1, host: "cli".into(), disp: "C".into() })
+            .await
+            .unwrap();
+        super::proto::write_frame(
+            &mut w,
+            &LanFrame::Msg {
+                v: PROTO_V1,
+                id: "c1".into(),
+                kind: "file".into(),
+                body: None,
+                name: Some("half.bin".into()),
+                size: 4096,
+                sha256: None,
+            },
+        )
+        .await
+        .unwrap();
+        // 只喂 1024 字节（声明 4096）就关写半——收件方的读环必须认出「流提前没了」
+        w.write_all(&vec![7u8; 1024]).await.unwrap();
+        w.flush().await.unwrap();
+        w.shutdown().await.unwrap();
+
+        let ack = tokio::time::timeout(Duration::from_secs(3), super::proto::read_frame(&mut r))
+            .await
+            .expect("拒收 ack 要在 3s 内出现")
+            .unwrap();
+        match ack {
+            Some(LanFrame::Ack { ok: false, why, id, .. }) => {
+                assert_eq!(id, "c1");
+                assert_eq!(why, Some(super::AckWhy::Interrupted), "断流要说成断流");
+            }
+            other => panic!("断流之后收回的不是拒收 ack: {other:?}"),
+        }
+        assert!(store.inbox_get("c1").await.unwrap().is_none(), "没收全的不许入库");
+        assert!(store.take_tmp("c1").is_none(), "断流要把 tmp 清干净");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// U145 钉（收件方本机写不下去）：tmp 目录被 chmod 成只读之后，这条拒收的原因在**收件方的磁盘**上。
+    /// 记成「对方拒绝接收」是让发送侧去求一个不存在的人；正确的人话是「对方存不下」。
+    /// 只读靠 unix 权限造（仓内 config.rs / friends.rs 的既有先例同形），跑完恢复权限再删档。
+    #[tokio::test]
+    async fn unwritable_tmp_dir_refuses_with_storage_not_a_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp_dir("ro_tmp");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, _rx) = broadcast::channel(16);
+        let (_srv, port) = DirectServer::start(
+            store.clone(),
+            tx,
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let tmp = d.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let (mut r, mut w) = TcpStream::connect(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap()
+            .into_split();
+        super::proto::write_frame(&mut w, &LanFrame::Hello { v: PROTO_V1, host: "cli".into(), disp: "C".into() })
+            .await
+            .unwrap();
+        super::proto::write_frame(
+            &mut w,
+            &LanFrame::Msg {
+                v: PROTO_V1,
+                id: "s1".into(),
+                kind: "file".into(),
+                body: None,
+                name: Some("ro.bin".into()),
+                size: 10,
+                sha256: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let ack = tokio::time::timeout(Duration::from_secs(3), super::proto::read_frame(&mut r))
+            .await
+            .expect("拒收 ack 要在 3s 内出现")
+            .unwrap();
+        // 权限先恢复，别让断言失败把只读目录留在盘上
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700));
+        match ack {
+            Some(LanFrame::Ack { ok: false, why, id, .. }) => {
+                assert_eq!(id, "s1");
+                assert_eq!(why, Some(super::AckWhy::Storage), "写不下去要说成存储，不许记成对面按了拒绝");
+            }
+            other => panic!("建 tmp 失败之后收回的不是拒收 ack: {other:?}"),
+        }
         std::fs::remove_dir_all(&d).ok();
     }
 
