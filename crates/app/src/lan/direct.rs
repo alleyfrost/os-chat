@@ -116,8 +116,10 @@ impl DirectServer {
         ack_to: Duration,
     ) -> Result<(), String> {
         Store::check_id(&id).map_err(|_| DIRECT_BAD_ID.to_string())?;
-        let md = std::fs::metadata(&path).map_err(|_| DIRECT_NO_FILE.to_string())?;
-        let size = md.len() as i64;
+        // U141：入队即哈希——size 与 sha 来自同一次流式读（口径同覆盖层 `Job::file`），
+        // 声明先于字节到达，收件方才有「比对」这回事。整读一遍的代价记在验收台账。
+        let (len, sha256) = osshare::hash_file(&path).await.map_err(|_| DIRECT_NO_FILE.to_string())?;
+        let size = len as i64;
         if size <= 0 || size > MAX_BODY {
             return Err(DIRECT_NO_FILE.to_string());
         }
@@ -128,7 +130,7 @@ impl DirectServer {
             body: None,
             name: Some(name),
             size,
-            sha256: None,
+            sha256: Some(sha256),
         };
         client_send(ip, tcp, ident, msg, Some(path), ack_to).await
     }
@@ -190,14 +192,14 @@ async fn handle(srv: Arc<DirectServer>, stream: TcpStream) {
             let _ = srv.tx.send(LanEvent::Invite(InviteMeta { host, disp, network_name, code }));
             let _ = timeout(FRAME_IO, proto::write_frame(&mut w, &ack("", true))).await;
         }
-        LanFrame::Msg { v, id, kind, body, name, size, .. } if v == PROTO_V1 => {
-            ingest(&srv, &mut r, &mut w, hello, id, kind, body, name, size).await;
+        LanFrame::Msg { v, id, kind, body, name, size, sha256 } if v == PROTO_V1 => {
+            ingest(&srv, &mut r, &mut w, hello, id, kind, body, name, size, sha256).await;
         }
         _ => {}
     }
 }
 
-/// 确认门全流程：校验 → 字节体落 tmp → Pending 事件 → 等决策 → 入库或清理 → ack。
+/// 确认门全流程：校验 → 字节体落 tmp → 比对声明摘要 → Pending 事件 → 等决策 → 入库或清理 → ack。
 #[allow(clippy::too_many_arguments)]
 async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     srv: &DirectServer,
@@ -209,6 +211,7 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     body: Option<String>,
     name: Option<String>,
     size: i64,
+    declared: Option<String>,
 ) {
     let is_file = kind == "file";
     if kind != "text" && !is_file {
@@ -286,6 +289,18 @@ async fn ingest<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         }
         sha_hex = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
         tmp = Some(p);
+        // U141：比对声明摘要，位置在弹窗**之前**——坏字节不该先占用用户 60 秒的注意力再被拒。
+        // 严格相等、不做大小写归一（与覆盖层 server.rs 的 `got != want_sha` 同一口径；两侧都出自
+        // 同一套 hex 生成）。`declared` 为 None = 旧对端没声明 → 原样放行，存自证摘要。
+        if let Some(want) = declared.as_deref() {
+            if want != sha_hex {
+                tracing::debug!("局域网直连声明摘要不符，拒收");
+                let p = tmp.take().expect("刚置过 tmp");
+                let _ = std::fs::remove_file(p);
+                reject(w, &id).await;
+                return;
+            }
+        }
     }
 
     // 确认门：oneshot 送达处理任务；超时壳自清（之后的 decide 无主返回 false）
@@ -469,6 +484,7 @@ async fn client_send(
 #[cfg(test)]
 mod tests {
     use super::DirectServer;
+    use super::{client_send, LanFrame, PROTO_V1};
     use crate::lan::{LanEvent, PendingMeta};
     use osshare::store::{InboxRow, Opened, Store};
     use osshare_proto::{KnownShareItem, ShareItem};
@@ -659,6 +675,172 @@ mod tests {
         }
         // tmp 槽被 rename 消费，不留残留
         assert!(store.take_tmp("f1").is_none());
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// U141 钉（发送侧）：`send_file` 必须真的把源文件摘要声明在帧里。
+    /// 这里不起收件服务，直接拿一枚裸监听口读前两帧——断言的是发出去的字节，
+    /// 不是任何内部状态：收件方比对得再对，发送侧填了 `None` 就全是空谈。
+    #[tokio::test]
+    async fn send_file_declares_source_sha_on_the_wire() {
+        let d = tmp_dir("declare");
+        let bytes: Vec<u8> = (0..4096).map(|i| ((i as u64 * 31 + 7) % 251) as u8).collect();
+        let src = d.join("w.bin");
+        std::fs::write(&src, &bytes).unwrap();
+        let want = sha_hex(&bytes);
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let probe = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let hello = super::proto::read_frame(&mut s).await.unwrap();
+            let msg = super::proto::read_frame(&mut s).await.unwrap();
+            // 假对端按协议终结回答，让发送侧走完整条腿（否则断言的是一半截流上的帧）
+            let _ = super::proto::write_frame(
+                &mut s,
+                &LanFrame::Ack { v: PROTO_V1, id: "w1".into(), ok: true },
+            )
+            .await;
+            (hello, msg)
+        });
+
+        DirectServer::send_file(
+            "127.0.0.1",
+            port,
+            ("cli".into(), "C".into()),
+            "w1".into(),
+            src,
+            "w.bin".into(),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        let (hello, msg) = probe.await.unwrap();
+        assert!(matches!(hello, Some(LanFrame::Hello { .. })), "首帧仍是 hello");
+        match msg {
+            Some(LanFrame::Msg { id, kind, size, sha256, name, .. }) => {
+                assert_eq!(id, "w1");
+                assert_eq!(kind, "file");
+                assert_eq!(name.as_deref(), Some("w.bin"));
+                assert_eq!(size, 4096, "声明的 length 要与源文件一致");
+                assert_eq!(sha256.as_deref(), Some(want.as_str()), "帧里要带源文件的摘要");
+            }
+            other => panic!("第二帧不是文件 Msg: {other:?}"),
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// U141 钉（收件侧）：声明摘要与实收字节不符 → 在确认门**之前**判死。
+    /// 三条都得成立：不发 Pending（用户不该被问「要不要收一条已经坏的消息」）、不入库、
+    /// tmp 不留残留。发送侧看到的是拒收文案，不是超时。
+    #[tokio::test]
+    async fn declared_sha_mismatch_rejects_before_the_confirm_gate() {
+        let d = tmp_dir("sha_bad");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, mut rx) = broadcast::channel(16);
+        let (_srv, port) = DirectServer::start(
+            store.clone(),
+            tx,
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let bytes: Vec<u8> = (0..8192).map(|i| (i % 251) as u8).collect();
+        let src = d.join("bad.bin");
+        std::fs::write(&src, &bytes).unwrap();
+        let wrong = sha_hex(b"another payload entirely, not the source");
+
+        let e = client_send(
+            "127.0.0.1",
+            port,
+            ("cli".into(), "C".into()),
+            LanFrame::Msg {
+                v: PROTO_V1,
+                id: "b1".into(),
+                kind: "file".into(),
+                body: None,
+                name: Some("bad.bin".into()),
+                size: bytes.len() as i64,
+                sha256: Some(wrong),
+            },
+            Some(src),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e, super::DIRECT_DECLINED, "摘要不符要回拒收，且不许占着确认窗等用户");
+        // 短窗内不该冒出 Pending：坏消息在问人之前就已经判死了
+        let gate = tokio::time::timeout(Duration::from_millis(300), recv_pending(&mut rx)).await;
+        assert!(gate.is_err(), "比对发生在弹窗之前，Pending 一次都不许发");
+        assert!(store.inbox_get("b1").await.unwrap().is_none(), "不符的字节不许入库");
+        assert!(store.take_tmp("b1").is_none(), "拒收要把 tmp 清干净");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// U141 钉（兼容腿）：旧对端不声明摘要（帧里 `None`）→ 收件方退回原来的自证行为：
+    /// 照样弹窗、照样入库，存的 sha 就是我对自己收到的字节算的那一份。
+    /// 这条是给比对逻辑上的反向锁——顺手把「没声明」当「声明错了」判死，就是升级即断流。
+    #[tokio::test]
+    async fn undeclared_sha_still_ingests_self_attested() {
+        let d = tmp_dir("sha_none");
+        let Opened { store, .. } = Store::open(&d).await.unwrap();
+        let store = Arc::new(store);
+        let (tx, mut rx) = broadcast::channel(16);
+        let (srv, port) = DirectServer::start(
+            store.clone(),
+            tx.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let bytes: Vec<u8> = (0..6000).map(|i| ((i as u64 * 13 + 5) % 251) as u8).collect();
+        let src = d.join("old.bin");
+        std::fs::write(&src, &bytes).unwrap();
+        let want = sha_hex(&bytes);
+
+        let send = tokio::spawn(async move {
+            client_send(
+                "127.0.0.1",
+                port,
+                ("old".into(), "O".into()),
+                LanFrame::Msg {
+                    v: PROTO_V1,
+                    id: "n1".into(),
+                    kind: "file".into(),
+                    body: None,
+                    name: Some("old.bin".into()),
+                    size: 6000,
+                    sha256: None,
+                },
+                Some(src),
+                Duration::from_secs(10),
+            )
+            .await
+        });
+        let pend = tokio::time::timeout(Duration::from_secs(2), recv_pending(&mut rx))
+            .await
+            .unwrap();
+        assert_eq!(pend.id, "n1", "没声明也要照常弹窗");
+        assert!(srv.decide("n1", true));
+        send.await.unwrap().unwrap();
+
+        let row = tokio::time::timeout(Duration::from_secs(2), recv_inbox(&mut rx))
+            .await
+            .unwrap();
+        let meta: ShareItem = serde_json::from_str(&row.meta_json).unwrap();
+        match meta {
+            ShareItem::Known(KnownShareItem::File { sha256, size, .. }) => {
+                assert_eq!(sha256, want, "旧对端的行仍存自证摘要（收件方自己算的那份）");
+                assert_eq!(size, 6000);
+            }
+            other => panic!("file 行落成了别的 meta: {other:?}"),
+        }
+        assert!(store.take_tmp("n1").is_none());
         std::fs::remove_dir_all(&d).ok();
     }
 
