@@ -48,6 +48,10 @@ cd "$(dirname "$0")/../.."
 
 step() { echo; echo "== $*"; }
 
+# 载体新鲜度的字节面判据：与两扇 APK 门共用同一份判据（同一件事在三个载体上写三遍必然漂）。
+# 本门已经在 `cd …/../..` 之后跑，所以按仓库根相对路径 source。
+source scripts/common/carrier_fingerprint.sh
+
 step "① cargo test -p app --lib + workspace 全目标 clippy"
 cargo test -p app --lib
 # clippy 的口径必须是 --all-targets：只跑 `cargo clippy --workspace` 看不见任何测试目标。
@@ -159,6 +163,9 @@ assert_bundle_shape() {
   HITS=$(strings -a "$BIN" | grep -cF '/index.html' || true)
   test "$HITS" -gt 0 \
     || { echo "$tag 二进制里没有 /index.html——前端没内嵌进产物，双击起来是白屏（--features custom-protocol 漏了？）"; exit 1; }
+  # M4z：本批新增那条用户可见文案必须在这份 Mach-O 里出生。§15.2 第三点说桌面「连字符串面都取不出这一族」，
+  # 取的是 `durability` 那个**符号名**；文案常量是裸 UTF-8 字面量，`grep -aF` 吃得动（判据与读数见 scripts/common/）。
+  assert_carrier_fingerprint "$BIN" "$tag 桌面产物"
   echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次"
 }
 assert_bundle_shape ⑤

@@ -34,3 +34,10 @@ test "$JNI" -gt 0 || { echo "APK 里的 $ENTRY 没有 Rust JNI 入口——mobil
 HITS=$(strings -a "$PKG_SO" | grep -cF '/index.html' || true)
 echo "内嵌 assets：APK 里的 libapp.so 命中 /index.html 次数 = $HITS"
 test "$HITS" -gt 0 || { echo "APK 里的 $ENTRY 没有内嵌的 /index.html——custom-protocol 未生效，装机即白屏"; exit 1; }
+
+# 断言 5（M4z，字节面，debug 与 release **两扇门都上**）：本批新增的那条用户可见文案必须在包里那份字节上出生。
+# 这一条补的是 §15.4 登记的 U144——`nm` 符号面只属 debug（release 自 6a6d138 起 strip、桌面 Mach-O 取不出那一族），
+# 而文案常量是裸 UTF-8 字面量，strip 动不到它，所以 release 与桌面第一次有了能判红的载体新鲜度判据。
+# 判据本体在 scripts/common/carrier_fingerprint.sh（三枚载体共用一份，两处各写一遍必然漂）。
+source "$(dirname "${BASH_SOURCE[0]}")/../common/carrier_fingerprint.sh"
+assert_carrier_fingerprint "$PKG_SO" "APK 包内 $ENTRY"
