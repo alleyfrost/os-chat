@@ -1748,4 +1748,125 @@ U141 自己的证据面在 §16.2 那三条测试里。
 | 未升级的对端仍存自证摘要 | `declared == None` 放行是设计（兼容窗口），但只要圈子里还有一台旧版本，那条文件落库的摘要就仍是自证 | 与上一行同一条腿：载体重编 + 全圈子升级后才收口 |
 | 声明的 sha 与上线的字节来自两遍读 | 第一遍算声明、第二遍进裸流。两遍之间源文件若被覆写，收件方比对会判失配并拒收——**方向是安全的（宁可拒）**，但口径要写明：声明的是「第一遍读到的那份内容」，不是「这个路径永恒的内容」 | 若要消掉这一格，得让两遍共用一份流（边读边哈希边发），那是协议面改动 + 与覆盖层 `Job::file` 口径分叉，等真实误拒读数出现再判 |
 
+---
 
+## 17. M4y：U145 收口——拒收 ack 带上「理由类别」，发送侧不再把三件事说成一件
+
+治的就是 §16.5 第一行自己登记的那条。形状同样不是我发明的：覆盖层臂的
+`Ack { ok, already_had, error: Option<ShareToken> }`（`osshare-proto/src/lib.rs:168`）早就把理由写在线上，
+`ShareToken` 是一枚**封闭 token 集**（spec §9，十档，含 `checksum` / `storage-io` / `idle-timeout`），
+注释里还专门写了「`Ack.error` 是线上字段，`osshare::error` 只做本地包装与文案表」——
+理由在线上跑类别、人话在本机查表，这套口径仓里已经有了，局域网臂的 `Ack{ok: bool}` 是那条臂上唯一的例外。
+U145 就是把这一格补齐，并且只补齐**当局部面用得上的那三档**。
+
+**没有 spec**（同 §16 口径）：按路线图挑出的缺陷修复，改动面 `lan/proto.rs` 一格 + `lan/direct.rs`
+的拒收出口与 ack 映射；判据由既有覆盖层 token 口径与确认门（m5 spec §5.2）供。
+
+### 17.1 两条裁决，形状比代码重要
+
+**裁决一：线上传类别，绝不传文字。**
+理由若是一串自由文本，本机的界面与日志就会显示**对面写来的字**——局域网直连是那条「绕圈子、无凭证、
+一切入站先过确认门」的通道（m5 spec §5.2），把它的对端字符串直接搬进 UI 是自己给自己开注入面。
+封闭枚举把这个面收死：对端能表达的只有三档，人话恒出自本机那张 `DIRECT_*` 常量表
+（`crates/app/src/lan/direct.rs:35-37`，映射在 `:504`）。
+代价写清楚：新增一类理由要走协议（codec + 行为两半各一次 RED→GREEN），不能在运行时加一句话。
+
+**裁决二：用户点拒与确认窗超时不拆。**
+`why=None` 这一档是留着专门给这两件事的（`direct.rs:344`），发送侧仍看到合并的那句
+「对方拒绝接收，或在确认等待里超时」。拆开就多告诉发送侧一件事实：**对面那个人主动按了拒绝**。
+确认门的设计前提是收件人有权对一条不可信入站消息不做解释，把「他按了拒」回传是一次隐私倒退，
+换来的只是发送侧同一句人话——因为这两件事的**下一步动作完全一样**（别重发）。
+这条判据也是剩下三档存在的理由：损坏→重发、存储满→让对方腾磁盘、断流→重试连接。
+下一步动作不同的才值得拆，相同的拆了只是多泄一件隐私。
+
+### 17.2 落码：两半各一次 RED→GREEN，中间分两个 commit
+
+第一半只动 codec（`f0a47c3`）。`why: Option<AckWhy>` 加在 `Ack` 变体末尾 + `#[serde(default)]`，
+`AckWhy { Corrupt, Storage, Interrupted }` 带 `rename_all = "snake_case"`（`lan/proto.rs:41-64`）。
+兼容两个方向同 §16.1 那一套：
+
+| 方向 | 靠什么 | 钉它的测试 |
+| --- | --- | --- |
+| **旧**对端的 ack 没这一格 → 新版本解成 `None`，不许整帧判坏 | `#[serde(default)]` | `ack_frame_reason_is_optional_and_snake_case`（新） |
+| 新版本发出的带 `why` 的 ack → **旧**对端要能解 | 既有那条「多余字段要容忍」 | `proto::tests` 里原有那条 |
+
+同一枚测试还钉了两件容易漏的：三档变体在**线上字节**里认得出 snake_case（`"why":"corrupt"`），
+以及 `ok: true` 的成功 ack 恒 `why=None`——别让「加了字段」顺手变成「成功也带一句理由」。
+
+第二半动分类与文案（`3fee26c`）。`reject` 拆成 `reject`（=`why=None`）与 `reject_with`（`:177`），
+逐站点归类：
+
+| 站点（`lan/direct.rs`） | 理由 | 发送侧看到 |
+| --- | --- | --- |
+| `:319` 声明摘要与实收字节不符 | `Corrupt` | 「文件在传输途中损坏，对方已拒收——请重新发送」 |
+| `:266` 建 tmp 失败、`:274` 打开失败、`:293` 写块失败、`:364` `blob_path`、`:375` `sync_file`、`:380` `rename`、`:388` `sync_dir_of`、`:438` 入库 `Err` | `Storage` | 「对方本机存不下这个文件（磁盘已满或目录没有权限），未接收」 |
+| `:306` 字节流没读满（读侧 EOF / io 错 / idle 超时） | `Interrupted` | 「传输中断，对方没有收全，未接收——请重试」 |
+| `:344` 用户点拒 / 60s 确认窗走满 | `None` | 原合并文案（裁决二） |
+| `:233` kind 不认、`:243` text 缺 body、`:249` size 越界、`:254` id 非法 | `None` | 原合并文案（见 §17.5 第三行） |
+
+读环原先是一个 `io_ok: bool` 同时兜「读不到」和「写不进」两件事——那正是这条缺陷的本体：
+一个 bool 只能对发送侧说一句含混的话，而那句话会让人去做错事（磁盘满了却让人等对方点头）。
+现在拆成 `why: Option<AckWhy>`（`:283`），两半各自归因。
+
+**没动前端，也没动命令层**：`errorCopy` 一路是把 Rust 那句字符串原样透传上屏的
+（`crates/app/ui/test/lan.test.js:66-68` 那条断言的就是这个透传），四条文案变八条不需要新代码。
+
+### 17.3 测试形状、RED 读数，以及为什么这轮要多跑一遍变异复量
+
+三条判据（两条新建 + 一条改判）：
+
+| 测试 | 钉的是 | 首次 RED 读数 |
+| --- | --- | --- |
+| `ack_frame_reason_is_optional_and_snake_case` | 旧 ack 解成 `None`、三档逐字回来、线上是 snake_case、成功 ack 恒 `None` | **编译不过**：`E0433 cannot find type AckWhy in this scope` |
+| `stream_cut_short_refuses_with_interrupted_not_a_refusal` | 裸客户端发 1024/4096 字节后 `shutdown` → 线上回收 `Interrupted`，且不入库、tmp 无残留 | **编译不过**：同一条测试里两处——`E0433 cannot find type TcpStream in this scope`（测试模块没 import）+ `E0433 cannot find AckWhy in super` |
+| `unwritable_tmp_dir_refuses_with_storage_not_a_refusal` | `tmp/` 被 chmod 成只读 → 线上回收 `Storage`（先恢复权限再断言，判红不许把只读目录留在盘上） | **编译不过**：同样两处（`TcpStream` + `AckWhy in super`） |
+| `declared_sha_mismatch_rejects_before_the_confirm_gate`（§16.2 那条改判） | 摘要失配发送侧看到的**不许**是「对方拒绝接收」 | **编译不过**：`E0425 cannot find value DIRECT_CORRUPT in this scope`；改判后的语义红在下面那张变异表的第三行 |
+
+即 `cargo test -p app --lib lan::` 在落码前报 5 处编译错误（1 + 2 + 2），没有一条是「写了却断错东西」。
+
+**编译不过只证明符号不存在，不证明断言在钉那一个分类点。** 所以落码之后再走一遍：把每一处的
+分类点逐个摘回通用 `reject`，逐条复量到判红。实跑读数：
+
+| 摘掉的分类点 | 判红读数 |
+| --- | --- |
+| `:306` 读不满（换成 `reject`） | `assertion left == right failed: 断流要说成断流 / left: None / right: Some(Interrupted)` |
+| `:266` 建 tmp（换成 `reject`） | `assertion left == right failed: 写不下去要说成存储，不许记成对面按了拒绝 / left: None / right: Some(Storage)` |
+| `:319` 摘要失配（换成 `reject`） | `left: "对方拒绝接收，或在确认等待里超时" / right: "文件在传输途中损坏，对方已拒收——请重新发送"` |
+
+三处读到的都是 `why: None`（分类没了）而不是别的形状——每条断言各钉各的那一个点，没有互相顶包。
+反过来，`confirm_window_expires_as_reject` 与 `direct_text_accept_lands_inbox_and_reject_cleans`
+**本就绿且必须仍绿**：它们断言的仍是 `DIRECT_DECLINED`，是裁决二那条「不拆」的锁——
+本轮把分类点全摘掉时它们一次都没红，说明合并文案这一档没被顺手改掉。
+
+`undeclared_sha_still_ingests_self_attested`（§16.2 第三条）同判：仍是锁，不是驱动器。
+
+
+
+### 17.4 最终字节上的门复量
+
+U145 只碰局域网臂，四门照旧全跑——判据面里 `archive_hygiene.rs` 读 `docs/` 全量，台账正文每改一句就得再补一份 workspace。
+
+| 门 | 读数 |
+| --- | --- |
+| `cargo test --workspace` | exit 0，35 个 `test result:` 块加总 **342 passed / 0 failed**，`^warning` 行 **0** |
+| `cargo clippy --workspace --all-targets -- -D warnings` | exit 0，日志正文**只有两行**：`Checking app v0.2.0` + `Finished dev profile … in 5.26s`——只有本改动所在的 crate 真检过，其余 crate 命中缓存。缓存命中本身就是「Rust 字节自那一发之后没动过」的读数；**不写成「全部 crate 重新检过」** |
+| `bash scripts/m5/lan_e2e.sh` | exit 0，「M5 LAN_E2E PASS: 五步全绿」。①workspace 35 块 / 342 / 0；②前端单测 `pass 361 / fail 0`；③`vite build` ✓ built in 85ms（js 122.82 kB / gzip 43.00 kB、css 16.19 kB / gzip 4.32 kB、html 0.39 kB / gzip 0.26 kB）；④`GZIP_TOTAL=46985` < 204800（UI BUDGET PASS）；⑤release `custom-protocol` `Finished … in 1m 30s` |
+| `bash scripts/m2/integration_local.sh` | exit 0，`INTEGRATION PASS`，七门全绿（跑序 G1 G2 G7 G3 G4 G6 G5），`CLEANUP OK: 无残留进程`：G1 双向文本互发 inbox 同 id、size 15B/15B；G2 双向文件 256MB/64MB 两侧 sha256 一致（256MB 送达 2s）；G7 双 serve rss 28032KB + 27904KB ≤ 46080KB；G3 kill 后不从 0 重传（界后首个 sending 11534336B ≥ 8978432B，tmp 前缀 10816KB，续传送达 4s）；G4 篡改 tmp → 从 0 整传（界后 262144B < 1048576B）送达 125s；G6 `all` 展开 dev-2 delivered / dev-3 queued；G5 dev-3 上线补达 1s（门槛 ≤5s） |
+
+339 → 342 那 3 条就是本节新增的测试（1 条 codec 双向兼容 + 断流回收 `Interrupted` + 只读 tmp 回收 `Storage`）；
+§17.3 表里第四条是**改判**不是新增，所以计数不变。反过来，这 3 条不是那七门的证据：G1–G7 判的是
+osctl/覆盖层那套跑起来的形状，它们全绿只证明 U145 没牵连覆盖层；U145 自己的证据面在 §17.3 那三条判据
+加那张变异表里。同理，③ 的 85ms、⑤ 的 1m 30s、G5 的 1s 与 §16.4 那批（97ms / 1m 29s / 2s）不同，
+是同一扇门在两批字节上的两次实跑，不是抄漏——本节每个数都取自这一轮的日志；正文动过之后 workspace
+又补跑一份，仍是 35 块 / 342 / 0、`^warning` 0。日志原文按 §3 不进档，随 scratch 一起清。
+
+### 17.5 本节登记的边界
+
+| 一格 | 现状 | 何时结 |
+| --- | --- | --- |
+| §16.5 第一行 **U145**（结案） | 理由格已上线、三档各有一条专属文案、三条判据 + 变异复量在案；`Ack{ok: bool}` 那条「三件事合成一句」不再成立 | 已结 |
+| §16.5 第二行「收件侧对失配静默」（**半结**） | 发送侧不再听到合并文案（`Corrupt` 有专属人话）；但**收件侧本机界面仍一行都不出**，比对失败只落一条 `tracing::debug!` 再拒收 | 要出「本机收到的文件已损坏、已拒收」这种通知，得动事件面（`lan:pending` 的决策要带原因），比 U145 大一档；本轮不扩面 |
+| 协议面坏帧的四条拒收出口仍 `why=None`（`:233` kind 不认 / `:243` text 缺 body / `:249` size 越界 / `:254` id 非法） | 这四条判的是**对端发出了本版本客户端发不出的帧**。本机的客户端造不出它们，加第四档枚举值只是多一个没人能填的变体；而发送侧对这四件事的下一步动作都一样（更新对面那台的版本），跟三档里任何一档都不更贴切 | 若真出现「旧客户端发新帧」的读数再判——那时它是 proto-version 协商问题，不是理由分类问题 |
+| 对端未升级时三档文案用不上 | 旧版本收件侧只回 `ok:false` 且无 `why`，解成 `None` → 发送侧仍是合并文案。这是兼容窗口的必然，也正是那条文案必须留着的原因 | 与下一行同一条腿：载体重编 + 全圈子升级 |
+| **本轮没有任何载体重编** | 三枚 Oct-21 载体（Android debug/release APK、桌面 `.app`）里躺着的是 U140，**既没有 U141 也没有 U145**。形状同 §15.4：手机侧腿（#286）仍环境阻塞（`adb devices` 设备数全程 0），桌面重启腿仍未跑 | 「手机上/桌面上已修」这句要等下一次合法重编 + 装机腿；在那之前 U145 的可证面只到 workspace 门 |
+| 两条臂的理由命名空间不一致 | 局域网臂 `AckWhy` 是 snake_case 三档，覆盖层 `ShareToken` 是 kebab-case 十档；语义能对上（`corrupt`↔`checksum`、`storage`↔`storage-io`、`interrupted`↔`idle-timeout`），字面与档数都不一致 | 统一要么动覆盖层线上字节（一次跨版本兼容改动），要么在 app 层合一张表（多一层只为两臂同时消费时才值得）。两臂现在各只有自己的消费者，本轮不动，先记着 |
