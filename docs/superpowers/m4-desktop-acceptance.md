@@ -18,7 +18,7 @@ debug 是本次取证显式 opt-in（`RUST_LOG=debug`）——下面 §4 会说�
 
 拓扑：一台 macOS arm64（本机）+ 一台 HarmonyOS 手机。**U103/U104 那两格要第二台设备**，
 M4g–M4x 各轮都记的是「本轮不可跑」；**双设备夹具在 §21.6 才第一次成立，两格的判定落在 §22**
-（U103 PASS、U104 环境阻塞）。
+（U103 PASS、U104 环境阻塞）。登记里不动机制就能改的那几处收在 **§23**（源码面，下一次合法重编才到产物）。
 
 ---
 
@@ -2480,6 +2480,7 @@ M4i 这一档剩下的开放格只有 **U135 / U136**（桌面，环境阻塞）
 照那句人话去查的人会在目录里看不到那个文件，于是判成「自启没生效」——**指路指错了地方，是文案面缺陷**，
 机制面（`autostart_outcome` 读回真值）本轮由 §21.2 步骤 3 自证成立。
 修它要重编 `.app`，按「验收缺陷可登记不阻塞收尾」登这一条，挪到下一档一起走。
+**⇒ 下一档到了：源码面已改并钉了漂移门，见 §23.1.1；在跑的那发 release `.app` 里这行仍是旧串，要等下一次合法重编才到人眼前。**
 
 ### 21.4 本轮新增的桌面取证口径五条
 
@@ -2610,12 +2611,12 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
 下一档唯一现成取法：**手机开热点、Mac 连进去** ⇒ 两台落在同一个 AP 下 ⇒ 广播腿才有域可广播。
 换的是这台机器的网络，属于本工作树外的副作用，**不在本轮擅自切**；要切先问。
 
-### 22.4 登记（五条，都挪下一档；其中 ①②③⑤ 是文案/注释面，不重编就能修）
+### 22.4 登记（五条；①②⑤ 已在 §23 改掉，③④ 留着——那两条要动机制，不是文案）
 
 | # | 位置 | 问题 |
 | --- | --- | --- |
 | ① | 本档 §5 原 U103 行、§21.6 倒数第二行 | 已就地更正为「这条路径不弹授权框」。原话让用户去等一个永不到来的「允许」点击 |
-| ② | [platform.rs:123](../../crates/app/src/platform.rs)、`:126-127` | 注释两处假话：「还要 spawn 一个 helper 进程」（NS 后端在同一个 spawn 里 `Drop` 投递）、「这一发是本机唯一的记录」（投递错误被上游 `.ok()` / `let _ =` 吞掉，那条 warn 根本到不了） |
+| ② | [platform.rs:123](../../crates/app/src/platform.rs)、`:126-127` | **已改，见 §23.1.2**。注释两处假话：「还要 spawn 一个 helper 进程」（NS 后端在同一个 spawn 里 `Drop` 投递）、「这一发是本机唯一的记录」（投递错误被上游 `.ok()` / `let _ =` 吞掉，那条 warn 根本到不了） |
 | ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口 |
 | ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app` |
 | ⑤ | 本档 §2 U104 行 | 原记阻塞理由「同上，且 LAN 面同机造不出广播域」两句都不准，已就地改写成 §22.3 那两条真拦路 |
@@ -2648,5 +2649,71 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
 **M4i 这一档至此的账**：U103 结掉（PASS）；U104 环境阻塞（不占 PASS/FAIL）；
 剩 U137（要上游发新 tag，§11.5 登着）、U105 那半截「下次登录真自启」（要注销/重启登录会话）、
 §8.3 那两格，以及 §5 尾巴上换网络之后的 U104。
+
+## 23. M4i-I 收尾段（把登记里能改的两处改掉 + 一处漂移钉死）· 2026-10-21
+
+这一段不取任何设备读数（机器仍屏锁，§22.6），做的是 §21.3 与 §22.4 里**不动机制就能改**的那几处。
+
+### 23.1 两处改动（都只碰文案与注释，行为面一行没动）
+
+**23.1.1 自启失败文案那枚文件名（§21.3 登的那条）** —— [desktop.rs:107-109](../../crates/app/src/desktop.rs)
+
+按 TDD 走的，先让测试红：把 `autostart_outcome_is_red_when_readback_fails` 里那句硬写的
+`contains("com.oschat.app.plist")` 换成**从产物配置推**的期望文件名，读数逐字是
+
+```
+test desktop::tests::autostart_outcome_is_red_when_readback_fails ... FAILED
+文案指的文件名应为 oschat.plist，实际 自启开启之后读不回系统状态：无法确认登记是否生效（macOS 看 ~/Library/LaunchAgents/com.oschat.app.plist 在不在）。
+```
+
+改完文案（`com.oschat.app.plist` → `oschat.plist`）后同三条 3 passed / 0 failed。
+
+为什么测试不硬写而是推：**这枚文件名不是本仓的常量**。链路三段各有其主——
+`tauri-plugin-autostart-2.7.0/src/lib.rs:225-229` 取 `app.package_info().name`，
+`auto-launch-0.6.0/src/macos.rs` 按 `{app_name}.plist` 落盘（`:79`、`:159`、`:239` 三处 doc 同口径），
+而 `package_info().name` 就是 `crates/app/tauri.conf.json:3` 的 `productName`（= `oschat`），
+**不是**同文件 `:5` 的 `identifier`（= `com.oschat.app`）。测试现在读 `tauri.conf.json` 的 `productName` 现拼期望文件名
+⇒ 将来谁改了 `productName`，这行文案要是不跟着改，测试当场红。这就是那条缺陷的永久门。
+
+**23.1.2 桌面通知那两条假话注释（§22.4 第 ②）** —— [platform.rs:120-128](../../crates/app/src/platform.rs)
+
+复量时**又多证一条**：原来那句「notify-rust 的 `show()` 是同步的」不只是 macOS 不实——
+插件自己的 doc 写着投递在后台任务上（`tauri-plugin-notification-2.7.0/src/desktop.rs:115`
+「dispatched on a background task, so this returns as soon as the payload is prepared」），
+而 macOS 分支里它**内部还自己 `spawn` 了一发**（`:435-438` `tauri::async_runtime::spawn(async move { let _ = notification.show(); })`）
+⇒ 本仓外面那层 spawn 在桌面是**第二层**，它救不了什么泵（原先那三行就是这么写的）。
+新注释只留两句实测：留 spawn 是为与 Android 那条同形；那条 warn 只证明 builder 层没报错，不是成功侧证据。
+
+### 23.2 本轮读数（离线门）
+
+* `cargo test -p app --lib`：**133 passed / 0 failed**（含 §23.1.1 那三条自启判据）。
+* `cargo test --workspace --offline`：**35 条结果行、342 passed / 0 failed**（exit 0；按 `test result:` 逐行加总，不是看最后一行）。
+* `cargo clippy -p app --all-targets`：`Finished` 无 warning ⇒ M4p 那份清零仍然成立。
+* **rustfmt 这条不要照着做**：本仓**不是** fmt-clean（`cargo fmt -p app -- --check` 报 **158** 处 diff，
+  按 `grep -c '^Diff in'` 复量；全在既有行的手写形状上），
+  所以本轮**没跑** `cargo fmt --all`（跑了会把全仓重排、行号全漂）。新加的行不在那份 diff 里——
+  逐条对过最接近的两处（`desktop.rs:668`、`platform.rs:130`），报的都是既有代码的形状，不是我这几行。
+* 设备读数本轮**零**：没碰 `.app`、没碰 APK、没起新实例。
+
+### 23.3 「不重编就能修」这句要收窄（写在这里，别再被 §22.4 的标题骗到）
+
+§22.4 标题原先把 ①②③⑤ 都算成「文案/注释面，不重编就能修」。改完才看清：**只有 ①⑤（纯文档）不重编即成立**。
+② 与本节 23.1.1 改的是**源码里的串**，在跑的那发 release `.app`（pid 37315，sha256 前 8 `92467fd6`，§22.0）里
+那行用户看得见的话**仍是旧串** ⇒ 与 ④ 同批，要等下一次合法重编才到人眼前。本轮不重编（这一档的重编发已用完）。
+测试与 clippy 现在绿证明的是**源码面对了**，不证明产物对了——这两件事以后要分开说。
+
+### 23.4 §22.4 那份登记现态
+
+* **已改掉**：①（文档，随 §22 那发）、②（源码注释，§23.1.2）、⑤（文档，随 §22 那发）；另加 §21.3 那条文案（§23.1.1，本登记外第五条）。
+* **仍在**：③（成功侧零可观测）、④（前景不弹横幅）。这两条大概率是**同一发的两种说法**——
+  notify-rust 有 opt-in 的 `preview-macos-un`（`Cargo.toml:67`），开了就换 `UNUserNotificationCenter` 后端，
+  那条路既会真请求授权、也给了 `shouldPresent:` 的位置。但它同时会**开始**要求用户在系统设置里点允许（现在这条路径永远不要），
+  那是产品行为改动，不是改配置。**本轮不动依赖 feature**；下一档开头先把这条读一遍再拍：
+  读 `notify-rust` 的 UN 分支与 `mac-usernotifications` 的实现，判它能不能一次解 ③④、代价是不是换一条授权面。
+
+### 23.5 卫生
+
+没有设备动作 ⇒ 没有凭证面暴露。本轮新落档的只有源码两行与台账本节；`productName` / `identifier` 是产物配置里的公开值，
+本来就在仓里（`crates/app/tauri.conf.json:3`、`:5`），不是凭证。
 
 
