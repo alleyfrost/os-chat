@@ -3,7 +3,7 @@
 #   ① 工具链预检（java 17 / ANDROID_HOME+NDK / tauri-cli ~2.12 / rustup target / init 生成物的 compileSdk）
 #   ② vite build + 前端下限门 es2018 + 分享弹层判据 + 搬字节线程面判据 + content:// 门判据 + CSP 判据（APK 内嵌 dist，先产；判据 scripts/m3/es_floor_judge.mjs 与 scripts/m3/share_sheet_checks.mjs 与 scripts/m3/android_io_checks.mjs 与 scripts/m3/content_uri_checks.mjs 与 scripts/m4/csp_checks.mjs 各一份）
 #   ③ cargo tauri android build --apk --debug --target aarch64（custom-protocol 必须开——debug 不开读 devUrl，装机即白屏）
-#   ④ APK 存在 + apksigner verify + 三条产物断言（JNI 符号 / 内嵌 assets / merged manifest 的三条判据：权限集 + <service> 总量 + 分享 filter）
+#   ④ APK 存在 + apksigner verify + 四条产物断言（JNI 符号 / 内嵌 assets / 落盘腿符号（M4w，只属 debug）/ merged manifest 的三条判据：权限集 + <service> 总量 + 分享 filter）
 #      —— 前两条断言跑在 `unzip -p "$APK" lib/arm64-v8a/libapp.so` 导出的副本上（M3b 登记缺陷 ①：装机的字节是包里那份），
 #      外加「APK 里只有 arm64-v8a 一个 abi 目录」这条不变量。
 #   ⑤ 桌面 dev hook 的静态断言（M3b：门以前不覆盖 `cargo tauri dev` 那条路径；只读配置，不起 dev server）
@@ -69,7 +69,7 @@ node scripts/m4/csp_checks.mjs crates/app/tauri.conf.json \
 step "③ cargo tauri android build --apk --debug --target aarch64"
 (cd crates/app && cargo tauri android build --apk --debug --target aarch64 --features custom-protocol)
 
-step "④ APK 存在 + 签名验证 + 三条产物断言"
+step "④ APK 存在 + 签名验证 + 四条产物断言"
 # CLI 2.12.2 的产物目录是 apk/universal/debug/（--target aarch64 也归 universal 变体）——钉实测，不钉计划正文的路径。
 # M3b 登记缺陷 ④ 的第二条：以前是 `find -name '*.apk' | head -1`，将来多出一份（release、别的 abi、gradle 换名）就会拿错那去签名与断言。
 APK=crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
@@ -80,6 +80,19 @@ ls -lh "$APK"
 # 两条字节断言 + abi/条目的取份判据在 scripts/m3/apk_payload_checks.sh 一份里（debug 与 release 共用）。
 # 它导出 PKG_SO 给下面的指纹/shasum 读数；TMP 与它的 EXIT trap 由那份文件自己持有。
 source "$(dirname "$0")/apk_payload_checks.sh"
+
+# 断言 4（M4w，字节面，**只属 debug 门**）：落盘那两条 fsync 函数必须在包里那份字节上出生。
+# 判的是 U142 那一格——`crates/osshare/tests/durability.rs` 判源码形状，形状对了不代表封进 APK 的
+# 是这一批字节；「源码修了、载体没修」在 2026-10-21 就是活现场（载体是 10-20 15:37 那枚）。
+# 前对照实测（同一枚探针，台账 §15.2）：修前 debug `.so` 两个计数 0/0、修后包内那份 1/3——它不会永久绿。
+# 为什么不上 release 门：release 那份自 `[profile.release] strip = true`（6a6d138，2026-10-20）之后
+# 本地符号全剥，`nm` 全文只有一行、两个计数恒 0（本轮新 release 包内实测），同一条判据在 release 门上必假红。
+DUR_FILE=$(nm "$PKG_SO" 2>/dev/null | grep -c 'osshare10durability9sync_file' || true)
+DUR_DIR=$(nm "$PKG_SO" 2>/dev/null | grep -c 'osshare10durability11sync_dir_of' || true)
+echo "落盘腿符号（osshare::durability）：sync_file=$DUR_FILE sync_dir_of=$DUR_DIR"
+test "$DUR_FILE" -gt 0 -a "$DUR_DIR" -gt 0 || {
+  echo "APK 里的 $ENTRY 没有 osshare::durability 的两条腿——包里封的是 U140 落盘修复之前的字节（重编这一发没带上它）"
+  exit 1; }
 
 # 断言 3（M3c）：权限集 / <service> 恰好一条（含 §7.3(e) 的 tags.length 那一格）/ 分享 <intent-filter> 恰好一条。
 # 三条判据搬到 scripts/m3/manifest_checks.mjs 一份里，debug 与 release 两道门共用同一套——
