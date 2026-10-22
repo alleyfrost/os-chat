@@ -2630,8 +2630,8 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
 | --- | --- | --- |
 | ① | 本档 §5 原 U103 行、§21.6 倒数第二行 | 已就地更正为「这条路径不弹授权框」。原话让用户去等一个永不到来的「允许」点击 |
 | ② | [platform.rs:123](../../crates/app/src/platform.rs)、`:126-127` | **已改，见 §23.1.2**。注释两处假话：「还要 spawn 一个 helper 进程」（NS 后端在同一个 spawn 里 `Drop` 投递）、「这一发是本机唯一的记录」（投递错误被上游 `.ok()` / `let _ =` 吞掉，那条 warn 根本到不了） |
-| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口。**§26.4 收窄**：`c747303` 后**拒绝侧有了一行 warn**（载体上真打出来了，§26.3），**成功侧仍旧什么都没有** ⇒ 这条登记继续留着，措辞改「成功侧」 |
-| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app`。**§26.3 处理了一半**：后端已换 UN、授权请求已补、`.app` 已重编（三层钉全绿）；但载体上报回 `Ok(false)`（系统答没授权）⇒「前台也出横幅」这一格**未证，既不 PASS 也不 FAIL**，拦路是授权 + 屏锁，不是代码 |
+| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口。**§26.4 收窄**：`c747303` 后**拒绝侧有了一行 warn**（载体上真打出来了，§26.3），**成功侧仍旧什么都没有** ⇒ 这条登记继续留着，措辞改「成功侧」。**§26.8 再收窄一次**：拒绝侧连「换后端 / 加自检出口」都不必——`RUST_LOG` 经 `LogTracer` 桥接就能读到 crate 自己那行 trace（`err.is_null=false` 那一读取的就是它），零重编；**成功侧仍旧什么都没有**（`show()` 的返回值仍被上游吞），本条继续挂着 |
+| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app`。**§26.3 处理了一半**：后端已换 UN、授权请求已补、`.app` 已重编（三层钉全绿）；但载体上报回 `Ok(false)`（系统答没授权）⇒「前台也出横幅」这一格**未证，既不 PASS 也不 FAIL**，拦路是授权 + 屏锁，不是代码。**【§26.8 更正尾句】**：「不是代码」这半句被证伪了一小块——那一发是**带着 NSError 回来**的，而 `auth.rs` 把 NSError 丢了 ⇒ 产物里「通知授权被用户拒了」是**一行没有资格指认成因的假话**，这一条是确凿的代码面缺陷，已按 TDD 改掉（锚点换成 `通知授权没拿到`，构建门 `AUTH_HITS` 同步）；**进产物要下一次合法重编**，旧产物里仍旧是旧串。授权 + 屏锁仍是「到人眼前」两格的拦路，成因（H1/H3）仍未定 |
 | ⑤ | 本档 §2 U104 行 | 原记阻塞理由「同上，且 LAN 面同机造不出广播域」两句都不准，已就地改写成 §22.3 那两条真拦路 |
 
 ### 22.5 本轮新增取证口径三条
@@ -3106,13 +3106,19 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 ⇒ 弹窗本体根本没出现过，而不是「弹了被人点了否」。
 
 **根因未定**，两条候选摆着，屏锁期间分不开：
+【**§26.8 现读把这一段往前挪了一步**：借 `RUST_LOG` 不重编就读到了 crate 自己那行 trace——`granted=false, err.is_null=false`，
+即这一发**是带着 NSError 回来的**。而 `auth.rs` 的 completion block 把 NSError 丢了，一个字没往上送
+⇒ **H1、H3 两条都没被证实，也都没被证伪**（`err` 的 domain/code 本机仍看不见），
+但「那一行 WARN 在指认成因」这件事已经被证实是**假话**，§26.8 已落码改掉（进产物要下一次合法重编）。
+下面两句原话一字不动留着，它们记的是当轮能看到的限度。】
 
 * **H1** 系统里这个 bundle id 已被记成 Denied。候选污染源：`/Applications/oschat.app`——现读存在、
   `Oct 20 08:15`、可执行文件 **`Contents/MacOS/app`（49,849,344 B）**、id 同为 `com.oschat.app`，是 §22 之前那一发旧载体。
 * **H3** 在 `setup` 闭包里、应用尚未激活时调 `requestAuthorizationWithOptions`，UN 直接答 false 而不弹。
 
 **系统侧状态本机读不到**（这条要钉住，免得下一档又去撞）：`TCC.db` 与 `group.com.apple.usernoted/db2` 都 Operation not permitted、
-`ncprefs` 里 oschat **0 命中**（这条是弱证，别当读数）⇒ **应用自己那行 WARN 是这台机器上唯一可用的授权取证面**。
+`ncprefs` 里 oschat **0 命中**（这条是弱证，别当读数）⇒ **应用自己那行 WARN 是这台机器上唯一可用的授权取证面**
+（【§26.8 收窄：这一句在「不加 `RUST_LOG`」的前提下才成立——加上之后 crate 那行 trace 也是取证面，且不重编就读得到】）。
 排除掉的三条污染候选（全现读）：在跑的这发 bundle `xattr -l` 只回 `com.apple.provenance`（值为空）、**没有 `com.apple.quarantine`**；
 `PlistBuddy Print :LSUIElement` 回 **Does Not Exist**；`hdiutil info` 里 `/Volumes` 命中 **0**（没有残留挂载的同名 app）。
 但 `/Applications/oschat.app` 那枚旧发的 `CFBundleIdentifier` 现读就是 **`com.oschat.app`**（与本发同 id）、
@@ -3128,13 +3134,14 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 `c747303` 之后**拒绝侧有了一行 warn**（就是 §26.3 那一枚，载体上真打出来了）；
 **成功侧仍旧什么都没有**——`show()` 的返回值仍被上游吞掉。⇒ ③ 的登记**继续留着**，只是措辞要收窄成「成功侧」。
 
-### 26.5 下一档要跑的三件事，前两件要先问（机器级副作用，不在本工作树内）
+### 26.5 下一档要跑的四件事，要先问的是 ①②④（机器级副作用，不在本工作树内）
 
 | # | 事 | 为什么先问 |
 | --- | --- | --- |
 | ① | 人工解锁桌面 → 复跑 §25.2 那五步（接受腿走 `m4g_ui press`，**禁用 `m4i_click`**） | 屏锁是本轮全部桌面格子的唯一拦路；这一发同时能补 ④ 的后台回归与 ① 的另一半（回包名覆盖） |
 | ② | 处置 `/Applications/oschat.app` 那枚旧发（删 / 改名隔离），或在系统设置里为 oschat 打开通知后重启一发再问一次授权 | 动的是**这台机器的应用目录与系统设置**，不是本工作树；本轮只读数、未动 |
-| ③ | §25.4 ②（桌面看得见 LAN 对端）——`m4g_ui` 需要加层级/父上下文输出才能分开那两枚同字 `华为手机` | 与 ① 同车：屏不解，AX 面回 0 行，改了工具也读不到 |
+| ③ | §25.4 ②（桌面看得见 LAN 对端）——`m4g_ui` 需要加层级/父上下文输出才能分开那两枚同字 `华为手机`。**工具腿已由 §26.7 落码并验完**（`hier` 那一面），剩的只有「屏解了读一次」 | 与 ① 同车：屏不解，AX 面回 0 行，改了工具也读不到 |
+| ④ | 读那一发的 **NSError**（domain / code / localizedDescription）——`launchctl setenv RUST_LOG mac_usernotifications=trace` 后从 LaunchServices 路径重起一发 | 动的是**这台机器的会话环境**（对所有后续 GUI 启动生效，直到 unset 或重启），本工作树外的副作用；本轮只做直接 exec 那一发（§26.8），没设过这个环境变量 |
 
 ### 26.6 卫生与本轮台账动了哪几处
 
@@ -3188,3 +3195,70 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 ⇒ **② 与 ④ 的「到人眼前」两格本轮仍未判**，拦路的还是同一条：屏锁。§26.5 那两件要先问的事**一件没动**——
 本轮没有解锁、没有动 `/Applications`、没碰系统设置、没换网。
 台账在 §26.6 那句「五处」之后**又就地改了两处**（§26.0 桌面 AX 那一行、§22.5 第 1 条那句「连带毒化」），**§2 勾框计数不变**。
+
+### 26.8 §22.4 ③④：授权那一发的**成因面不重编就能读到**，读到的结论是「我们那行 warn 是假话」· 2026-10-22 12:11–12:18
+
+**这一步一分钱重编没付**，路径记下来给下一档省一次猜测（三处都现读，别照抄别处的常见说法）：
+[lib.rs:39](../../crates/app/src/lib.rs) 先吃 `EnvFilter::try_from_default_env()`（release 默认是裸 `warn`，`RUST_LOG` 是显式 opt-in）；
+桌面那发走 `tracing_subscriber::fmt()…init()`，而 `tracing-subscriber-0.3.23/src/fmt/mod.rs:518` 的 `init` 转 `:503` 的 `try_init`，
+后者调 `util::SubscriberInitExt::try_init` → `util.rs:68-74` 装 `tracing_log::LogTracer::builder().with_max_level(LevelFilter::current().as_log()).init()`
+（feature `tracing-log` 由 `default` 带上，`cargo tree -p app -e features -i tracing-subscriber` 现读该分支在）
+⇒ **crate 内部走 `log` 的记录会桥进我们的 tracing，且 `log` 侧那道静态 level 闸按当前 subscriber 的 max-level hint 放开**
+（EnvFilter 里有 `trace` 指令 ⇒ hint 是 TRACE，所以那行 TRACE 出得来）。
+所以 `mac-usernotifications` 自己的 TRACE 面**当场就能取到**，不必换后端、不必加自检出口、不必编第四发 `.app`。
+
+filter 只取**带 target 的指令**：`RUST_LOG="mac_usernotifications=trace,app::platform=warn"`——没有任何无 target 的指令，
+不匹配的 target 就整条被丢（含上游那条 Debug-print `NetworkIdentity` 的 WARN，那是 §8.0 那条卫生口径碰不得的一发）。
+现读 `/tmp/m4i-l5-un.log` = **9 行 / 656 B**，`LC_ALL=C grep -aFc NetworkIdentity` = **0**。
+
+**那一发的两行**（同一次启动、相隔 17 µs，本地 12:11:41；`date +%z` 现读 `+0800`）：
+
+```
+2026-10-22T04:11:41.314622Z TRACE authorization completed (granted=false, err.is_null=false)
+2026-10-22T04:11:41.314639Z  WARN 通知授权被用户拒了：桌面横幅不会再出现，去系统设置的通知里为 oschat 打开
+```
+
+**机制面**（`mac-usernotifications-0.3.1/src/auth.rs`）：completion block 只把 `granted.as_bool()` 发回来，
+那块带进来的 **NSError 一个字都没往上送**（crate 自己在 trace 里打了个「是不是 nil」）。
+⇒ `Ok(false)` 只等于「系统这一发答了 false」，**不等于「有人点了否」**；而产物里那句 warn 把责任派给了一个从没点过任何东西的人。
+
+**对 §26.3 那两条候选的影响，说准**：H1（系统已记成 Denied）预言的是「答一个干净的 false」，
+这一发**是带着 NSError 回来的**（`err.is_null=false`）——那是 H1 那句话里没有的一条账。
+但 err 的 domain/code 我们看不见（crate 丢了），所以 **H1 既没被证实也没被证伪**，H3 同样站着。
+**能确证的只有一条**：那一行 warn 没有资格指认成因。⇒ ④ 的账从「成因未定」变成两格：**已确证的假话文案**（本节落码）+ 仍未定的成因。
+
+**「直接 exec 才这样」排除掉了**：同一发改用 LaunchServices `open` 起来（pid **58016**，`lstart=Thu Oct 22 12:12:17 2026`），
+stderr 里那句旧 warn 命中 **1** ⇒ `Ok(false)` 在正规启动路径下同样出。
+**caveat 要留着**：`open` 那一发没继承 `RUST_LOG` ⇒ 它的 `err.is_null` **没读到**，两条路径共读的只有 `granted=false`。
+
+**要拿到 NSError 就得 `launchctl setenv RUST_LOG …`**——动的是这台机器的会话环境，本工作树外的副作用 ⇒ **本轮没做**，
+已作为 §26.5 表 ④ 登记（要先问）。
+
+**落码（TDD 一轮，红绿都现跑）**：钉三件事——不指责任人、说得出「分不出」、构建门 grep 同一枚锚点。
+* RED：`cargo test -p app --test notify_backend` = **5 passed / 1 failed**（exit 101，panic 话术「这个分支没资格指责任人」）。
+* GREEN：同一门 = **6 passed / 0 failed**；扩到整 crate `cargo test -p app` = **134 passed / 0 failed**。
+* 三处同车：[platform.rs:166](../../crates/app/src/platform.rs) 文案、
+  [desktop_bundle.sh:182](../../scripts/m4/desktop_bundle.sh) 的 `AUTH_HITS` 锚点、新增那条测试。
+  新锚点串 = `通知授权没拿到`（离线现读 `LC_ALL=C grep -aFc` 在源码里 = 1），`bash -n` 那个脚本 rc=0。
+
+**进产物要下一次合法重编**（这条按 §「验收缺陷可登记不阻塞收尾」记，不假装已收口）：
+现读 `target/release/bundle/macos/oschat.app/Contents/MacOS/oschat`（**32,319,744 B / `Oct 22 11:27`**）里
+旧串 `通知授权被用户拒了` 命中 **1**、新串 `通知授权没拿到` 命中 **0** ⇒ **在跑的这发载体仍打旧话**，
+本轮**没为它编第四发**。构建门每次都先 `cargo tauri build`（`:108`）再 grep，验的是它自己新编的那发 ⇒ 不会因旧产物判红；
+但**任何人拿旧产物手动复量这一格，锚点已换，串要用新的**。
+
+**§22.4 ③ 的口径又窄了一次**：拒绝侧的可观测面**不只是我们那行 warn**——crate 的 trace 行也读得到，且不用重编（本节就是证据）；
+**成功侧仍旧什么都没有**（`show()` 的返回值仍被上游吞）。⇒ ③ 继续挂着，但下一档再撞这条时，先试 `RUST_LOG` 那条路。
+
+**台账动了六处**：新增本节；就地改 §22.4 表 ③ 行、④ 行、§26.3「**根因未定**」那句（加一条 §26.8 指针）、
+§26.3「应用自己那行 WARN 是**唯一**取证面」那句（收窄成「不加 `RUST_LOG` 的前提下」）、
+§26.5（三件事改四件事 + 新 ④ 行 + ③ 行标上「工具腿已由 §26.7 落码」）。
+**§26.3 里那两行原话、那条 WARN 引文、以及 `grep -aFc '通知授权被用户拒了' = 1` 那一读，一字不动留着**——它们记的是当时的载体与当时的文案。
+**§2 勾框计数不变**（现跑 `grep -c '^- \[x\]'` = **24**、`grep -c '^- \[ \]'` = **0**；③④ 是登记项不是 U 格）。
+
+* 设备/机器侧动作：**零**。没解锁、没动 `/Applications`、没碰系统设置、没 `launchctl setenv`、没换网、没编 `.app`。
+  唯一的进程动作是把 §26.3 那发载体退出后用 `open` 重新拉起（pid 58016，默认 filter）。
+* 不进档：`secret` / `device_token` / 匹配码 / 设备序列号 / `lan-…` 每安装唯一设备号 / 热点网关 MAC / 圈子名；
+  `/tmp/m4i-l6-open.log`（现读 **599 行**，`NetworkIdentity` 命中 **1**）**永不进档**，本节只引了它那一枚 warn 的命中数；
+  `oschat.toml` **一次没读**；`lan.json` 本轮**没读**。
+* 卫生门 `cargo test -p osnet --test archive_hygiene` **现跑 = 5 passed / 0 failed**。
