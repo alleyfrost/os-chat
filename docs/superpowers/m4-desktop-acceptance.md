@@ -3974,6 +3974,8 @@ rc=**0**、stdout **10 行**（1 行表头 + **9 行 oschat**）、stderr **0 B*
    crate 那侧确实一个字没送，但 framework 侧的 `Requested authorization [ didGrant: N hasError: M … ]` 把「有没有错」这件事给读出来了（31.2a 里三组 `hasError: 1`）。
    ⚠️ 它仍只给「有没有」，**不给 NSError 的内容** ⇒ 原注释那半句「分不出成因」仍旧成立，改的是措辞不是判据。
 两条都要**下一次合法重编**才进产物；本节**一行代码没改**，也不与任何登记项夹带。
+【§34 更正】这一句的**前提错了**：注释不进产物。活产物上三串旧话各回 **0**、同谓词对照组回 **1**（`///`/`//` 编译期就剥掉了），
+所以这两条**不需要任何重编**——源码提交即做完，**(f) 已在 §34 结掉、不留尾巴**。原句一字未动，留着当 §31 当时的读数。
 
 ### 31.9 本轮动作、载体新鲜度、卫生与复量
 
@@ -3998,6 +4000,7 @@ rc=**0**、stdout **10 行**（1 行表头 + **9 行 oschat**）、stderr **0 B*
   代码一行没改（本轮只读了 `~/.cargo/registry`、`/tmp/m4g_ui.swift` 与自家 `Scene.vue`/`store.js`，没写任何源码），三门只证两件事：台账没把凭证写进去、后端没漂。
 * 下一档剩**两件**：**（e）** 带可读 stderr 重启载体 ⇒ 分 31.4 那三个可能（**先问**，属工作树外副作用）；
   **（f）** 下一次合法重编时把 31.8 那两条注释更正夹上车（不与任何机制改动夹带）。
+  【§34】**(f) 已做完**（源码 + 两枚门，见 §34），且它那个「要等重编」的前提是假的（注释不进产物，§34.2）⇒ 下一档只剩 **（e）** 一件。
   【§32：那句「三个可能」读码后**少列了两个**（④′ 读回 None、⑤ send 没人接），而 ① 的 Lagged 形被现量容量削弱；
   （e）的配方因此在 §32.4 升级成「debug filter + 四条具名字符串」——仍**先问再动**。】
 
@@ -4177,8 +4180,100 @@ line 3176 早写着「**要跑不要 `cat`**」，踩对了那条坑才算复量
   `cargo test -p osnet --test archive_hygiene` = **5 passed / 0 failed**、`cargo test -p app --test notify_backend` = **7 passed / 0 failed**；
   `cargo clippy -p app --all-targets` = **无 warning**。（补完 §12.4 那条与 33.0/33.6 这两处措辞后**又现跑一遍**
   终树：新门 **3**、`--lib` **134**、`archive_hygiene` **5**、`notify_backend` **7**、clippy 只打 `Finished`（无 warning），数一个没变。）
+  【§34 复量】那两处 **7** 都是 §33 当时树上的真读数；本档 **(f)** 又往 `notify_backend.rs` 里加了两枚门 ⇒ 现跑 **9 passed / 0 failed**（§34.4）。】
 * **没有新增 `/tmp` 工件**。一次 `pmset -g log` 没加 `-a`/`cut` 抓出 52.7 KB 二进制噪音，那份落在 Qoder 的 tool-output 目录（**不在仓内、不进档**），
   正确读法已写进 33.5。
 * 不进档：`secret` / `device_token` / 匹配码 / 设备序列号 / `lan-…` 每安装唯一设备号 / 热点网关 MAC / 圈子名 /
   上游那行 WARN 带的圈子名与摘要格（本节**只引命中计数与字段名，一个值没抄**）；消息正文与 `meta_json` 一个字没看。
 * 下一档仍剩 **(e)**（配方按 33.3，**屏前提此刻成立，仍先问**）、**(f)**、新登记的 33.4 那三条钉、U105 半截仍等登出、U137 仍等上游新 tag。
+  【§34】**(f) 已做完**（§34），且 §34.2 量到「注释不进产物」⇒ 它根本不需要重编；其余四项照旧。
+
+---
+
+## 34. M4i-S （f）跑完了——但它「进产物」那个前提是假的：注释压根不进产物，两枚门各被**故意贴回旧文本**证红过一次 · 2026-10-22 15:47–15:58
+
+### 34.0 这一档动了什么、没动什么
+
+**零机器侧动作、零重编**（本档唯一一次合法重编仍旧花在 §26）：载体没重启、屏没动、网络没动、没新造收件、`oschat.toml` 一次没读。
+改的是**两条源码注释 + 两枚静态门**，机制、判据、用户可见文案一字没动：
+
+* [crates/app/src/platform.rs:120-130](../../crates/app/src/platform.rs)（桌面 `notify_new_message` 的 doc）与
+  [crates/app/src/platform.rs:164-168](../../crates/app/src/platform.rs)（`request_notify_auth` 里 `Ok(false)` 上方那段 `//`）；
+* **新增**两枚门：[crates/app/tests/notify_backend.rs:202](../../crates/app/tests/notify_backend.rs) 与
+  [crates/app/tests/notify_backend.rs:247](../../crates/app/tests/notify_backend.rs)（该档 7 条 → **9 条**）。
+
+提交：**`ea64966`**。台账动**四处**：新增本节 + §31.8 / §31.9 末条 / §33.6 各就地补一段（原句一字未动）。
+
+### 34.1 两条更正各自改了什么、门钉的是哪一句
+
+| 处 | 旧话为什么失实 | 新话怎么说 | 门判什么 |
+| --- | --- | --- | --- |
+| 桌面 doc（:120-130） | 「而桌面没有 logcat 那样的对照面 ⇒ 判成只能读横幅本身」——§31.2a 的 UN 客户端投递行 + §31.1 的 `inbox` 表合起来就是每发一行的对照面，零重编可得 | 点名那两枚面，并把「§22.1 那一格当初确实只有横幅一具面」留成历史陈述 | 旧两串（`没有 logcat 那样的对照面`、`只能读横幅本身`）**不得出现**；`inbox` 与 `31` **必须出现** |
+| `Ok(false)` 内注释（:164-168） | 「NSError 一个字都没往上送」是**crate 这一层**的事实，写成无限定的句子就成了假话：framework 侧那行 `Requested authorization [ didGrant: … hasError: … ]` 把「这一发带没带错」读得出来（§31.2a 记的三组 `hasError: 1`） | 把范围限定到 crate，并写清 framework 那半截**给有没有、不给内容** ⇒ 成因仍分不出 | `NSError 一个字都没往上送`**不得出现**；`crate` 与 `hasError` **必须出现** |
+
+⚠️ 用户可见那行 warn（`通知授权没拿到：… crate 只回 granted，NSError 没往上送`）**没动**，两条理由各独立：
+（1）它自带主语「crate」，在 crate 这一层成立——失实的是**没带范围限定词**的那句注释；
+（2）`scripts/m4/desktop_bundle.sh` 的 `AUTH_HITS=` 与门 `the_deny_line_does_not_blame_a_user_who_never_clicked` grep 同一枚锚点，
+换措辞要两处一起动，而且**那一行是真进产物的字符串**，改了不等重编就是「测试绿、产物旧」。
+
+### 34.2 §31.8 那句「两条都要下一次合法重编才进产物」是假前提——注释不进产物
+
+活的产物 = **跑着的那一枚**（`target/release/bundle/macos/oschat.app/Contents/MacOS/oschat`，Mach-O mtime **12:43:32**）。
+同一条命令 `/usr/bin/grep -a -o <串> <产物> | wc -l` 现跑：
+
+| 谓词 | 计数 | 这一发证明 |
+| --- | --- | --- |
+| `通知授权没拿到` | **1** | 对照组（真字符串，编译进 `__cstring`）⇒ 谓词看得见中文 |
+| `crate 只回 granted` | **1** | 对照组第二枚（同一条 warn 的后半截） |
+| `没有 logcat 那样的对照面` | **0** | 旧注释话术：产物里**从来没有过** |
+| `只能读横幅本身` | **0** | 同上 |
+| `NSError 一个字都没往上送` | **0** | 同上 |
+
+⇒ `///` 与 `//` 在编译期就剥掉了，所以 **(f) 不需要任何重编**，源码提交即做完、不留尾巴；§31.8 那句登记的前提本身是错的（就地补了更正）。
+
+**踩到的坑（编码层的静默 0）**：第一发我用 `strings -a` 扫，两串对照组也回 0——但那时扫的是**错的产物**，一枚因盖着另一枚。
+把产物换对后单独再证一次（同一条 `strings -a`，活产物）：`通知授权没拿到` → **0**、`crate 只回 granted` → **0**，
+而**同一份字节**上 `strings -a | grep -c granted` = **9**（同一条字面量的 ASCII 半截看得见）、`grep -a -o` 那两串各回 **1**
+⇒ `strings` 默认只认 ASCII 可打印字节，中文 UTF-8 整段看不见，这是**工具选型层**的静默 0。
+「每个 0 命中要同谓词对照组」这条在选工具之前也成立：先测谓词看不看得见目标字符集。
+
+**踩到的坑（产物要先按「跑着的那一枚」解析）**：我一开始扫的是 `/Applications/oschat.app/Contents/MacOS/app`
+（mtime **10-20 08:15**、`CFBundleShortVersionString` 0.2.0），那是 §26 换 UN 后端**之前**的旧装机；
+`ps -p 2522 -o comm=` 现读才把活载体指到 `target/release/bundle/…/oschat`。顺带两枚 Mach-O 文件名不同（`app` vs `oschat`，跟包名走），
+这与 §26.9 签名标识符那一读对得上——**认产物不能认目录**。
+
+### 34.3 两枚门的 RED→GREEN，且第二次 RED 是**主动贴回旧文本**证的
+
+* 上一窗加门时：`cargo test -p app --test notify_backend` = **7 passed / 2 failed**（两条新门）。
+  第一发 RED **原因不对**：`Vec::position` 命中的是 Android 那具同名函数——两具 `pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {`
+  在 `platform.rs` 里**字节级相同**（现读 Android 在 **:102**、桌面在 **:132**），panic 回显的是 Android doc。
+  改判法：桌面那一具由它上一行 `#[cfg(not(target_os = "android"))]` 认（**同签名双函数**这一型，锚点必须带 cfg 那一行）。
+* 本节复量（不等上一窗的记忆，自己再证一次）：在 `git status` 干净的树上把两条**旧注释原文**用脚本临时贴回 → 现跑
+  = **7 passed / 2 failed**，红的正是 `the_auth_comment_scopes_the_nserror_claim_to_the_crate`（panic 在 :274）与
+  `the_desktop_comment_names_both_comparison_faces`（:236），且后者的回显首行是 `/// 桌面收件通知（M4g spec §5）…`
+  ——**桌面 doc，不是 Android** ⇒ 绑定正确 + 两枚门都非空转。
+* `git checkout -- crates/app/src/platform.rs` 还原后 `git status` **干净**、`notify_backend` = **9 passed / 0 failed**。
+
+### 34.4 门复量（终树，16:00:30–16:00:54 现跑——台账两处措辞改完之后再跑一遍，五枚读数一个没变）
+
+`cargo test -p app --lib` = **134 passed / 0 failed**、`cargo test -p osnet --test archive_hygiene` = **5**、
+`cargo test -p app --test log_filter_hygiene` = **3**、`cargo test -p app --test notify_backend` = **9**；
+`cargo clippy -p app --tests` = `Checking app v0.2.0` + `Finished`，**无 warning**。
+（`archive_hygiene` 第一发我按 `-p app` 跑，cargo 直接回 `no test target named archive_hygiene in app package` 并列出它在 `osnet`——那是**包名猜错**、不是判据红。）
+
+### 34.5 载体新鲜度、卫生与下一档
+
+* `ps -p 2522` = **在跑**、ELAPSED **03:07:31**、`lstart` **12:45:39** ⇒ 自 §33.5 那次读数起**一次没重启**，仍是 §26 那一枚 release 产物。
+* `/tmp/m4lock` **现跑**（15:57:37）= **`locked=0 onConsole=1`**；`pmset -g log` 现读 **15:50:05 灭 / 15:52:51 转亮**
+  ⇒ **解锁亮屏窗此刻成立**，(e) 不必等屏（这一条每档要重测，引用即过期）。
+* 只读 SQL：`count(*) = 23`、`max(received_at) = 1792650211804` ⇒ 与 §33.5 **同值**，14:23:31 之后没有新收件（15:20、15:52 两次亮屏都没造发）。
+* U137 前置**本档重测**（脚本单源形态，`git ls-remote --tags 'https://github.com/EasyTier/EasyTier.git'`）：**git rc=0**、
+  全量 **36 行**、stderr **0 B**、最新 tag 仍旧 **`v2.7.0`** ⇒ **继续环境阻塞**，不判 PASS 也不判 FAIL。
+  ⚠️ 顺手又踩了一次 §32 那条坑的变体：`timeout 40 git …` 在 macOS 上不存在（`command not found`），
+  而紧跟其后的 `echo $?` 回的是**管道尾**的 0——把 `OUT=$(…); RC=$?` 拆开才拿到 git 自己的 rc。
+* store 目录按 `lsof -p 2522` 现读找回 = `~/Library/Application Support/oschat/`（活的句柄是 `data.sqlite` 与它的 `-shm`/`-wal`，§33.5 早写着这同一个文件名）；
+  上一档我按 bundle id **猜**过一次路径（`…/com.oschat.app/`）、`sqlite3` 打开失败——那是猜、不是读数，本轮改成从活的进程问。
+* 不进档：设备序列号 / 圈子名 / 每安装唯一设备号 / 匹配码 / `secret` / `device_token`；消息正文与 `meta_json` 一个字没看；
+  产物路径里只写 bundle 相对那一段。**无新增 `/tmp` 工件**（`/tmp/u137.err` 是 0 B 的 stderr 落点，随本档作废）。
+* 下一档剩**四件**：**(e)**（配方按 33.3，屏前提此刻成立，**先问**——动的是载体，属工作树外副作用）、
+  §33.4 那三条 `off` 钉的裁决、U105 半截等登出、U137 等上游新 tag。
