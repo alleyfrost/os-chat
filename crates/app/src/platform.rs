@@ -124,8 +124,10 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
 /// `spawn` 了一发（`:435-438`），所以这里这层在桌面是第二层，留着只图为让两条发射路径同形。
 ///
 /// 下面那条 warn 只能证明「builder 层没报错」，**不是成功侧证据**：投递返回值在插件里被 `let _ =`、
-/// 在 notify-rust 里被 `.ok()` 各吞一层，投递失败到不了这一行，而桌面没有 logcat 那样的对照面
-/// ⇒ 判成只能读横幅本身（M4i 台账 §22.1；这两处旧注释为何失实、链路上五段各自做了什么，见 §22.2）。
+/// 在 notify-rust 里被 `.ok()` 各吞一层，投递失败到不了这一行。但这一发**不是只有横幅可看**——
+/// 统一日志里 UN 客户端那具的投递行 + 自家 `inbox` 表合起来就是「每发一行的对照面」，零重编可得
+/// ⇒ 判成读这两枚面（M4i 台账 §31.2 与 §31.2a；§22.1 那一格当初确实只有横幅一具面可读，
+/// 「桌面除了横幅没有第二具面」那句已被 §31 推翻，链路五段各自做了什么见 §22.2）。
 #[cfg(not(target_os = "android"))]
 pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     use tauri_plugin_notification::NotificationExt;
@@ -160,8 +162,10 @@ pub fn request_notify_auth() {
         match notify_rust::request_auth().await {
             Ok(true) => {}
             // 这一支只能说「系统答了 false」，不能说「有人点了否」：mac-usernotifications-0.3.1/src/auth.rs
-            // 的 completion block 只把 `granted.as_bool()` 发回来，那块带进来的 NSError 一个字都没往上送
-            // （M4i §26.8 载体现读：`granted=false, err.is_null=false`）。所以成因至少有两种，分不出。
+            // 的 completion block 只把 `granted.as_bool()` 发回来，那块带进来的 NSError 只在 **crate 这一层**
+            // 没往上送（M4i §26.8 载体现读：`granted=false, err.is_null=false`）。范围要说准：framework 侧那行
+            // `Requested authorization [ didGrant: … hasError: … ]` 读得到「这一发带没带错」（§31.2a 三组
+            // `hasError: 1`），但只给有没有、不给 NSError 的内容 ⇒ 成因仍分不出，改的是措辞不是判据。
             Ok(false) => {
                 tracing::warn!("通知授权没拿到：分不出是系统已记过（去系统设置的通知里为 oschat 打开）还是授权请求本身出错——crate 只回 granted，NSError 没往上送")
             }

@@ -199,6 +199,89 @@ fn the_deny_line_does_not_blame_a_user_who_never_clicked() {
 }
 
 #[test]
+fn the_desktop_comment_names_both_comparison_faces() {
+    // 台账 §31.8 第 1 条：那段 doc 说「桌面没有 logcat 那样的对照面 ⇒ 判成只能读横幅本身」——
+    // §31 把它证伪了：统一日志里 UN 客户端那具的投递行 + 自家 `inbox` 表合起来就是每发一行的对照面，
+    // 而且零重编可得。留着这句，下一个读它的人会以为成功侧无从取证，于是去动机制。
+    // 判红口径同本档其他静态门：锚点找不到就判红，不当跳过。
+    let platform = read("crates/app/src/platform.rs");
+    let lines: Vec<&str> = platform.lines().map(str::trim).collect();
+    // 桌面与 Android 那两条签名**逐字相同**，取第一条会落到 Android 那一发上——锚点是「上一行是桌面 cfg」。
+    let at = lines
+        .iter()
+        .enumerate()
+        .find(|(i, l)| {
+            **l == "pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {"
+                && *i > 0
+                && lines[i - 1] == "#[cfg(not(target_os = \"android\"))]"
+        })
+        .map(|(i, _)| i)
+        .expect("`platform.rs` 里找不到挂在 `cfg(not(target_os = \"android\"))` 上那发 `notify_new_message`——桌面发射面换人了，这条门该重写而不是恒绿");
+    let mut doc: Vec<&str> = Vec::new();
+    let mut i = at;
+    while i > 0 {
+        i -= 1;
+        let l = lines[i];
+        if l.starts_with("///") {
+            doc.push(l);
+        } else if l.is_empty() || l.starts_with("#[") {
+            continue;
+        } else {
+            break;
+        }
+    }
+    assert!(!doc.is_empty(), "`notify_new_message` 上方没有 doc 注释了——这条门失去判据对象");
+    doc.reverse();
+    let text = doc.join("\n");
+    assert!(
+        !text.contains("没有 logcat 那样的对照面") && !text.contains("只能读横幅本身"),
+        "那段 doc 还在说桌面没有对照面（现读：{text}）——§31 已经用 UN 投递行 + `inbox` 表反证，零重编可得"
+    );
+    assert!(
+        text.contains("inbox") && text.contains("31"),
+        "那段 doc 没把两枚对照面与出处写出来（现读：{text}）——更正要能被下一个人查到是哪一节证的"
+    );
+}
+
+#[test]
+fn the_auth_comment_scopes_the_nserror_claim_to_the_crate() {
+    // 台账 §31.8 第 2 条：「NSError 一个字都没往上送」只在 **crate 那一层**成立；
+    // framework 侧 `Requested authorization [ didGrant: … hasError: … ]` 能读出「这一发带没带错」
+    // （§31.2a 三组 `hasError: 1`），只是读不出内容 ⇒ 「分不出成因」仍旧成立。
+    // 这句不收窄，下一个人会以为这一发在系统日志里也没面可找，从而白跑取证腿。
+    let platform = read("crates/app/src/platform.rs");
+    let lines: Vec<&str> = platform.lines().map(str::trim).collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "Ok(false) => {")
+        .expect("`request_notify_auth` 里没有 `Ok(false) => {` 那一支——授权分支被人改了，这条门该重写而不是恒绿");
+    let mut comments: Vec<&str> = Vec::new();
+    let mut i = at;
+    while i > 0 {
+        i -= 1;
+        let l = lines[i];
+        if l.starts_with("//") {
+            comments.push(l);
+        } else if l.is_empty() || l.starts_with("#[") {
+            continue;
+        } else {
+            break;
+        }
+    }
+    assert!(!comments.is_empty(), "`Ok(false)` 上方没有注释了——这条门失去判据对象");
+    comments.reverse();
+    let text = comments.join("\n");
+    assert!(
+        !text.contains("NSError 一个字都没往上送"),
+        "那句又写成了不限定范围的「一个字都没往上送」（现读：{text}）——framework 侧的 hasError 那一格是读得到的"
+    );
+    assert!(
+        text.contains("crate") && text.contains("hasError"),
+        "那句没写清「只在 crate 这一层」与 framework 侧那枚 `hasError`（现读：{text}）——成因范围要说准"
+    );
+}
+
+#[test]
 fn the_gate_reads_the_signing_identifier_off_the_product() {
     // 台账 §26.9：usernotificationsd 按**签名标识符**认通知归属，而那一枚当下是 linker 自动
     // 打上的 `<crate>-<hash>`（crates/app/Cargo.toml 的包名叫 app，所以戳是 app-<hash>）。
