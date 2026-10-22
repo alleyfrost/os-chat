@@ -15,6 +15,10 @@
 **跑的是打包产物**，不是 `cargo tauri dev`：`open ./oschat.app`（LaunchServices 拉起），日志用
 `open --env RUST_LOG=debug --stdout/--stderr` 收进 `/tmp/m4g-app2.log`。release 默认 filter 是裸 `warn`，
 debug 是本次取证显式 opt-in（`RUST_LOG=debug`）——下面 §4 会说明为什么这件事本身是一格读数。
+【§33 更正这条命令文本：`--env` 与 `--stderr` 都在 `open` 的 usage 里现读到（不需要 `launchctl setenv` 那种机器级动作），
+但 filter 值该写 `DEV_DEFAULT_FILTER` 整串（`warn,osnet=debug,osshare=debug,app=debug`）而不是裸 `debug`——
+要多读的那行是 `osshare` 的 debug，整串就拿得到；而**不管 filter 怎么写，抓取文件都自带上游那行 WARN**，
+判据与出处见 §33.2、配方三条见 §33.3。】
 
 拓扑：一台 macOS arm64（本机）+ 一台 HarmonyOS 手机。**U103/U104 那两格要第二台设备**，
 M4g–M4x 各轮都记的是「本轮不可跑」；**双设备夹具在 §21.6 才第一次成立**，圈子面那一格落在 **§22.1**（PASS），
@@ -1420,6 +1424,11 @@ git grep -InE '(^|[^0-9A-Za-z])[0-9]{6}([^0-9A-Za-z]|$)' -- docs          → 86
   → **12 次**（`git grep -c` 按行 → 9 行 / 5 个档）。
 - 打原值的写法在 docs 里 **0 处**；全仓唯一一处是 `crates/app/src/lib.rs:31` 的**注释**——
   那是在描述上游会打成什么样，不是读数。
+  【§33 复量：那句「唯一一处 `lib.rs:31`」的**指涉物已随 9b1db6f 换掉**——现跑「打原值」那一串（`Some(` 形态）
+  在 `lib.rs` = **0 命中**，全仓只剩 **3 处**：新门 `crates/app/tests/log_filter_hygiene.rs` 两处（一句「旧注释原话是什么」
+  的描述 + 一条断言里的字符串）、本档 §33.1 表格一处（引它反驳的那句原话）——**三处都是描述或断言字符串，一个读数都不是**，
+  结论没变。另一头「只出现过 `None` 一档」那串现跑 = **14 次 / 11 行 / 6 个档**；剔掉本节自己那行命令文本（1）
+  与 §33.1 那行表格（1）= **12 次**，与上面原读数对得上——差的两发就是「计数句自己含被数的串」这一型自指，下次抄数前先认这个。】
 
 所以进仓的东西是 `network_secret_digest`（32 字节摘要），**凭证的派生值**，不是凭证本身。
 结论不变（日志原文仍不进仓），但拦的东西要说准：摘要取值抄进去就永久留着，且抄的那一刻没有任何东西报错。
@@ -4067,6 +4076,9 @@ line 3851 已就地补上方向（原句一字不动留着）。
    * 有前者、无后者、也没有下面两条 ⇒ **⑤/①**（`send` 回 Err 或任务不在 `recv`）；
    * 有 `桌面通知未起来：…`（[platform.rs:143](../../crates/app/src/platform.rs) 的 warn）或 panic 回栈 ⇒ **③**（Err 形 / panic 形）；
    * 四条全无而 `share inbox commit` 在 ⇒ **②**（我们那发 `tauri::async_runtime::spawn` 没跑）。
+   【§33 复核：这三条**具名字符串**现跑 grep 各 **1 命中**、行号与本节引的一致（`server.rs:544`、`supervisor.rs:361`、
+   `platform.rs:143`）；第四条「panic 回栈」不是具名串 ⇒ 上面那句「这四条互斥」要按**三条具名串 + 一枚回栈**读。
+   起法与 filter 值的三条更正见 §33.3。】
 
 这一步要**重启用户正在跑的载体**、还要人解锁，属本工作树外的副作用 ⇒ **动手前问**，本轮没做。
 
@@ -4087,3 +4099,86 @@ line 3851 已就地补上方向（原句一字不动留着）。
   `m4i-l28c.txt`（**0 B**）/`m4i-l28c.err`（5 行 / 181 B，那条 128 的 stderr）。
 * 不进档：`<id>` 一类 handle 片段、消息正文与 `meta_json`、设备序列号与每安装唯一设备号、`oschat.toml` 内容（本轮只 `ls` 见其 370 B / 17:08 mtime，**没打开过**）。
 * 下一档仍剩 **(e)**（配方见 32.4，**先问**）与 **(f)**（§31.8 两条注释进下一次合法重编）；U105 半截仍等登出；U137 仍等上游新 tag。
+  【§33：(e) 那三条**具名**字符串按行号复核过（各 1 命中），起法与 filter 值改了，屏锁那半句拦路**读数已过期**——见 33.3 与 33.5。】
+
+## 33. M4i-R （e）那一发的三个前提按读码复量：第三处假话注释就在日志 filter 的成因上 · 2026-10-22 15:34–15:44
+
+### 33.0 这一档动了什么、没动什么
+
+**零机器侧动作**：载体没重启、屏没动（也没解锁）、网络没动、`oschat.toml` 一次没读、**没有新造收件**。
+改的是**一处源码注释 + 一枚新门**（外加台账四处，见 33.6）：
+
+* [crates/app/src/lib.rs:29-38](../../crates/app/src/lib.rs)——`DEV_DEFAULT_FILTER` 上方那段注释换掉（**字符串本身逐字未动**、
+  `warn,osnet=debug,osshare=debug,app=debug` 还是那一行，机制一行没改）；
+* **新增** [crates/app/tests/log_filter_hygiene.rs](../../crates/app/tests/log_filter_hygiene.rs)——三条判据，RED→GREEN 现跑（33.6）。
+
+读的是只读面：钉住的那份上游 checkout（`~/projects/github/EasyTier`，本地 `db289e8` / 2026-10-10，detached 无 tag）、
+自家 `crates/osctl/src/logging.rs`、`crates/osnet/tests/archive_hygiene.rs`、`/usr/bin/open` 的 usage 文本、
+`ps`、`/tmp/m4lock`（**现跑**）、`/usr/bin/pmset -g log`、`data.sqlite` 的**只读连接**（只点 `count(*)` 与 `received_at`，正文一个没看）。
+
+### 33.1 那句注释原先怪的这行，在钉住的上游版本里不存在
+
+注释原话：「easytier 2.7 的 `sync_route_info` DEBUG 行 Debug-print 整个 `NetworkIdentity`，
+里面 `network_secret: Some("…")` 就是 oschat.toml 里那份 circle secret 的明文」。逐条复量：
+
+| 判据 | 现跑读数 | 对照（防静默 0） |
+| --- | --- | --- |
+| `sync_route_info` 在上游仓里的命中 | **31 行** | 同 predicate 不加宏过滤 = 同一串 31 行 ⇒ 路径与谓词都活着 |
+| 其中落在 tracing 宏里的 | **1 行**：`peers/route/peer_ospf_route.rs:3598` 是 `tracing::error!`，打的是 `?ret` `?my_peer_id` `?dst_peer_id`，**一个身份字段都不打** | 同仓 `tracing::debug!` = **64 处** ⇒ 「1 行」不是抓不到 |
+| 全仓 tracing 宏里含 `identity` 的行 | **2 行**：`peers/foreign_network/client.rs:37`（**WARN**，`network = ?peer_conn.get_network_identity()`）与 `socket/udp/session.rs:874`（debug，只 `?err` `?peer_addr`） | `NetworkIdentity` 全仓 **37 处**、`easytier-core/src` 里 `network_identity` **190 处** ⇒ 不是搜索面窄了 |
+| 那行 WARN 到底带不带明文 | **不带**：`PeerConn::get_network_identity()`（`peers/conn/peer_conn.rs:1410-1421`）把 `network_secret` 写死成 `None`，只从 `info` 拷摘要那一格（真值）⇒ 带得走的是**圈子名 + 真摘要**，不是原文 | 本仓自己的 `archive_hygiene.rs:136` 早写着「今天上游打的是 `network_secret: None`（掩码）」，它 fixture 的行首也是 `WARN foreign_network:` ⇒ 两处**独立对上同一枚形状** |
+
+⇒ 这条属 §31.8 那一族（**假话注释**）的第三处，且是**指错成因**那一型：结论「要压上游」是对的，理由不是那行不存在的东西。
+
+### 33.2 换形后的结论：这条 filter **压不住漏出去的那一行**
+
+`DEV_DEFAULT_FILTER` 的裸 default 是 `warn` ⇒ 33.1 那行 **WARN 正好被放行**。两半截都由新门在测试里现跑判的（不是推的）：
+
+* 按 `DEV_DEFAULT_FILTER` 装 filter：上游 target 的 warn **落地**、debug **不落地**、自家 warn 落地（对照组）；
+* 按 `DEV_DEFAULT_FILTER,easytier=off,easytier_core=off,easytier_proto=off` 装 filter：同一枚 warn **不落地**，
+  自家 warn 仍旧落地 ⇒ 「压得住」靠的是那三条 `off` 钉，**osctl 有**（`crates/osctl/src/logging.rs` 的 `filter_spec`）、**app 没有**。
+
+这顺手把 §31/§32 一直挂着的那条解释了：那些 `--stderr` 抓取文件为什么自带 `NetworkIdentity` 命中（`l6-open.log` 命中 **1**）——
+**不是 `RUST_LOG=debug` 换来的，是 release 裸 `warn` 本来就放行**。
+
+### 33.3 （e）那一发的配方：三条前提各换一枚（**仍先问再动**）
+
+1. **起法**：`/usr/bin/open` 的 usage 现读得到 `--env VAR`、`--stdout PATH`、`--stderr PATH` 三条 ⇒ 设 filter **不需要**
+   `launchctl setenv`（那是机器级副作用，本档一次没碰）。§16 那句命令文本因此只改 filter 值、不改起法。
+2. **filter 值**：写 `DEV_DEFAULT_FILTER` 整串，**不写裸 `debug`**。要多读的那行 `share inbox commit` 是 `osshare` 的 debug，
+   整串里 `osshare=debug` 就拿得到（33.2 第一半截就是它的静态证据）；裸 `debug` 只多换来上游 64 处 debug 站点全放行，
+   而 33.1 量到的「那些行不打身份」**只钉得住这一版**上游，漂一版就没保证。
+3. **抓取文件的 `永不进档` 是无条件的**：按 33.2，filter 怎么写都放行那行 WARN（圈子名 + 真摘要）⇒
+   「用了保守 filter 就可以进档」这句话没有资格说。
+
+### 33.4 登记（**不修**）：app 侧 filter 缺那三条 `off` 钉
+
+修它是**行为改动**，不是文案改动：加上那三条钉会把 M4h §3.1 用来做旁证的上游 WARN 一起压掉。
+且本档唯一一次合法重编已花（33.5 载体仍旧是 12:45:40 起那一发）⇒ 按「验收缺陷可登记不阻塞收尾」进下一档裁决，
+判据就现成在那枚新门里（`only_the_upstream_off_pins_block_that_warn` 就是「加上钉会怎样」的读法）。
+
+### 33.5 载体新鲜度与拦路换形（15:34–15:35 现跑）
+
+`ps -p 2522` = **在跑**、ELAPSED **02:48:33**（15:34:12）⇒ 自 §32.5 那次读数起**一次没重启**，仍是 release 那一枚产物。
+`/tmp/m4lock` **现跑** = **`locked=0 onConsole=1`**（15:34:35）——⚠️ 这一条本轮我自己先踩了一次：`cat` 出来是 53,576 B Mach-O 的段名，
+line 3176 早写着「**要跑不要 `cat`**」，踩对了那条坑才算复量。`/usr/bin/pmset -g log` 现读显示 **15:20:33 转亮**（15:10:50 那次灭在前）。
+⇒ **§31/§32 那句「拦路是屏锁」的读数已过期：解锁亮屏窗此刻正成立，(e) 的屏前提不需要等**。
+库里最新一行仍旧 **14:23:31**（只读 `count(*) = 23`、`max(received_at) = 1792650211804`）⇒ 15:20 之后**没有任何新收件**；
+`data.sqlite` 的 mtime 现读 **14:55** 而无新行 ⇒ 「**文件 mtime 不能读成新收件**」这条也钉在这里。
+
+### 33.6 卫生、门与不进档
+
+* 台账动**四处**：**新增本节**；§2 开头那段命令文本就地补【§33 更正】（原句留着）；§32.4 末条就地补【§33 复核】（四条措辞改「三条具名串 + 一枚回栈」）；
+  **§12.4 第二条就地补【§33 复量】**——它那句「全仓唯一一处是 `lib.rs:31` 的注释」的指涉物被本轮换掉了，
+  不换掉这条口径就成了假话（改法与两条 predicate 的现跑读数都在那一处，原句一字未动留着）。
+* **§2 勾框计数不变**（本节末**现跑** `grep -c '^- \[ \]'` = **0**、`grep -c '^- \[x\]'` = **24**）。
+* 四门复量（本节写完后的树上）：`cargo test -p app --test log_filter_hygiene` = **3 passed / 0 failed**（新门；RED 那一次是同一条命令、
+  改注释**前**现跑，红在那句「注释还在怪 `sync_route_info`」）、`cargo test -p app --lib` = **134 passed / 0 failed**、
+  `cargo test -p osnet --test archive_hygiene` = **5 passed / 0 failed**、`cargo test -p app --test notify_backend` = **7 passed / 0 failed**；
+  `cargo clippy -p app --all-targets` = **无 warning**。（补完 §12.4 那条与 33.0/33.6 这两处措辞后**又现跑一遍**
+  终树：新门 **3**、`--lib` **134**、`archive_hygiene` **5**、`notify_backend` **7**、clippy 只打 `Finished`（无 warning），数一个没变。）
+* **没有新增 `/tmp` 工件**。一次 `pmset -g log` 没加 `-a`/`cut` 抓出 52.7 KB 二进制噪音，那份落在 Qoder 的 tool-output 目录（**不在仓内、不进档**），
+  正确读法已写进 33.5。
+* 不进档：`secret` / `device_token` / 匹配码 / 设备序列号 / `lan-…` 每安装唯一设备号 / 热点网关 MAC / 圈子名 /
+  上游那行 WARN 带的圈子名与摘要格（本节**只引命中计数与字段名，一个值没抄**）；消息正文与 `meta_json` 一个字没看。
+* 下一档仍剩 **(e)**（配方按 33.3，**屏前提此刻成立，仍先问**）、**(f)**、新登记的 33.4 那三条钉、U105 半截仍等登出、U137 仍等上游新 tag。
