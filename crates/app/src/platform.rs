@@ -159,8 +159,11 @@ pub fn request_notify_auth() {
     tauri::async_runtime::spawn(async move {
         match notify_rust::request_auth().await {
             Ok(true) => {}
+            // 这一支只能说「系统答了 false」，不能说「有人点了否」：mac-usernotifications-0.3.1/src/auth.rs
+            // 的 completion block 只把 `granted.as_bool()` 发回来，那块带进来的 NSError 一个字都没往上送
+            // （M4i §26.8 载体现读：`granted=false, err.is_null=false`）。所以成因至少有两种，分不出。
             Ok(false) => {
-                tracing::warn!("通知授权被用户拒了：桌面横幅不会再出现，去系统设置的通知里为 oschat 打开")
+                tracing::warn!("通知授权没拿到：分不出是系统已记过（去系统设置的通知里为 oschat 打开）还是授权请求本身出错——crate 只回 granted，NSError 没往上送")
             }
             Err(e) => tracing::warn!("通知授权请求没成：{e}"),
         }

@@ -154,3 +154,46 @@ fn the_macos_gate_does_not_leak_into_android() {
         );
     }
 }
+
+#[test]
+fn the_deny_line_does_not_blame_a_user_who_never_clicked() {
+    // 载体上现读到的那一发（台账 §26.8）：`authorization completed (granted=false, err.is_null=false)`。
+    // mac-usernotifications-0.3.1/src/auth.rs 的 completion block 只把 `granted.as_bool()` 发回来，
+    // **那块里带进来的 NSError 一个字都没往上送**——所以 `Ok(false)` 只等于「系统这一发答了个 false」，
+    // 不等于「有人点了否」。而载体那一发是**带着 NSError 回来的**（err 非 nil），
+    // warn 那句却把责任派给了一个从没点过任何东西的人。
+    // 判据钉三件事：不指责任人、说得出「分不出」、构建门 grep 的是同一枚锚点。
+    let platform = read("crates/app/src/platform.rs");
+    let lines: Vec<&str> = platform.lines().map(str::trim).collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "Ok(false) => {")
+        .expect("`request_notify_auth` 里没有 `Ok(false) => {` 那一支——授权分支被人改了，这条门该重写而不是恒绿");
+    let warn = lines[at..at + 4]
+        .iter()
+        .find(|l| l.contains("tracing::warn!"))
+        .unwrap_or_else(|| panic!("`Ok(false)` 之后三行里没有 warn，当下 {:?}", &lines[at..at + 4]));
+    assert!(
+        !warn.contains("被用户拒了"),
+        "那一行又把 `Ok(false)` 说成是用户的决定（{warn}）——crate 把 NSError 丢了，这个分支没资格指责任人"
+    );
+    assert!(
+        warn.contains("通知授权没拿到"),
+        "那一行的锚点换了（{warn}）——scripts/m4/desktop_bundle.sh 的产物文案门 grep 的是同一枚字符串，两处必须一起改"
+    );
+    assert!(
+        warn.contains("分不出"),
+        "那一行没承认自己分不清成因（{warn}）——crate 只往上送 granted，NSError 一个字没送，这一支不知道自己是哪一种"
+    );
+
+    let gate = read("scripts/m4/desktop_bundle.sh");
+    let hits: Vec<&str> = gate
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains("AUTH_HITS="))
+        .collect();
+    assert!(
+        hits.iter().any(|l| l.contains("通知授权没拿到")),
+        "构建门 AUTH_HITS 那行没跟着换锚点（当下 {hits:?}）——它会数到 0，然后把假话钉成\"绿\""
+    );
+}
