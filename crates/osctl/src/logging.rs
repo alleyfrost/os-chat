@@ -6,11 +6,15 @@
 //!    所以「装个 subscriber 顺便 warn」会把每一条既有门都变成可疑——默认必须与今天的可观察行为**逐字相同**。
 //!    要看日志就显式 `RUST_LOG=debug osctl …`，这是 opt-in，不是回归。
 //! 2. **上游 easytier 系永远压 off**。app 侧那条同源的卫生口径写在 `app::DEV_DEFAULT_FILTER` 顶注里，
-//!    但它压的是 debug/info；这里要更严一档：easytier 2.7 连 **WARN** 行都会 Debug-print 整个
-//!    `NetworkIdentity`（里面 `network_secret` 就是圈子里那份 secret 的明文，另有 network_name 与对端 URL），
-//!    而 osctl 的日志天然是要 `2>` 进文件、进归档的。所以拼出来的 spec 末尾固定追加三条 `=off`，
+//!    但它压的是 debug/info；这里要更严一档：easytier 2.7 打身份的那行是 **WARN**
+//!    （`peers/foreign_network/client.rs:37` 一次 Debug-print 两枚结构体：`?get_conn_info()` 带 network_name、
+//!    隧道三枚 URL 与 noise 公私钥，`?get_network_identity()` 带 network_name 与 `network_secret_digest` 真值）。
+//!    它**没有明文**——`get_network_identity()` 把 `network_secret` 写死成 `None`（`peer_conn.rs:1410-1421`）；
+//!    拦它拦的是「圈子名 + 对端 URL + 摘要」这一组标识，摘要那一格另有门拦在档外
+//!    （`crates/osnet/tests/archive_hygiene.rs`）。osctl 的日志天然是要 `2>` 进文件、进归档的，
+//!    所以拼出来的 spec 末尾固定追加三条 `=off`，
 //!    排在用户那段之后——EnvFilter 里后写的同 target 指令覆盖先写的 ⇒ `RUST_LOG=easytier_core=debug` 也压不动。
-//!    真要读上游：去 VPS 上那一发 hub（M1 采集走的就是它），别让明文 secret 落在用户机器上。
+//!    真要读上游：去 VPS 上那一发 hub（M1 采集走的就是它），别让上面那一组落在用户机器上。
 use tracing_subscriber::EnvFilter;
 
 /// 上游那三个 crate 的库名（Cargo.lock:1935/2040/2107 就是 `easytier`、`easytier-core`、
@@ -153,7 +157,8 @@ mod tests {
     fn log_filter_bad_rust_log_keeps_the_pins() {
         // 这一条不是「实现之后才成立」的行为，而是钉住我们依赖的那半截上游语义：
         // lossy 是**逐条**丢弃的（`builder.rs:146-159`），所以拼在末尾的卫生钉不会被坏的开头连坐
-        // ——明文 circle secret 只出现在 easytier 的 WARN/ERROR Debug-print 里，那两档绝不能放行。
+        // ——带那一组标识（圈子名 / 对端 URL / 摘要）的是 easytier 那一行 **WARN**（`client.rs:37`，成因见模块文档第 2 条），
+        // 而 WARN 正是裸 `warn` 与裸 `debug` 都会放行的那一档，绝不能进日志。
         let out = capture_filter(EnvFilter::new(filter_spec(Some("osnet=nonsense"))), emit_errors);
         assert!(
             !out.contains("上游 error"),
@@ -175,7 +180,7 @@ mod tests {
         let out = capture(&filter_spec(Some("debug")), emit_four);
         assert!(
             !out.contains("上游 warn") && !out.contains("上游 debug"),
-            "easytier 系连 WARN 都带明文 circle secret，绝不能因为裸 RUST_LOG=debug 就进日志。实际：{out}"
+            "上游那行带标识的 WARN 就在 warn 档（裸 `warn`/`debug` 都放行它），绝不能因为裸 RUST_LOG=debug 就进日志。实际：{out}"
         );
     }
 
@@ -204,7 +209,7 @@ mod tests {
     fn log_filter_unpinned_bad_spec_enables_global_error() {
         // 这一条钉的不是我们的实现，是卫生钉**为什么承重**：同一条坏 spec 去掉末尾三条 `=off`，
         // statics 就全空 ⇒ `builder.rs:334` 那条 default = ERROR 装上 ⇒ 自家与上游的 error 一起落地。
-        // 而 easytier 的 ERROR 行正是 Debug-print 整个 `NetworkIdentity`（明文 circle secret）的那一档。
+        // 上游被全局 ERROR 放进来时带得走的那一组（圈子名 / 对端 URL / 摘要），成因见模块文档第 2 条。
         // 所以钉既压住 opt-in 的上游，也挡住「一个 typo 换来全局 ERROR」——去掉钉这条就必须红。
         let out = capture_filter(EnvFilter::new("osnet=nonsense"), emit_errors);
         assert!(

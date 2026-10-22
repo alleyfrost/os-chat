@@ -32,7 +32,7 @@ use tauri::Manager;
 /// `network_secret` 写死成 `None` ⇒ 这一行没有明文，带得走的是圈子名与摘要那一格（真值）。
 /// 用户级 standing rule：secret/device_token 绝不进日志；圈子名与摘要数组由
 /// `crates/osnet/tests/archive_hygiene.rs` 拦在档外。要连上游 WARN 一起拦，得用 osctl
-/// `filter_spec` 那三条 `easytier*=off` 钉——app 侧没有，台账 §33 登记着。
+/// `filter_spec` 那三条 `easytier*=off` 钉——app 侧没有：§35 裁决不追加到这里，只在（e）那一发的显式 `RUST_LOG` 串里拼。
 /// 这条字符串本身由下方 `dev_filter_hygiene` 那组和 `crates/app/tests/log_filter_hygiene.rs` 钉住。
 /// release 走裸 `"warn"`，一切低于 warn 都不打；`RUST_LOG` 覆盖是用户显式 opt-in，
 /// 且这里不追加任何钉，所以 `RUST_LOG=debug` 会把上面那行连同上游全部 DEBUG 一起放进来。

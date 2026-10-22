@@ -13,7 +13,16 @@
 // ⇒ 「把 easytier 压到 warn」这个 remedy 压不住漏出去的那一行：**warn 正是它的级别**，
 //   裸 `warn` 默认放行。真正拦得住的写法是 osctl 那三条 `easytier*=off` 钉
 //   （`crates/osctl/src/logging.rs` 的 `filter_spec`），app 侧没有。
-// 所以这里三条各钉一件事：注释文本、filter 的真实行为、以及「有钉 vs 没钉」的对照。
+// §35 的裁决：app 侧**也不加**——`DEV_DEFAULT_FILTER` 只在 `debug_assertions` 那半截生效（[lib.rs:44-47](../src/lib.rs)），
+// 改它治不到产出那两份泄漏抓取文件的 release 载体，也治不到显式 `RUST_LOG` 那一发；要拦就在（e）那一发的串里拼
+// （单源 = 本文件 `capture_spec()`）。
+//
+// 所以这里五测试各钉一件事：注释文本、裸常量的真实行为、「有钉 vs 没钉」的对照、
+// fixture 的档位与**真实发射行**一致、以及 `capture_spec()` 那一发确实读得到三条具名字符串。
+// 一处**已知不等价**（不影响结论，但别把本文件当载体的复刻）：抓取层的 target 面——
+// 这里的 fmt 层 `with_target(true)`，桌面载体是 `with_target(false)`（[lib.rs:72](../src/lib.rs)）。
+// 判据一律认**消息文本**，两侧都能落，所以结论照原样成立；真正靠 target 区分的是本文件内部的选路，
+// 而载体侧靠消息文本区分就够（§32.4 那三条具名字符串本来就是文本判据）。
 //
 // 判红口径与本仓其他静态门一致（同源写法见 `crates/osnet/tests/dep_pin.rs`）：
 // **锚点找不到就判红，不当跳过**。
@@ -52,8 +61,25 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Shared {
 
 /// 上游那行 identity 日志的 target（`peers/foreign_network/client.rs`）。
 const UPSTREAM: &str = "easytier_core::peers::foreign_network::client";
-/// 自家一行，用作对照：它落地才证明没落地的那行是被定点压掉的，不是整体静默。
+/// 自家两条，用作对照：它们落地才证明没落地的那两行是被定点压掉的，不是整体静默。
+/// 这两枚 target 就是 M4i 台账 §32.4 那三条**具名字符串**的发源地
+/// （`osshare::server` = `server.rs` 的 `share inbox commit …`，`app::supervisor` = `supervisor.rs` 的
+/// `收件事件找不到行 id=`，`app::platform` = `platform.rs` 的 `桌面通知未起来：`），
+/// 所以按（e）那一发的读取面拼，不按泛泛的「自家日志」拼。
+const OWN_SHARE: &str = "osshare::server";
 const OWN: &str = "app::supervisor";
+const OWN_NOTIFY: &str = "app::platform";
+
+/// （e）那一发抓取用的 filter 串——**单源在这里**，台账只引它（§33.4 的裁决：`DEV_DEFAULT_FILTER` 本身不动，
+/// 只在显式 `RUST_LOG` 里追加那三条上游 `off` 钉；理由与代价见 §35）。
+/// 这一枚串必须经 `RUST_LOG` 交给载体，不能被 `DEV_DEFAULT_FILTER` 顶替：[lib.rs:44-47](../src/lib.rs)
+/// 那两处分支里，显式 env 先赢、否则只在 `debug_assertions` 下用常量 ⇒ 常量既碰不到 release 载体，也碰不到这一发。
+fn capture_spec() -> String {
+    format!(
+        "{},easytier=off,easytier_core=off,easytier_proto=off",
+        app::DEV_DEFAULT_FILTER
+    )
+}
 
 fn capture(spec: &str) -> String {
     let shared = Shared::default();
@@ -68,7 +94,9 @@ fn capture(spec: &str) -> String {
     tracing::subscriber::with_default(registry, || {
         tracing::debug!(target: UPSTREAM, "upstream identity debug");
         tracing::warn!(target: UPSTREAM, "upstream identity warn");
+        tracing::debug!(target: OWN_SHARE, "own share debug");
         tracing::warn!(target: OWN, "own warn");
+        tracing::warn!(target: OWN_NOTIFY, "own notify warn");
     });
     let bytes = shared.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
     String::from_utf8_lossy(&bytes).into_owned()
@@ -144,11 +172,8 @@ fn dev_default_filter_passes_the_upstream_identity_warn() {
 
 #[test]
 fn only_the_upstream_off_pins_block_that_warn() {
-    let pinned = format!(
-        "{},easytier=off,easytier_core=off,easytier_proto=off",
-        app::DEV_DEFAULT_FILTER
-    );
-    let out = capture(&pinned);
+    // 拼法单源在 `capture_spec()`——本文件与台账 §35 引的都是同一枚串，不在这里重拼一份。
+    let out = capture(&capture_spec());
     assert!(
         !out.contains("upstream identity warn"),
         "对照不成立：`easytier*=off` 三条钉应当压住上游那行 WARN——osctl 用的就是这个写法。\
@@ -157,5 +182,73 @@ fn only_the_upstream_off_pins_block_that_warn() {
     assert!(
         out.contains("own warn"),
         "钉只该压上游：自家 warn 一起被压住的话，这条对照什么也没证明。实际捕获：\n{out}"
+    );
+}
+
+/// 在真实源码里找那一行发射，返回它用的 `tracing::` 宏名。
+/// 判红口径与本文件其余门一致：**锚点找不到就判红**，读不到文件、一行不匹配、匹配到多行都算红。
+fn emit_level(rel: &str, marker: &str) -> &'static str {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+    let src = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("锚点没了：读不到 {}（{e}）", path.display()));
+    let hits: Vec<&'static str> = src
+        .lines()
+        .filter(|line| line.contains(marker))
+        .filter_map(|line| {
+            ["debug", "info", "warn", "error"]
+                .into_iter()
+                .find(|level| line.contains(&format!("tracing::{level}!")))
+        })
+        .collect();
+    assert!(
+        hits.len() == 1,
+        "`{marker}` 在 {} 里匹配到 {} 行带 `tracing::` 宏的发射，本门要的是**一发实发**：{hits:?}",
+        path.display(),
+        hits.len(),
+    );
+    hits[0]
+}
+
+#[test]
+fn fixture_levels_are_the_levels_the_real_lines_emit() {
+    // 上面两条行为门读的是**档位**：`share inbox commit` 那一行取不取得到，取决于它是 debug 还是 warn，
+    // 而这正是 §8.0 那一格踩过的坑（release 默认 filter 是 `warn`，一行 `info!` 结构性取不到）。
+    // fixture 里的档位是手写的，所以必须对着真实发射手校验——**源码里的档位漂了这条就红**，
+    // 不能靠台账里那句「是 `tracing::debug!`」自证。
+    assert_eq!(
+        emit_level("../osshare/src/server.rs", "share inbox commit"),
+        "debug",
+        "（e）要多读的那行档位变了 ⇒ §33.3 的 filter 值要重拼、本文件的对照面要重读"
+    );
+    assert_eq!(
+        emit_level("src/supervisor.rs", "收件事件找不到行 id="),
+        "warn",
+        "④′ 判据那一行的档位变了 ⇒ §32.4 的分档表要重读"
+    );
+    assert_eq!(
+        emit_level("src/platform.rs", "桌面通知未起来"),
+        "warn",
+        "③ 判据那一行的档位变了 ⇒ §32.4 的分档表要重读"
+    );
+}
+
+#[test]
+fn capture_spec_reaches_every_named_string_and_still_drops_upstream() {
+    // 这条钉的是（e）那一发的**读取面**：三条具名字符串各来自一枚 target、各自一档，
+    // 追加那三条 `off` 之后必须**一枚都不丢**——否则「抓取文件里没有 `share inbox commit`」
+    // 就分不清是「生产者没 publish」还是「被我们自己的钉压掉了」（§32.4 的判据依赖这一格）。
+    let spec = capture_spec();
+    let out = capture(&spec);
+    for marker in ["own share debug", "own warn", "own notify warn"] {
+        assert!(
+            out.contains(marker),
+            "`{spec}` 把（e）要读的 `{marker}` 一起压掉了——这一发抓取文件就没法按 §32.4 分档。\
+             实际捕获：\n{out}"
+        );
+    }
+    assert!(
+        !out.contains("upstream identity debug") && !out.contains("upstream identity warn"),
+        "同一个串里上游两档都该被 `off` 压住——圈子名/对端 URL/摘要那一组不能进 /tmp 抓取文件。\
+         实际捕获：\n{out}"
     );
 }
