@@ -52,8 +52,11 @@ step() { echo; echo "== $*"; }
 # 本门已经在 `cd …/../..` 之后跑，所以按仓库根相对路径 source。
 source scripts/common/carrier_fingerprint.sh
 
-step "① cargo test -p app --lib + workspace 全目标 clippy"
+step "① cargo test -p app --lib + 通知后端漂移门 + workspace 全目标 clippy"
 cargo test -p app --lib
+# 通知后端那条 feature 是「不改代码也能漂」的耦合（漂了不报错、不写日志，只在前景收消息时不弹横幅），
+# 所以在这扇门产 .app 之前先由 Cargo.toml/Cargo.lock 的文本判一次。判据：crates/app/tests/notify_backend.rs。
+cargo test -p app --test notify_backend
 # clippy 的口径必须是 --all-targets：只跑 `cargo clippy --workspace` 看不见任何测试目标。
 # 本仓 2026-10-20 就这么漏过一次——那一档把 lib/bins 的 12 条清零并记账「清零」，而 tests/onboard、
 # tests/share_tcp、tests/frame 里还挂着 4 条，直到下一档手跑 --all-targets 才现形。
@@ -166,7 +169,12 @@ assert_bundle_shape() {
   # M4z：本批新增那条用户可见文案必须在这份 Mach-O 里出生。§15.2 第三点说桌面「连字符串面都取不出这一族」，
   # 取的是 `durability` 那个**符号名**；文案常量是裸 UTF-8 字面量，`grep -aF` 吃得动（判据与读数见 scripts/common/）。
   assert_carrier_fingerprint "$BIN" "$tag 桌面产物"
-  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次"
+  # §22.4 ④：UN 后端不仅要开在 Cargo.toml 里，还要真链进这份 Mach-O。① 那扇门判的是文本，
+  # 这一格判的是产物——dylib 的引用在 LC_LOAD_DYLIB 里，otool 吃得动（grep -c 而非 -q：同 /index.html 那条的 SIGPIPE 口径）。
+  UN_HITS=$(otool -L "$BIN" | grep -cF 'UserNotifications.framework' || true)
+  test "$UN_HITS" -gt 0 \
+    || { echo "$tag 产物没链 UserNotifications.framework——notify-rust 走回了 NS 后端，「本 app 在自己前景时永远不弹横幅」这条缺陷就回来了（① 的漂移门判文本，这一格判字节）"; exit 1; }
+  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次、UserNotifications.framework 命中 $UN_HITS 次"
 }
 assert_bundle_shape ⑤
 

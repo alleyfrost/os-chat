@@ -56,3 +56,10 @@ tauri-plugin-single-instance = "2.5.4"
 # 加它只是把它变成直接依赖、并多要一个 NSPasteboard feature ⇒ 不重解版本、不动锁里已有的字节。
 # default-features=false + std 与 tauri 那一份同口径（开 default 会把整个 AppKit 拉进来编一遍）。
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
+# §22.4 ④：桌面通知换到 notify-rust 的 UN 后端。默认那具（mac-notification-sys 的 NS 后端）
+# 的 delegate **没实现** `shouldPresent:`，系统默认「本进程在自己前景时不弹横幅」——
+# 开着 oschat 收消息永远没横幅，不报错也不写日志。UN 那具的 `willPresentNotification` 回
+# `Banner | Sound`，前景也弹。开在这条 feature 靠的是 cargo 的 feature 合并：插件要的是
+# notify-rust "4.18"，本 crate 对 macos 目标直接依赖同一份并开这一条 ⇒ 锁里多一份
+# mac-usernotifications。由 crates/app/tests/notify_backend.rs 钉着，漂了就判红。
+notify-rust = { version = "4.18.2", features = ["preview-macos-un"] }

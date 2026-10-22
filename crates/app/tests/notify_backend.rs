@@ -1,0 +1,117 @@
+// 桌面通知走哪一具后端——§22.4 第 ④ 条的漂移门。
+//
+// 为什么这条耦合需要一门：`tauri-plugin-notification` 在 macOS 上把活交给 notify-rust，
+// 而 notify-rust 有两具后端。默认的 NS 那具（mac-notification-sys）其 delegate **没实现**
+// `shouldPresent:`，系统默认值是「本进程在自己前景时不弹横幅」——于是开着 oschat 收消息永远不出横幅，
+// 不报错、不写日志、界面上什么痕迹都没有。换 `preview-macos-un` 那具（UNUserNotificationCenter，
+// delegate 的 `willPresentNotification` 回 `Banner | Sound`）才修得好，靠的是 cargo 的 feature 合并：
+// 本 crate 对 macos 目标直接依赖同一个 notify-rust 并开这条 feature。
+//
+// 这条耦合「不改代码也能漂」的两个方向都静默：
+// 1) 那行 feature 被删 ⇒ 编译照过、锁里 `mac-usernotifications` 消失，症状回到「前景不弹」；
+// 2) notify-rust 在锁里解析成两份 ⇒ feature 开在我这一份上，插件用的还是 NS 那一具，
+//    看着修了其实没修。所以两条都由文件文本判，不由运行时判。
+//
+// 判红口径与本仓其他静态门一致（同源写法见 `crates/osnet/tests/dep_pin.rs`）：
+// **锚点找不到就判红，不当跳过**——文件改名或写法变了，这条门就该立刻停止作证。
+
+use std::path::{Path, PathBuf};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("定位不到仓库根")
+}
+
+fn read(rel: &str) -> String {
+    let path = repo_root().join(rel);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {rel}（{path:?}）：{e}"))
+}
+
+/// 锁文件里某个包名的 `[[package]]` 段落若干。
+fn lock_packages(lock: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in lock.split("[[package]]") {
+        let Some(rest) = block.split(&format!("name = \"{name}\"")).nth(1) else {
+            continue;
+        };
+        let version = rest
+            .split_once("version = ")
+            .and_then(|s| s.1.split('"').nth(1))
+            .unwrap_or("<无 version 行>");
+        out.push(version.to_string());
+    }
+    out
+}
+
+/// 清单里真正**声明** notify-rust 的那些行（注释不算——注释里出现 crate 名是常态，
+/// 拿它当锚点会让这条门在第一行就判错东西）。
+fn notify_rust_decls(manifest: &str) -> Vec<(String, String)> {
+    let mut section = String::new();
+    let mut out = Vec::new();
+    for line in manifest.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            section = t.to_string();
+        }
+        if t.starts_with('#') || !t.contains("notify-rust") {
+            continue;
+        }
+        out.push((section.clone(), t.to_string()));
+    }
+    out
+}
+
+#[test]
+fn app_manifest_opens_the_un_backend_for_macos() {
+    let text = read("crates/app/Cargo.toml");
+    let decls = notify_rust_decls(&text);
+    assert_eq!(decls.len(), 1, "crates/app/Cargo.toml 里声明 notify-rust 的行应当只有一行：{decls:?}");
+    let line = &decls[0].1;
+    assert!(
+        line.contains("preview-macos-un"),
+        "notify-rust 那行没开 preview-macos-un：换回 NS 后端就等于「本 app 在自己前景时永远不弹横幅」"
+    );
+}
+
+#[test]
+fn the_un_backend_is_actually_resolved_in_the_lock() {
+    let lock = read("Cargo.lock");
+    assert!(
+        lock_packages(&lock, "mac-usernotifications").len() == 1,
+        "锁里没有唯一一份 mac-usernotifications（读到 {} 份）——feature 没生效或依赖漂了，UN 后端不在产物里",
+        lock_packages(&lock, "mac-usernotifications").len()
+    );
+}
+
+#[test]
+fn the_plugin_and_the_app_share_one_notify_rust() {
+    // feature 合并只对「同一份」notify-rust 成立：解析出两份就是各用一具后端，
+    // 本 app 开了 UN、插件仍走 NS——症状与没修一模一样，但编译与测试都是绿的。
+    let lock = read("Cargo.lock");
+    let versions = lock_packages(&lock, "notify-rust");
+    assert!(!versions.is_empty(), "锁里根本没有 notify-rust——插件的通知面换人了，这条门该重写而不是恒绿");
+    assert_eq!(versions.len(), 1, "锁里解析出多份 notify-rust：{:?}——feature 开在哪一份上没人知道", versions);
+
+    let plugin = read("crates/app/Cargo.toml");
+    assert!(
+        plugin.contains("tauri-plugin-notification"),
+        "crates/app/Cargo.toml 里找不到 tauri-plugin-notification——桌面通知的发射面不在这了"
+    );
+}
+
+#[test]
+fn the_macos_gate_does_not_leak_into_android() {
+    // 这条 feature 只准长在 macos 目标的段里：挪到 [dependencies] 会把 objc/UN 的依赖树
+    // 带上 Android 交叉编译，症状是 android_apk.sh 编不过，而这里判的是文本。
+    let text = read("crates/app/Cargo.toml");
+    let decls = notify_rust_decls(&text);
+    assert!(!decls.is_empty(), "crates/app/Cargo.toml 里找不到 notify-rust 的声明行——锚点没了");
+    for (section, line) in &decls {
+        assert!(
+            section.contains("target.") && section.contains("macos"),
+            "notify-rust 声明在 `{section}` 段里（{line}）——它必须只在 macos 目标段，否则 Android 交叉编译会带上 objc/UN 依赖树"
+        );
+    }
+}
