@@ -2641,6 +2641,9 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
    `-only name` 在这台机上回空，别再走那条）。本轮 17:36 那发对照失败就是屏锁（`locked=1`，17:41 复量），
    不是产品没弹——**这一条把「没弹」和「看不见弹了」分开**。屏锁还会连带毒化别的读数：
    `m4g_ui 37315 fields` 回空、`m4m_ax_text 37315` 报「AXWebArea 不在位」（§21.4 第 3 条那个冷启动解释**不适用于屏锁**）。
+   【口径收窄，2026-10-22 §26.7】上面「连带毒化」这个用词**过强**：同一屏锁下原生 AppKit 应用的树照吐（Finder pid 547 `m4g_ui 547 fields` 现读 **123 行**），
+   坏的不是本机 AX 会话，而是 **oschat 自己的 WKWebView 在屏锁下不出树**。这条收窄**不改**这一句的结论（屏锁期间桌面上「看得见 / 点得动」的格子仍结构性跑不了），
+   也**不改**§9 里那条禁忌——System Events 依旧一禁。
 2. **横幅探测器**：`/tmp/m4g_ui <NotificationCenter pid> fields`，命中形状是 `AXStaticText value=标题 / value=正文`。
    不要用 `screencapture`（这台机不可用）、不要读 usernoted 的 sqlite（不可 permitted）、不要 `log show --predicate process=="usernoted"`
    （本轮实测那 25 s 窗口只回 **1** 行，等于没有）。
@@ -3027,7 +3030,7 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 | 手机载体 | debug APK **1,290,854,428 B** / mtime `Oct 22 11:37` / sha256 前 16 **`94302c37ff0e13db`**；`dumpsys package com.oschat.app` 现读 **`lastUpdateTime=2026-10-22 11:50:42`**（上一发是 10-21 14:37:28）；WebView devtools 进程 **27557**、CDP 页 `visibilityState=visible` | `ls -l` + `shasum -a 256` + `adb shell dumpsys package` + `/proc/net/unix` 找 socket + `curl :9222/json/list` |
 | 共享域 | 仍是 §25.0 那一发热点，**没重新切网**。手机侧 LAN 节点在环上、抽屉现读 `Mac-host（局域网）` / `局域网直连` / hint `局域网直连：对方需要确认`；RTT 逐次现读 54 → 145 → 100 → 87 ms | CDP 读 `document.body.innerText` 与 `.node-arm` 文本 |
 | 屏锁 | `/tmp/m4lock` 现读 **`locked=1 onConsole=1`**（11:55:25）；`lsappinfo front` = **`ASN:0x0-0x1001:`**（不是 oschat） | §22.5 第 1 条那两读并用 |
-| 桌面 AX 面 | `m4g_ui 4868 fields` 回显 **0 行**（rc=0、stderr 空） | 这条**不是新发现**，就是 §22.5 第 1 条写过的连带毒化：屏锁期间整棵 web area 不吐，`m4g_ui` 回空。⇒ 本轮桌面上任何「看得见 / 点得动」的格子都结构性跑不了 |
+| 桌面 AX 面 | `m4g_ui 4868 fields` 回显 **0 行**（rc=0、stderr 空） | 这条**不是新发现**，形态就是 §22.5 第 1 条记的那条：屏锁期间 oschat 的整棵 web area 不吐，`m4g_ui` 回空。**但那句里「连带毒化」四个字本轮被 §26.7 收窄**——同一屏锁下 Finder 的 AX 树现读仍 123 行，本机 AX 会话没坏。⇒ 本轮桌面上任何「看得见 / 点得动」的格子都结构性跑不了 |
 | 桌面日志面 | `LC_ALL=C grep -c m4i-l2 /tmp/m4i-l4-app.log` = **0** | 不是「没收到」的反证：release 默认 filter 是 `warn`，offer 事件是 `info!`（§8.0 那条结构性口径） |
 
 ### 26.1 本轮桌面 `.app` 编了**三**发（动作记录，不是读数）
@@ -3148,3 +3151,40 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 * 卫生门 `cargo test -p osnet --test archive_hygiene` **现跑 = 5 passed / 0 failed**。
 * **不进档**：设备序列号、`lan-…` 那串每安装唯一设备号与由它派生的 blob 目录名、热点网关 MAC、匹配码、`secret` / `device_token`、
   本轮圈子名。`oschat.toml` **一次没读**；`lan.json` 本轮**没读**。
+
+### 26.7 收尾段（屏锁没解，本轮只在工具面上推进）· 2026-10-22 12:04–12:07
+
+桌面 `.app` 这一段**一发没编**（§26.1 那三发之后计数不再涨）。四条现读、一节工具腿、一条 U137 复量。
+
+| 项 | 读数 | 取法 |
+| --- | --- | --- |
+| 屏锁 | `locked=1 onConsole=1` / 本地 12:07:15 | `/tmp/m4lock` **要跑不要 `cat`**——那是 53,576 B 的 Mach-O，`cat` 出来是一坨段名 |
+| 桌面载体 | pid 4868 仍在跑、`lstart` 不变 `Thu Oct 22 11:29:58 2026` | `ps -p 4868 -o lstart=,etime=`（`etime` 现读 34 分，活值不当锚点） |
+| oschat AX 面 | `m4g_ui 4868 fields` = **0 行**、`m4g_ui 4868 hier` = **0 行** | 新命令在同一棵树上同样回空 ⇒ 不是命令写错，是树不吐 |
+| **Finder AX 面** | `m4g_ui 547 fields` = **123 行**（同一屏锁、同一台机、同一次会话里） | 这一条把 §22.5 第 1 条那句「连带毒化」**收窄**——本机 AX 会话活着，不吐的是 oschat 自己的 WKWebView |
+
+**#332 的工具腿落地**：`/tmp/m4g_ui.swift` 加了一条 `hier`，每行多打 `path=`（结构索引，`0.3.1.…`）、`names=`（最近四层有名祖先）、
+`pos=` / `size=`（`AXValueGetValue` 解 `AXPosition` / `AXSize`）、`ident=`（`AXIdentifier`）。三条验据全现跑：
+
+1. **既有命令一字没动**：`fields` 与 `enabled` 在同一棵活树（Finder 547）上新旧二进制 `diff` = **0 行**、`cmp` 通过
+   ⇒ 之前所有 `m4g_ui … fields` 读数换到新二进制可逐字节复现，`press` / `setv` 的编号也没漂（同一个 `collect()`、同一次遍历序）。
+2. **新面不是死代码**：Finder 123 行**全**带 `path=0.…`、`pos=` 无一为 `?`；同字那族 `title='标签…'` 共 **19 行 → 19 条唯一 path**
+   ⇒ 两枚同字 `华为手机` 在这一面上分得开（② 要的正是这个）。
+3. **`ident=` 不可指望**：Finder 那 123 行里 `ident=''` **全空**（原生 AppKit 不填）。⇒ 真到判 ② 时按 `path` + `names` + `pos` 走，`ident` 只算附带。
+
+旧二进制留在 `/tmp/m4g_ui.bak-20261022`（80,120 B / 12:05），装上去的那发 82,568 B / 12:07。
+
+**没走的那条路，记下来免得下一档再撞**：`target/debug/bundle/macos/oschat.app/Contents/MacOS/oschat` 现读 **164,301,880 B / `Oct 21 15:51`**——
+**早于 §23 与 §25 那两批源码改动**；它和 `target/release/…` 那发的 `CFBundleIdentifier` 现读**同为 `com.oschat.app`**（`PlistBuddy` 两读），
+而单实例插件挂在 [lib.rs:115](../../crates/app/src/lib.rs)（`cfg(not(target_os = "android"))`，debug 同样编进去），
+第二实例认出同类后直接 `exit(0)` ⇒ **启 debug 那发不会多出第二个 UI，只会把在跑的 release 窗顶出来**；
+再叠上屏锁期间 debug 一样不吐树 ⇒ 换 debug 载体对 ② 一点用没有，**不为此烧重编**。
+
+**U137 复量**（本轮新读，不搬 §21 那句话）：`~/projects/github/EasyTier` 里 `git fetch --tags` 之后
+`git ls-remote --tags origin` 尾部 = `v2.6.1 / v2.6.2 / v2.6.3 / v2.6.4 / v2.7.0`——**上游最新仍是 `v2.7.0`**，
+与我们这一发 pin 同一版（[Cargo.lock:1938](../../Cargo.lock) `?tag=v2.7.0#8b7f1f0196…`）
+⇒ U137 继续记**环境阻塞（≠PASS ≠FAIL）**：没有新 tag，就没有可判的格，这一格不欠产品任何东西。
+
+⇒ **② 与 ④ 的「到人眼前」两格本轮仍未判**，拦路的还是同一条：屏锁。§26.5 那两件要先问的事**一件没动**——
+本轮没有解锁、没有动 `/Applications`、没碰系统设置、没换网。
+台账在 §26.6 那句「五处」之后**又就地改了两处**（§26.0 桌面 AX 那一行、§22.5 第 1 条那句「连带毒化」），**§2 勾框计数不变**。
