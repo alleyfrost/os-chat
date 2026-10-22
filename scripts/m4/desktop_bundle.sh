@@ -9,9 +9,11 @@
 #   ④ cargo tauri build --features custom-protocol --bundles app —— 产 .app
 #   ⑤ 产物结构断言：Contents/MacOS/oschat 在位且可执行、Info.plist 五条（identifier/executable/icon/
 #      CFBundleURLTypes 的 oschat scheme/CFBundleDocumentTypes 的 Alternate rank）、
-#      二进制里内嵌前端命中 /index.html
-#   ⑥ dmg 腿（app+dmg 一起点，理由见下）+ 产物结构复量 + 读数格：.app 体积、dmg 体积、codesign 身份、
-#      devUrl 字面量计数——读数那几格只抄不判红，口径同 M3c release 门的三格
+#      二进制里内嵌前端命中 /index.html、链上 UserNotifications.framework、request_notify_auth 那句人话在字节里、
+#      签名标识符等于 bundle id 且不是 linker 那枚 adhoc 戳（台账 §26.9——daemon 按这一枚认通知归属，对不上就整个拒）
+#   ⑥ dmg 腿（app+dmg 一起点，理由见下）+ 产物结构复量 + 读数格：.app 体积、dmg 体积、整包 codesign 读数、
+#      devUrl 字面量计数——读数那几格只抄不判红，口径同 M3c release 门的三格；
+#      签名那一条的判红在 ⑤（吃的是内层可执行文件），⑥ 这一格抄的是同一发产物整包那一面
 #
 # ⑤ 后两条（scheme 与 document types）是 M4h §5.4 那「两格」：读的是**产物里那份** Contents/Info.plist，
 # 不是仓库里的 crates/app/Info.plist。离线判据 ⑭ 已经比过「源 plist 与 desktop::INTAKE_SCHEME 逐字同」，

@@ -106,11 +106,14 @@ macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autost
   "shortDescription": "局域网与 P2P 设备间的点对点分享",
   "longDescription": "oschat 在你自己的设备之间直接传文本与文件：圈子面走 P2P 组网，局域网面走同网段直连。数据只落在本机与对端本机，不经任何第三方服务器。",
   "copyright": "© 2026 alleyfrost",
-  "icon": [ …既有七条… ]
+  "icon": [ …既有七条… ],
+  "macOS": { "signingIdentity": "-", "hardenedRuntime": false }
 }
 ```
 
 `crate_name`/`productName` 用现有 `oschat`；`identifier` 用现有 `com.oschat.app`。产物：`target/release/bundle/macos/oschat.app` 与 `target/release/bundle/dmg/oschat_0.2.0_aarch64.dmg`。
+
+**M4i §27 补一段（这一段原文没有，漏掉的代价实测到了）**：`macOS` 那一段不是可选装饰——`tauri-bundler` 只在 `bundle.macOS` 存在时才走整包签名那条路（`tauri-bundler-2.10.2/src/bundle/macos/sign.rs:41-42` 读不到就回 `None`，`app.rs:117-119` 那个 `else if let Some(keychain)` 块整个不跑），缺它的产物只剩链接器那枚 `<crate>-<hash>` adhoc 戳。macOS 的 `usernotificationsd` **按签名标识符认通知归属**，对不上就在它自己的连接鉴权层拒掉 `requestAuthorization`（台账 §26.9 引的是 daemon 原话，§27 是补上之后 daemon 放行的复量）。取 `signingIdentity: "-"`（自签/adhoc；bundler 对这枚身份有专门处理，`dmg` 那一腿不因此炸，`dmg/mod.rs:195-196`）+ `hardenedRuntime: false`（上游 `config.rs:658-659` 默认是 `default_true`，这里必须显式关掉，否则给一版本来能跑的产物新加一道运行时门）。分发口径不变：真要出门仍要 Developer ID + notarize。
 
 发布口径不变（Cargo.toml 那条注释已经写了）：先 `npm --prefix crates/app/ui run build`，`--features custom-protocol` 必带——否则窗口读 devUrl，裸产物白屏。
 
@@ -118,10 +121,10 @@ macOS 策略取默认 `MacosLauncher::LaunchAgent`（源码 `tauri-plugin-autost
 
 1. **离线静态判据** `scripts/m4/desktop_residency_checks.mjs`（照 `manifest_checks.mjs` 的纪律：全绿才一次性打 stdout，stdout 非空 ⇔ 判据成立）：
    - 三条插件在 `Cargo.toml` 里必须位于 `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]` 段内（在 `[dependencies]` 段就是红）；
-   - `tauri.conf.json` 的 `bundle.active == true`、`targets` 含 `app`、`category`/`shortDescription` 非空、`icon` 含 `icons/icon.icns`；
+   - `tauri.conf.json` 的 `bundle.active == true`、`targets` 含 `app`、`category`/`shortDescription` 非空、`icon` 含 `icons/icon.icns`；**M4i §27 加一条：`bundle.macOS.signingIdentity` 必须是非空字符串**（整段缺失或空串都判红——它空着的时候 bundler 一个 `codesign` 都不跑，产物停在链接器那枚 adhoc 戳上，通知归属无从谈起）；
    - `lib.rs` 的桌面 builder 链上四条注册都在（single-instance / autostart / notification / tray），且**发射通知的调用点数 ≥ 2**（圈子面 + LAN 面，M4e 那条漏平面的教训钉成字节判据）；
    - `capabilities/default.json` 的 permissions 一字未增（防「顺手加个 plugin:default」把权限面放宽）。
-2. **构建门** `scripts/m4/desktop_bundle.sh`：①`cargo test -p app --lib` ②node 离线判据 + 既有四判据复量 ③`npm run build` + `ui_budget.sh` ④`cargo tauri build --features custom-protocol` ⑤产物结构断言（`Contents/MacOS/oschat` 存在且可执行、`Info.plist` 的 `CFBundleIdentifier == com.oschat.app`、`CFBundleIconFile` 指到真实 icns、内嵌前端产物命中 `/index.html`——**T6 实测更正：这一发不在 `Resources` 里**，`custom-protocol` 的资源是编进 Mach-O 的，`Contents/Resources/` 只有 `icon.icns`；真实判据是 `strings -a Contents/MacOS/oschat | grep -cF '/index.html'`，首跑命中 6）⑥读数格（.app 体积、dmg 体积——只抄不判红，照 M3c release 门那三格的口径）。
+2. **构建门** `scripts/m4/desktop_bundle.sh`：①`cargo test -p app --lib` ②node 离线判据 + 既有四判据复量 ③`npm run build` + `ui_budget.sh` ④`cargo tauri build --features custom-protocol` ⑤产物结构断言（`Contents/MacOS/oschat` 存在且可执行、`Info.plist` 的 `CFBundleIdentifier == com.oschat.app`、`CFBundleIconFile` 指到真实 icns、内嵌前端产物命中 `/index.html`——**T6 实测更正：这一发不在 `Resources` 里**，`custom-protocol` 的资源是编进 Mach-O 的，`Contents/Resources/` 只有 `icon.icns`；真实判据是 `strings -a Contents/MacOS/oschat | grep -cF '/index.html'`，首跑命中 6；M4i 又加三格——链上 `UserNotifications.framework`（`otool -L`）、`request_notify_auth` 那句人话在字节里（`grep -aFc`）、**签名标识符等于 bundle id 且不是链接器那枚 adhoc 戳**（`codesign -dvvv` 读 `Identifier=` 与 `linker-signed` 两处，§27））⑥读数格（.app 体积、dmg 体积、整包 codesign 读数——只抄不判红，照 M3c release 门那三格的口径；签名那条的判红在 ⑤，吃的是内层可执行文件）。
 3. **单测**：`desktop.rs` 四个纯判据 + 文案表 + tray id 表；`commands.rs` 两条自启命令的形态走 `cargo test -p app --lib`。
 4. **肉眼门 U100–U107**（成文于本档 §9，跑真 .app）：✕ 后进程还在且托盘在 / 点 Dock 或托盘唤回原窗不重建 / 二次启动只唤窗不起第二进程 / 两台机互发消息桌面出通知且归属 oschat / 自启开关打开后 `~/Library/LaunchAgents/oschat.plist` 出现、关掉后消失 / 托盘退出后数据面干净收尾（进程消失 + 两口释放 + 无 panic 无收尾失败行；T6 更正：**不看「日志里有 shutdown 那一发」**，`supervisor::shutdown` 成功时不打日志）。
 

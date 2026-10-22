@@ -2630,8 +2630,8 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
 | --- | --- | --- |
 | ① | 本档 §5 原 U103 行、§21.6 倒数第二行 | 已就地更正为「这条路径不弹授权框」。原话让用户去等一个永不到来的「允许」点击 |
 | ② | [platform.rs:123](../../crates/app/src/platform.rs)、`:126-127` | **已改，见 §23.1.2**。注释两处假话：「还要 spawn 一个 helper 进程」（NS 后端在同一个 spawn 里 `Drop` 投递）、「这一发是本机唯一的记录」（投递错误被上游 `.ok()` / `let _ =` 吞掉，那条 warn 根本到不了） |
-| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口。**§26.4 收窄**：`c747303` 后**拒绝侧有了一行 warn**（载体上真打出来了，§26.3），**成功侧仍旧什么都没有** ⇒ 这条登记继续留着，措辞改「成功侧」。**§26.8 再收窄一次**：拒绝侧连「换后端 / 加自检出口」都不必——`RUST_LOG` 经 `LogTracer` 桥接就能读到 crate 自己那行 trace（`err.is_null=false` 那一读取的就是它），零重编；**成功侧仍旧什么都没有**（`show()` 的返回值仍被上游吞），本条继续挂着 |
-| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app`。**§26.3 处理了一半**：后端已换 UN、授权请求已补、`.app` 已重编（三层钉全绿）；但载体上报回 `Ok(false)`（系统答没授权）⇒「前台也出横幅」这一格**未证，既不 PASS 也不 FAIL**，拦路是授权 + 屏锁，不是代码。**【§26.8 更正尾句】**：「不是代码」这半句被证伪了一小块——那一发是**带着 NSError 回来**的，而 `auth.rs` 把 NSError 丢了 ⇒ 产物里「通知授权被用户拒了」是**一行没有资格指认成因的假话**，这一条是确凿的代码面缺陷，已按 TDD 改掉（锚点换成 `通知授权没拿到`，构建门 `AUTH_HITS` 同步）；**进产物要下一次合法重编**，旧产物里仍旧是旧串。授权 + 屏锁仍是「到人眼前」两格的拦路，成因（H1/H3）仍未定。**【§26.9 再更正——成因读到了，H1/H3 一起退役】**：统一日志里 `usernotificationsd` 两发启动都回同一句 `[app-<hash>] Entitlement 'com.apple.private.usernotifications.bundle-identifiers' required to request user notifications` + `requestAuthorization not allowed: com.oschat.app`，而 `codesign -dvvv` 现读这发产物的签名标识符就是那枚 `app-<hash>`（`flags=0x20002(adhoc,linker-signed)`、`Sealed Resources=none`、`Info.plist=not bound`），plist 写的却是 `com.oschat.app`——**打包器一个 codesign 都没跑**（`tauri.conf.json` 里 `bundle.macOS` 整段缺失）。daemon 在**自己的连接鉴权层**、在查 consent/系统设置**之前**就拒了 ⇒ H1（系统记成 Denied）与 H3（应用未激活时答 false）问的都是错的问题，「去系统设置里打开」这条路从来不可能修好它。修法已落码（`bundle.macOS.signingIdentity: "-"` + `hardenedRuntime: false`，离线判据 ⑧ + 产物门 `codesign` 三行判据，红绿都现跑；新门 dry-run 对**现发产物判红**）。**拦路换了**：不是「授权 + 屏锁」，是「**下一次合法重编** + 屏锁（+ 若要换装位置则先问）」。仍**不判 PASS/FAIL**；重签后 daemon 是否放行**本机一次没测过**。 |
+| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口。**§26.4 收窄**：`c747303` 后**拒绝侧有了一行 warn**（载体上真打出来了，§26.3），**成功侧仍旧什么都没有** ⇒ 这条登记继续留着，措辞改「成功侧」。**§26.8 再收窄一次**：拒绝侧连「换后端 / 加自检出口」都不必——`RUST_LOG` 经 `LogTracer` 桥接就能读到 crate 自己那行 trace（`err.is_null=false` 那一读取的就是它），零重编；**成功侧仍旧什么都没有**（`show()` 的返回值仍被上游吞），本条继续挂着。**【§26.9 添第三个面】**：统一日志 `log show` 按 `com.apple.usernotificationsd` 子系统过滤，读得到 daemon 自己那三行**带原因的拒绝**（缺哪条私有 entitlement、拒的是哪个 bundle id）——比应用那行 warn 和 crate 那行 trace 都多给一件事：**成因**。零重编、零机器动作，且不必设 `RUST_LOG`。要两条谓词都跑（`entitlement` 那行不含我们的 bundle id，只按 id 过滤 0 命中）。**成功侧仍旧只有 `show()` 被吞这一条缺口**，本条继续挂着。**【§27.4 换面：措辞再改一次，改到「投递成功侧」】**：授权的**成功侧现在有面了**——统一日志 framework 那一行 `didGrant`（新载体现读 `didGrant: 1 hasError: 0`，见 §27.1），不重编、不設 `RUST_LOG`、不动会话环境就能读；**投递的成功侧仍旧没有面**（`show()` 的返回值仍被 `.ok()` 与 `let _ =` 各吞一层），且 §27 那一发**没有任何投递可测**（屏锁 + 没造对端消息）。本条按「投递成功侧」继续挂着 |
+| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app`。**§26.3 处理了一半**：后端已换 UN、授权请求已补、`.app` 已重编（三层钉全绿）；但载体上报回 `Ok(false)`（系统答没授权）⇒「前台也出横幅」这一格**未证，既不 PASS 也不 FAIL**，拦路是授权 + 屏锁，不是代码。**【§26.8 更正尾句】**：「不是代码」这半句被证伪了一小块——那一发是**带着 NSError 回来**的，而 `auth.rs` 把 NSError 丢了 ⇒ 产物里「通知授权被用户拒了」是**一行没有资格指认成因的假话**，这一条是确凿的代码面缺陷，已按 TDD 改掉（锚点换成 `通知授权没拿到`，构建门 `AUTH_HITS` 同步）；**进产物要下一次合法重编**，旧产物里仍旧是旧串。授权 + 屏锁仍是「到人眼前」两格的拦路，成因（H1/H3）仍未定。**【§26.9 再更正——成因读到了，H1/H3 一起退役】**：统一日志里 `usernotificationsd` 两发启动都回同一句 `[app-<hash>] Entitlement 'com.apple.private.usernotifications.bundle-identifiers' required to request user notifications` + `requestAuthorization not allowed: com.oschat.app`，而 `codesign -dvvv` 现读这发产物的签名标识符就是那枚 `app-<hash>`（`flags=0x20002(adhoc,linker-signed)`、`Sealed Resources=none`、`Info.plist=not bound`），plist 写的却是 `com.oschat.app`——**打包器一个 codesign 都没跑**（`tauri.conf.json` 里 `bundle.macOS` 整段缺失）。daemon 在**自己的连接鉴权层**、在查 consent/系统设置**之前**就拒了 ⇒ H1（系统记成 Denied）与 H3（应用未激活时答 false）问的都是错的问题，「去系统设置里打开」这条路从来不可能修好它。修法已落码（`bundle.macOS.signingIdentity: "-"` + `hardenedRuntime: false`，离线判据 ⑧ + 产物门 `codesign` 三行判据，红绿都现跑；新门 dry-run 对**现发产物判红**）。**拦路换了**：不是「授权 + 屏锁」，是「**下一次合法重编** + 屏锁（+ 若要换装位置则先问）」。仍**不判 PASS/FAIL**；重签后 daemon 是否放行**本机一次没测过**。**【§27 换掉了这一句的尾半截——测了，而且是放行】**：本档那次唯一合法重编之后，产物上 `Identifier=com.oschat.app`、`flags=0x2(adhoc)`（`linker-signed` 那枚没了）、`Sealed Resources version=2`、`Info.plist entries=18`，`--verify --deep --strict` 回 **valid on disk + satisfies its Designated Requirement**；同一发载体（pid 2522，`open`、默认 filter）在统一日志里回到 `Requested authorization [ didGrant: 1 hasError: 0 … ]`，daemon 那三行一组的拒绝 `not allowed` / `bundle-identifiers` / `[app-<hash>]` 三个面各 **0 命中**。**授权这一半结了**（consent 是 Approved，H1 连「嫌疑」都不成立）；但**投递那两格仍旧一个字没结**，拦路第三次换形成「**只剩屏锁**（+「前台」那一格还要前景）」，见 §27.3。本行原话一字不动留着。 |
 | ⑤ | 本档 §2 U104 行 | 原记阻塞理由「同上，且 LAN 面同机造不出广播域」两句都不准，已就地改写成 §22.3 那两条真拦路 |
 
 ### 22.5 本轮新增取证口径三条
@@ -3132,6 +3132,8 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 
 ⇒ **④ 既不记 PASS 也不记 FAIL**：机制面（后端 + 请求 + 三层钉）已进产物并复核；
 「前台也出横幅」「后台仍出横幅」这两格在拿到系统点头之前**结构性跑不了**。
+【**§27 就地更正**：系统点了头——重签那一发（pid 2522）在统一日志里回的是 `didGrant: 1 hasError: 0`，daemon 那三行拒绝 0 命中。
+这一句当时的判断（「结构性跑不了」）在它自己的载体上是对的，拦路从这一发起换成**只剩屏锁**；两格仍未判，原话一字不动留着。】
 下一档若仍取不到授权，按「验收缺陷可登记不阻塞收尾」把 ④ 收口为**登记**，
 桌面横幅在**这台机器**上记为未证——**这不是产品缺陷的证据，是取证面缺失**。
 
@@ -3144,7 +3146,7 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 
 | # | 事 | 为什么先问 |
 | --- | --- | --- |
-| ① | 人工解锁桌面 → 复跑 §25.2 那五步（接受腿走 `m4g_ui press`，**禁用 `m4i_click`**） | 屏锁是本轮全部桌面格子的唯一拦路；这一发同时能补 ④ 的后台回归与 ① 的另一半（回包名覆盖） |
+| ① | 人工解锁桌面 → 复跑 §25.2 那五步（接受腿走 `m4g_ui press`，**禁用 `m4i_click`**） | 屏锁是本轮全部桌面格子的唯一拦路；这一发同时能补 ④ 的后台回归与 ① 的另一半（回包名覆盖）。**§27 之后这一条更硬了**：授权侧已经结掉（`didGrant: 1`），拦路**只剩屏锁**——解锁之后 ④ 那两格第一次具备可跑条件（「前台」那一格还要把 oschat 切到前景） |
 | ② | ~~处置 `/Applications/oschat.app` 那枚旧发（删 / 改名隔离），或在系统设置里为 oschat 打开通知后重启一发再问一次授权~~ **【§26.9 作废——两个动作都撞不到成因】**：拒绝发生在 `usernotificationsd` 自己的连接鉴权层（那枚签名标识符 `app-<hash>` 对不上 `com.oschat.app`），**根本没查到那枚旧发、也没查到设置里任何一格**；换要做的只有一件——下一次合法重编带上 `bundle.macOS.signingIdentity`，再在产物上复量 `codesign -dvvv` 的 `Identifier=` | 动的是**这台机器的应用目录与系统设置**，不是本工作树；本轮只读数、未动。**§26.9 之后这一条已不需要问**（不做就是了） |
 | ③ | §25.4 ②（桌面看得见 LAN 对端）——`m4g_ui` 需要加层级/父上下文输出才能分开那两枚同字 `华为手机`。**工具腿已由 §26.7 落码并验完**（`hier` 那一面），剩的只有「屏解了读一次」 | 与 ① 同车：屏不解，AX 面回 0 行，改了工具也读不到 |
 | ④ | ~~读那一发的 **NSError**（domain / code / localizedDescription）——`launchctl setenv RUST_LOG mac_usernotifications=trace` 后从 LaunchServices 路径重起一发~~ **【§26.9 结掉，且不必动会话环境】**：统一日志两条谓词（按 bundle id + 按 `com.apple.usernotificationsd` 子系统）就把那一发的**内容与后果**都读到了——`hasError: 1` 在系统侧那行两发都出，拒绝原因直接写在那三行里；**`entitlement` 那行不含我们的 bundle id**，所以只按 bundle id 过滤会 0 命中（这条姿势记在 §26.9） | 动的是**这台机器的会话环境**（对所有后续 GUI 启动生效，直到 unset 或重启），本工作树外的副作用；本轮只做直接 exec 那一发（§26.8），没设过这个环境变量。**§26.9 之后这一条不必再问** |
@@ -3306,7 +3308,7 @@ stderr 里那句旧 warn 命中 **1** ⇒ `Ok(false)` 在正规启动路径下�
 | --- | --- |
 | Info.plist `CFBundleIdentifier`（`plutil -extract` 现读） | `com.oschat.app` |
 | `codesign -dvvv` 内层可执行文件 | `Identifier=app-<hash>`、`Signature=adhoc`、`TeamIdentifier=not set` |
-| `codesign -dvvv` `.app` 整包 | **同上，一字不差**：`Identifier=app-<hash>`、`flags=0x20002(adhoc,linker-signed)`、`Sealed Resources=none`、`Info.plist=not bound` |
+| `codesign -dvvv` `.app` 整包 | **同上，一字不差**：`Identifier=app-<hash>`、`flags=0x20002(adhoc,linker-signed)`、`Sealed Resources=none`、`Info.plist=not bound`【**§27 新鲜度注**：这一行与上一行都是**重编前**那代发物的读数；§27 那次合法重编之后同样的四条读数是 `com.oschat.app` / `0x2(adhoc)` / `version=2 rules=13 files=1` / `entries=18`。原读数留着记的是当时那发】 |
 | daemon 日志里的 handle | `[app-<hash>]`——**和签名标识符同一个串** |
 
 `flags` 里那枚 **`linker-signed`** + `Sealed Resources=none` + `Info.plist=not bound` 三条同指一件事：**打包器一个 `codesign` 都没跑**，
@@ -3375,6 +3377,8 @@ stderr 里那句旧 warn 命中 **1** ⇒ `Ok(false)` 在正规启动路径下�
 **确证 / 未确证，分开写**：
 * **已确证**：daemon 在两发启动路径下都回同一句「缺私有 entitlement」，且它认的那个标识符是 `app-<hash>` 而不是 `com.oschat.app`（以上全是现读）。
 * **未确证**：重签成 `com.oschat.app` 之后 daemon 会不会放行、授权会不会真弹——**本机一次没测过**，要下一次重编 + 重启那一发才读得到。
+  【**§27 测了，这一条已确证**：新载体 pid 2522 回 `didGrant: 1 hasError: 0`，daemon 三行拒绝在两个谓词面上各 **0 命中**；
+  「真弹」那一半仍**没测**——屏锁（`locked=1`）下授权框与横幅都到不了人眼前，且这一发压根不需要弹（consent 已是 Approved）。原句留着。】
 * **推断（标成推断）**：`<crate>-<hash>` 里的 hash 随构建变 ⇒ **通知身份跨构建不稳定**（同一台机器上每次重编都像一个新 app）。这条只有 linker 命名规则做旁证，没有第二次读数。
   旁证现读一组：产物 `CFBundleExecutable` = **`oschat`**，而标识符前缀是 **`app`**（`crates/app/Cargo.toml` 的包名）⇒ 那枚戳吃的是 **crate 名**而不是产物名，
   与 `<crate>-<hash>` 这个形态对得上；hash 那半截「随构建变」本机**没第二次读数可比**。
@@ -3393,3 +3397,112 @@ stderr 里那句旧 warn 命中 **1** ⇒ `Ok(false)` 在正规启动路径下�
 * 不进档：`secret` / `device_token` / 匹配码 / 设备序列号 / `lan-…` 每安装唯一设备号 / 热点网关 MAC / 圈子名；
   签名标识符里那枚 hash 一并写成 `app-<hash>`；`/tmp/m4i-l6-open.log`（`NetworkIdentity` 命中 **1**）**永不进档**。
 * 卫生门 `cargo test -p osnet --test archive_hygiene` **本节末再跑一次 = 5 passed / 0 failed**。
+
+## 27. M4i-L-4 收尾段（§26.9 那半截进了产物，而且 daemon 这次**放行**了：授权侧第一次读到 `didGrant: 1`）· 2026-10-22 12:37–12:52
+
+本档桌面腿唯一一次重编：`bash scripts/m4/desktop_bundle.sh` → **rc=0**、`M4g DESKTOP BUNDLE GATE PASS: 六步全绿`、
+日志 `/tmp/m4i-l9-gate.log` 现读 **298 行**。三件载货都在**产物字节上复量**过，不是「源码里有」：
+
+| # | 载货 | 旧产物（§26.8 / §26.9 现读） | 新产物（本节现读） |
+| --- | --- | --- | --- |
+| (a) | §26.8 那句不再替系统编故事的 warn | `通知授权被用户拒了` = 1、新串 = 0 | `通知授权没拿到` = **1**、旧串 = **0**（门自己数的那格：`授权文案命中 1 次`） |
+| (b) | §23.1.2 那发自启失败文案（指对 plist 名） | `com.oschat.app.plist` = 1 | `LaunchAgents/oschat.plist` = **1**、`com.oschat.app.plist` = **0** |
+| (c) | §26.9 那段签名身份 | `Identifier=app-<hash>`、`flags=0x20002(adhoc,linker-signed)`、`Sealed Resources=none`、`Info.plist=not bound` | `Identifier=**com.oschat.app**`、`flags=**0x2(adhoc)**`、`Sealed Resources version=**2 rules=13 files=1**`、`Info.plist entries=**18**` |
+
+打包器这一发**真的跑了整包签名**（旧发一回都没有）：日志里 `Signing with identity "-"` 现读 **3 行**、`replacing existing signature` **2 行**（内层可执行文件一发、`.app` 整包一发），
+外加一条 `Warn skipping app notarization, no APPLE_ID & APPLE_PASSWORD & APPLE_TEAM_ID or APPLE_API_KEY …`（本机没有那些环境变量；自签产物本来也不公证）。
+
+**新门对产物的预言落地了**（这条是 §26.9 dry-run 的正面回执）：同一枚判据，§26.9 现跑对旧产物**判红**（`CS_ID=[app-<hash>]`、走进 `*linker-signed*` 分支）；
+本轮对新产物**两个判红分支都不进**，⑤ 与 ⑥ 各打一条全绿、两条都带 `签名标识符 com.oschat.app`。⇒ 这条判据既不恒绿也不恒红，它跟着产物走。
+
+**独立复核整包签名**（不靠门那句话）：`codesign --verify --deep --strict --verbose=2` 现读
+`… oschat.app: valid on disk` + `… oschat.app: satisfies its Designated Requirement`，**rc=0**——
+§26.9 那一发同样的命令回的是 `code has no resources but signature indicates they must be present`。
+一条要划清：`flags` **仍是 `adhoc`**、`TeamIdentifier=not set`、`Signature=adhoc`。改掉的是「整包被 bundler 签过、资源被 seal、标识符与 plist 一致」这三件事，
+**不是**「有了开发者身份」——spec §7 那条分发口径（出门要 Developer ID + notarize）一行没动。
+
+**载体新鲜度**（这三枚替掉 §26.8 / §26.9 里那组旧读数）：
+
+| 文件 | 现读 |
+| --- | --- |
+| `Contents/MacOS/oschat` | **32,149,952 B**、mtime `Oct 22 12:43:32 2026` |
+| `Contents/Info.plist` | **1,821 B**、mtime `Oct 22 12:43:32 2026`（同一秒 ⇒ 与可执行文件同发写出） |
+| `Contents/Resources/icon.icns` | 173,512 B、mtime `Oct 19 10:40:52 2026`（**没被动**，正常：图标不在重编范围内） |
+
+`.app` **31M**、`target/release/bundle/dmg/oschat_0.2.0_aarch64.dmg` **13M**（门 ⑥ 那两格只抄的读数）。
+
+### 27.1 头号读数：同一枚 `requestAuthorization`，daemon 从「拒」翻到「放行」
+
+新载体一发：pid **2522**、`lstart` `Thu Oct 22 12:45:39 2026`，`open` 从 LaunchServices 路径拉起、**默认 filter、没设 `RUST_LOG`**。
+取证姿势照 §26.9 那两条谓词（少一条就读不全）：
+
+* `/tmp/m4i-l11-un.log`（`eventMessage CONTAINS "com.oschat.app"`，`--last 3m`）现读 **1,601 行 / 250,771 B**：
+  `not allowed` = **0**、`bundle-identifiers` = **0**、`[app-<hash>]` 那形态的 handle 去重 **0 种**、`Requested authorization` = **1**。
+* `/tmp/m4i-l11-d.log`（按 `com.apple.usernotificationsd` 子系统过滤）现读 **2 行 / 189 B**：表头 + 一条与本案无关的
+  `usernoted[454:…] [com.apple.usernotificationsd:GroupService] Processing notification setting changes: <private>`。
+  **§26.9 那三行一组的拒绝（`Entitlement … required` / `setObservingUserNotifications not allowed` / `requestAuthorization not allowed`）整个不见了。**
+
+那一行 framework 侧的原话（就在 l11-un 里）：
+
+```
+2026-10-22 12:45:40.082 Df oschat[2522:1bcbc1b] [com.apple.UserNotifications:Connections] [com.oschat.app] Requested authorization [ didGrant: 1 hasError: 0 hasCompletionHandler: 1 ]
+```
+
+对照 §26.9 抄的那两发（pid 57210 与 58016）：同一位置、同一格式，值从 `didGrant: 0 hasError: 1` 翻成 **`didGrant: 1 hasError: 0`**。
+同一窗口里 `grep -c '通知授权没拿到'` 与 `grep -c '通知授权被用户拒了'` 都 = **0**——授权这条路成功了，应用自己那句 warn 不该出现，它确实没出现。
+顺带的归属读数，两头发现读对照（**这一条差点被我写宽，改窄成读数**）：
+`NotificationCenter[534]` 在含我们 bundle id 的行里提及——l11 **24 行**、§26.9 那档的 `/tmp/m4i-l7-un.log` 同一取法 **0 行**；
+而 RBS 侧的 handle `application.com.oschat.app.<n>.<n>` 在**两发里都在**（l7 去重 **1 种**、l11 去重 **2 种**，其中 `…21953098…` 那枚 l7 就有 = 上一发 `58016` 的登记）。
+⇒ 系统里「哪个 app 在场」那一面（LaunchServices / runningboard）从来就按 bundle id 走，**签名标识符是另一回事**——
+这恰好是 §26.9 那条根因的旁证：daemon 认的是签名，不是 LS handle；NC 那一面从 0 行变成 24 行，才是「归属被系统承认」的对照。
+
+⇒ **§26.9 末句那个「重签后 daemon 是否放行本机一次没测过」现在测了：放行。**
+
+### 27.2 一条白捡的收口：H1 从「问错了问题」升级为「正面排除」
+
+`requestAuthorization` 回 `granted=1` 意味着系统对 `com.oschat.app` 的 consent 是 **Approved**——
+entitlement 那层已经过了（27.1 的 0 命中就是这件事），若 consent 是 Denied，过了鉴权层只会回 `granted: 0` 且不弹。
+所以 §26.3 那条 H1（「这个 bundle id 已被系统记成 Denied」）**不必处置 `/Applications/oschat.app` 那枚旧发也能排除**，
+§26.5 表 ② 那条划掉的理由于是又多一条（原来只是「撞不到成因」，现在是「连嫌疑对象都不成立」）。
+
+限度要留着，别把这条读成结格：**`didGrant: 1` 是授权读数，不是投递读数，更不是「横幅到人眼前」的读数**。④ 那两格一个字没结。
+
+### 27.3 ④ 的拦路第三次换形：现读只剩屏锁
+
+`/tmp/m4lock` **现跑**（要跑不要 `cat`）：`locked=1 onConsole=1`——本节内三次（约 12:44 起载体前、约 12:47 取证后、**12:51:09 落档前**）同读数；
+`lsappinfo front` 现读 `ASN:0x0-0x1001:`，**不是 oschat**。
+「前台也出横幅」那一格还额外要求应用真在前景，屏不解连前景都谈不上；「后台仍出横幅」那一格同样过不去（AX 面回 0 行）。
+⇒ 拦路史：机制 + 取证面 → 授权 + 屏锁 → 重编 + 屏锁 → **只剩屏锁**（+「前台」那一格的前景）。
+两格继续**既不记 PASS 也不记 FAIL**，按「验收缺陷可登记不阻塞收尾」挂着；这一档能推进的是**取证面已经通了**，下一档只要一次人工解锁。
+
+### 27.4 ③（成功侧）改成「投递成功侧」——换面，不是收窄
+
+授权的成功侧现在有面了：统一日志 framework 那行 `didGrant`，**不用重编、不用 `RUST_LOG`、不动这台机器的会话环境**。
+**投递的成功侧仍旧没有面**：`show()` 的返回值仍被上游 `.ok()` 与 `let _ =` 各吞一层（§23.1.2 读到的那条），
+且本轮**没有任何投递可测**（屏锁 + 没造对端消息）。⇒ §22.4 表 ③ 那条继续挂着，措辞由「成功侧」再改一次为「**投递成功侧**」。
+
+### 27.5 规格回填（活文档落后于代码，本节补上）
+
+`docs/superpowers/specs/2026-10-19-m4g-desktop-residency-design.md` 三处，原话一字不动留着、都带「M4i §27」指针：
+① §7 那段 bundle JSON 原本**根本没有 `macOS` 这一整块**——这就是 §26.9 那枚 `app-<hash>` 的源头，现已补配置、并写明为什么（`sign.rs:41-42` 读不到就回 `None`、`app.rs:117-119` 整段跳过）与选型理由（`dmg/mod.rs:195-196` 对 `-` 的专门处理、`config.rs:658-659` 那个 `default_true` 必须显式关掉）；
+② §8.1 离线判据加一条 `bundle.macOS.signingIdentity` 非空；
+③ §8.2 构建门 ⑤ 补三格（`otool -L` 链路 / 授权文案字节 / **签名标识符等于 bundle id 且不是链接器那枚 adhoc 戳**），⑥ 那句写明「签名那条的判红在 ⑤（吃内层可执行文件），⑥ 抄的是同一发产物整包那一面」。
+
+### 27.6 台账动了六处、机器侧两下、复量清单
+
+* 台账动**六处**：**新增本节**；就地更正 §22.4 表 ④ 行（追加 §27 的放行读数与第三次换形）、§22.4 表 ③ 行（改「投递成功侧」）、
+  §26.9 那张四行表的整包那一行（新鲜度注，原读数留着）、§26.9 末句「本机一次没测过」、§26.3 那句「在拿到系统点头之前结构性跑不了」（**系统点头了**）、
+  §26.5 表 ① 行（拦路只剩屏锁）。原句全部一字不动留着。
+  **§2 勾框计数不变**（现跑 `grep -c '^- \[ \]'` = **0**、`grep -c '^- \[x\]'` = **24**；③④ 是登记项不是 U 格，本轮没结任何 U 格）。
+* 设备/机器侧动作**两下**，都是本轮自己起的载体：一次 `kill 58016`（§26.9 那档 `open` 起的，内存里是重编**前**的字节，不先退掉就没法把新旧两发读数分开）、
+  一次 `open` 拉起新载体。**没解锁、没动 `/Applications`、没碰系统设置、没 `launchctl setenv`、没换网、没重装任何东西、没碰设备（adb 一发没发）**。
+  收尾态：新载体 pid 2522 **仍在跑**（与本轮起点同形——起点是 58016 常驻）。
+* 仓库外残留：`/tmp/m4i-l9-gate.log`（298 行，门自己的输出，无凭证面）、`/tmp/m4i-l10-base.txt`（20 B 时间戳）、
+  `/tmp/m4i-l11-un.log`（**250,771 B，里面夹着别的进程整段 entitlements dump ⇒ 永不进档**；本节只引计数与那一行 `didGrant`）、
+  `/tmp/m4i-l11-d.log`（189 B）、两个 `.err`（各 0 B）。`oschat.toml` **一次没读**；`lan.json` 本轮**没读**。
+* 不进档：`secret` / `device_token` / 匹配码 / 设备序列号 / `lan-…` 每安装唯一设备号 / 热点网关 MAC / 圈子名；
+  签名标识符里那枚 hash 一律写作 `app-<hash>`；RBS handle 写作 `application.com.oschat.app.<n>.<n>`。
+* 复量（本节前后**现跑**）：`cargo test -p osnet --test archive_hygiene` = **5 passed / 0 failed**、
+  `cargo test -p app --lib` = **134 passed / 0 failed**、`cargo test -p app --test notify_backend` = **7 passed / 0 failed**、
+  离线判据 `node scripts/m4/desktop_residency_checks.mjs <十份真实源码>` **RC=0 / stdout 非空行 27 条 / stderr 0 B**、
+  `bash -n scripts/m4/desktop_bundle.sh` **rc=0**。前端一行没动，故 `npm test` 本节不复量（`c489599` 那次跑过 368/0）。
