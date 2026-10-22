@@ -182,7 +182,29 @@ assert_bundle_shape() {
   AUTH_HITS=$(LC_ALL=C grep -aFc '通知授权没拿到' "$BIN" 2>/dev/null || true)
   test "${AUTH_HITS:-0}" -gt 0 \
     || { echo "$tag 产物里没有 request_notify_auth 那句人话——macOS 的授权请求没进这一发：UN 后端在 NotDetermined 下不投递，桌面横幅什么时候都不出"; exit 1; }
-  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次、UserNotifications.framework 命中 $UN_HITS 次、授权文案命中 $AUTH_HITS 次"
+  # —— 签名标识符：daemon 认的是这一枚，不是 Info.plist 里那条 bundle id（台账 §26.9）——
+  # 链接器自动打的那枚 adhoc 戳把标识符写成 `<crate>-<hash>`（本 crate 叫 app ⇒ app-<hash>），
+  # usernotificationsd 于是把 requestAuthorization 看成「替别的 bundle 申请」，直接以缺
+  # com.apple.private.usernotifications.bundle-identifiers 拒掉——授权连「同意/拒绝」那一层都没走到，
+  # 所以 §26.3 的两条候选成因（系统记成 Denied / Setup 没激活）都不是这一发的成因。
+  # 修法在 crates/app/tauri.conf.json：bundle.macOS.signingIdentity="-" 让 bundler 整包跑 codesign
+  # （tauri-bundler-2.10.2/src/bundle/macos/app.rs:115-151 → sign.rs:37-43 那段），
+  # codesign 不给 --identifier 时从 CFBundleIdentifier 取标识符。
+  # 配了不等于落对了：这一格读的是产物本身，配置那半截由 desktop_residency_checks.mjs ⑧ 判。
+  # codesign -dvvv 把全部读数打在 stderr；先整份收进变量再解析，不在管道里 grep——
+  # grep 早关管道会让 codesign 吃 SIGPIPE，pipefail 下就是一条假红（同上面 /index.html 那条口径）。
+  CS_INFO=$(codesign -dvvv "$BIN" 2>&1 || true)
+  CS_ID=$(printf '%s\n' "$CS_INFO" | sed -n 's/^Identifier=//p' || true)
+  test -n "$CS_ID" \
+    || { echo "$tag 从产物上读不到签名标识符（codesign 当下读数：${CS_INFO:-空}）——这份 Mach-O 没签名或 codesign 不可用，通知归属无从判断"; exit 1; }
+  case "$CS_INFO" in
+    *linker-signed*)
+      echo "$tag 产物上只有链接器那枚 adhoc 戳（Identifier=$CS_ID）——tauri 的整包 codesign 没跑：crates/app/tauri.conf.json 的 bundle.macOS.signingIdentity 空了或被删了。这一发单独指出来，是因为它和「签了但标错了名」是两种错法，修法不同"
+      exit 1;;
+  esac
+  test "$CS_ID" = "$BID" \
+    || { echo "$tag 签名标识符是 $CS_ID，不等于 plist 里的 $BID——daemon 按签名标识符认归属，对不上时授权请求被当成替别的 bundle 申请，回的是「缺私有 entitlement」而不是「有人点了否」（台账 §26.9）"; exit 1; }
+  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次、UserNotifications.framework 命中 $UN_HITS 次、授权文案命中 $AUTH_HITS 次、签名标识符 $CS_ID"
 }
 assert_bundle_shape ⑤
 

@@ -24,9 +24,10 @@
 //    调用点裸写在那里就是让 android 链去编一套不在它依赖图上的 API。
 // ⑦ Cargo.toml 的三个独占 crate 必须在 `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`
 //    段里；出现在 `[dependencies]` 段就是让 Android 也编它，红在编译期（spec §8.1 第一条）。
-// ⑧ tauri.conf.json 的 bundle 五项（spec §8.1 第二条点名判红的五条）：active=true、targets 含 app、
-//    category 非空、shortDescription 非空、icon 含 icons/icon.icns。「非空」照不出填错的值，
-//    所以读数把 category 与 targets 的**当下值**原样打出来，归档里看得见。
+// ⑧ tauri.conf.json 的 bundle 五项（spec §8.1 第二条点名判红的五条）+ 签名那一段（M4i §26.9）：
+//    active=true、targets 含 app、category 非空、shortDescription 非空、icon 含 icons/icon.icns，
+//    外加 bundle.macOS.signingIdentity 非空——空着 bundler 一步 codesign 都不跑，产物停在 linker
+//    那枚 `<crate>-<hash>` adhoc 戳上，而 usernotificationsd 按签名标识符认通知归属。
 // ⑨ capabilities/default.json 的 permissions 与 M2 定版**逐字相同**：多一条是放宽权限面
 //    （spec §8.1 第四条防的「顺手加个 plugin:default」），少一条是把那三条既有能力删了。
 //
@@ -601,9 +602,20 @@ export function judgeDesktopResidency(input) {
       if (!icons.includes('icons/icon.icns')) {
         fails.push(`tauri.conf.json 的 bundle.icon 不含 icons/icon.icns（当下 ${JSON.stringify(b.icon)}）——macOS 的 CFBundleIconFile 就指它`);
       }
-      // 读数的条件是「这一段没红」，不再重述一遍判据——两处条件会漂，spec §8.1 的口径只在这五条上。
+      // ⑧ 的签名半截（M4i §26.9）：这一段没配，bundler 的 sign::keychain() 直接回 None
+      // （tauri-bundler-2.10.2/src/bundle/macos/sign.rs:37-43），整个 app.rs:115-151 那段 codesign 一步都不跑，
+      // 产物上留在的只有链接器给的那枚 adhoc 戳——它的标识符是 `<crate>-<hash>` 而不是 bundle id。
+      // usernotificationsd 按**签名标识符**认通知归属，于是 requestAuthorization 被当成「替别的 bundle 申请」，
+      // 以缺私有 entitlement 拒掉（台账 §26.9 有 daemon 原文）。这里判的是配没配；
+      // 标识符最终等不等于 bundle id 由构建门在产物上量（scripts/m4/desktop_bundle.sh）。
+      const mac = b.macOS ?? {};
+      const ident = mac.signingIdentity;
+      if (typeof ident !== 'string' || ident.trim() === '') {
+        fails.push(`tauri.conf.json 的 bundle.macOS.signingIdentity 是空的（当下 ${JSON.stringify(mac.signingIdentity)}）——bundler 一个 codesign 都不跑，产物停在 linker 那枚 <crate>-<hash> adhoc 戳上，usernotificationsd 不认这个身份`);
+      }
+      // 读数只多加这一段，不另起一条：真代码那扇门数的是读数条数（27），多一条它就红得莫名其妙。
       if (fails.length === before) {
-        readings.push(`tauri.conf.json bundle：targets=${JSON.stringify(targets)}、category=${b.category}、icon ${icons.length} 条`);
+        readings.push(`tauri.conf.json bundle：targets=${JSON.stringify(targets)}、category=${b.category}、icon ${icons.length} 条、signingIdentity=${JSON.stringify(ident)}、hardenedRuntime=${JSON.stringify(mac.hardenedRuntime)}`);
       }
     }
   }

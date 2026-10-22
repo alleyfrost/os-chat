@@ -197,3 +197,25 @@ fn the_deny_line_does_not_blame_a_user_who_never_clicked() {
         "构建门 AUTH_HITS 那行没跟着换锚点（当下 {hits:?}）——它会数到 0，然后把假话钉成\"绿\""
     );
 }
+
+#[test]
+fn the_gate_reads_the_signing_identifier_off_the_product() {
+    // 台账 §26.9：usernotificationsd 按**签名标识符**认通知归属，而那一枚当下是 linker 自动
+    // 打上的 `<crate>-<hash>`（crates/app/Cargo.toml 的包名叫 app，所以戳是 app-<hash>）。
+    // daemon 因此把 requestAuthorization 当成「替别的 bundle 申请」，直接以缺私有 entitlement 拒掉——
+    // 授权请求根本没走到「用户同意与否」那一层，H1（系统记成 Denied）与 H3（Setup 没激活）都不是成因。
+    // 配置那一半（bundle.macOS.signingIdentity）由 desktop_residency_checks.mjs ⑧ 判；
+    // 这一条判的是构建门**有没有在产物上量回来**——配了身份不等于标识符就落对了，只有 codesign 的读数算。
+    let gate = read("scripts/m4/desktop_bundle.sh");
+    let lines: Vec<&str> = gate.lines().map(str::trim).collect();
+    let want = |needle: &str, why: &str| {
+        assert!(
+            lines.iter().any(|l| l.contains(needle)),
+            "构建门里没有「{needle}」这一行——{why}"
+        );
+    };
+    want("codesign -dvvv \"$BIN\"", "签名标识符不在这份 Mach-O 上读，就永远不知道 daemon 认的是谁");
+    want("\"$CS_ID\" = \"$BID\"", "读回来的签名标识符没跟 Info.plist 的 bundle id 比——比不了就等于没判");
+    want("*linker-signed*", "只有链接器那枚戳时标识符必然不是 bundle id，这一发必须单独指出来（换一个错法好认）");
+    want("签名标识符", "全绿那行没把标识符报出来——归档里没有这一读，下一档只能重编一次才能看");
+}

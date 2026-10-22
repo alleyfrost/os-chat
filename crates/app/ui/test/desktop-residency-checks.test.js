@@ -77,6 +77,8 @@ const cargoGreen = [
 ].join('\n')
 
 // bundle 段（spec §7 那七条里，§8.1 点名判红的是这五条；其余只上屏不判）。
+// macOS 那两条（⑧ 的签名半截，M4i §26.9）：signingIdentity="-" 让 bundler 走 codesign 整包重签，
+// 把签名标识符落成套 bundle id；缺这一段时留在产物上的只有 linker 那枚 `<crate>-<hash>` adhoc 戳。
 const confGreen = JSON.stringify(
   {
     bundle: {
@@ -85,6 +87,7 @@ const confGreen = JSON.stringify(
       category: 'SocialNetworking',
       shortDescription: '局域网与 P2P 设备间的点对点分享',
       icon: ['icons/icon.png', 'icons/icon.icns'],
+      macOS: { signingIdentity: '-', hardenedRuntime: false },
     },
   },
   null,
@@ -550,6 +553,29 @@ test('bundle.icon 不含 icons/icon.icns 判红：macOS 那个 CFBundleIconFile 
   const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, conf)
   assert.equal(r.fails.length, 1, failsText(r))
   assert.match(r.fails[0], /icon\.icns/)
+})
+
+// M4i §26.9：整包没配签名身份时 bundler 一个 codesign 都不跑，产物上留在的只有链接器那枚
+// `<crate>-<hash>` adhoc 戳。usernotificationsd 按签名标识符认通知归属——那一枚让它把
+// requestAuthorization 当成「替别的 bundle 申请」，直接以缺私有 entitlement 拒了（台账有原文）。
+// 这里判的是**配没配**；标识符最终等不等于 bundle id 由构建门在产物上量（desktop_bundle.sh）。
+test('bundle.macOS 整段缺失判红：bundler 不跑 codesign，产物停在 linker 那枚 adhoc 戳上', () => {
+  const b = JSON.parse(confGreen).bundle
+  delete b.macOS
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen,
+    JSON.stringify({ bundle: b }, null, 2))
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /signingIdentity/)
+})
+
+test('bundle.macOS.signingIdentity 是空串判红：空值同样让 sign 那一段整段跳过', () => {
+  const conf = JSON.stringify({
+    ...JSON.parse(confGreen),
+    bundle: { ...JSON.parse(confGreen).bundle, macOS: { signingIdentity: '', hardenedRuntime: false } },
+  }, null, 2)
+  const r = judgeAll(libGreen, platformGreen, supervisorGreen, commandsGreen, cargoGreen, conf)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /signingIdentity/)
 })
 
 test('tauri.conf.json 不是合法 JSON 判红，且不许抛异常', () => {
