@@ -3731,8 +3731,12 @@ rc=**0**、stdout **10 行**（1 行表头 + **9 行 oschat**）、stderr **0 B*
 1. **文案仍旧一个字都没有**（28.4① 原样成立，但证据换了）：这一发正文就是那串哨兵 `m4i-l22-circle`，
    整窗宽谓词 3,171 行里该串 **0 命中**、`发来了` **0 命中**、`<private>` 21 行 ⇒ 标题/正文两枚判据仍只能靠 AX 树或人眼。
 2. `added to history` 本窗 **0 行**（NS 档 93 行）。**一枚样本不够说「UN 不写 history」**，登记为待读，解锁那一发顺手复量。
+   【§30：**结了，且不必等解锁**——这行是 `NotificationCenter` 对整库的**爆发式重处理行**（34 真行 = 11 枚已存储 ident 各 3 行，只落在 10:43:39 与 11:26:04 两个时刻），
+   压根不按发计数；每发一行的那枚是 `addOrUpdate listItem`，UN 窗里它带 `visibility: [… history …]` 已读到（30.1、30.2）。】
 3. `Adding notification to storage` 本窗 **2 行**、同 ident、间隔 15 ms，中间夹一条 `updating existing notification with content from <uuid>`
    ⇒ 一发投递写了两次存储。是 UN 的 add-request 先去重再补写、还是 NC 自己的二次落盘，**机制未证**（本节不猜，也不动代码）。
+   【§30：**结了**——NS 档里同一枚 ident 有 **27–30 行**这行、按时刻成组，「每发两行」是 NC 每重跑一遍库就把每枚记录再写一遍（30.3）；
+   且读码证实我们这侧一发**只有一次** `addNotificationRequest`、request_id 每发新生成 ⇒ 那三条 `similarTo` 行必然扫不到。**不是缺口，登记收回。**】
 4. **前景那一格本节没读**：13:18:36 那一刻 `lsappinfo front` 没采样，屏锁下采了也没意义 ⇒ 不写。
 
 ### 29.5 本轮动作、卫生与复量
@@ -3757,3 +3761,89 @@ rc=**0**、stdout **10 行**（1 行表头 + **9 行 oschat**）、stderr **0 B*
 * 下一档现成的三件事，都不必重编：**（b）** 人工解锁 → **解锁后现造一发**（不能翻 13:18 这一发的旧账：它已作为存储记录躺在 NC 里，解锁不会重挂横幅）
   → 按 29.3 那条**两行组合**读，这才是 ④ 两格第一条 UN 时代的机器读数；**（c）** 顺手复量 `added to history`（29.4②）；
   **（d）** 想弄 29.4③ 那条「一发写两次存储」就先读代码，别凭日志猜。
+  【§30：（c)（d）**已跑完**，且**不必等解锁**——两条都按读旧档 + 读码结了。（b）仍旧等人工解锁。】
+
+## 30. M4i-O §29.4 那两条「读到但不结」就地结了——`added to history` 与 `Adding notification to storage` 都是 NotificationCenter 的**整库重处理行**，不是投递计数 · 2026-10-22 13:35–13:42
+
+### 30.0 这一档全程只读，两件「下一档」的事不必等解锁
+
+§29.5 排的 **(c)(d) 两件事本节做完了**，用的全是旧档、一次新读和源码，**一行机制没改**：
+没造新的发、没解锁、没重编、没起停载体、没动 `/Applications`、没碰系统设置、没换网、没装/删 APK。
+
+### 30.1 `added to history` 不是投递计数 ⇒ 29.4② 结了
+
+现跑（rc=**0**、stdout **35 行**、stderr **0 B**；这份只落 `/tmp`）：
+
+```
+/usr/bin/log show --last 3h --predicate 'eventMessage CONTAINS "com.oschat.app" AND eventMessage CONTAINS "added to history"' --style compact
+```
+
+35 行拆开是 **1 行表头 + 33 行真行 + 1 行是这条读数自己**（见 30.4），而那 33 行 = **11 枚已存储 ident 各 3 行**，只落在**两个时刻**：
+`10:43:39.606–.607` 各 1 行、`11:26:04.109–.223` 各 2 行。
+⇒ 这行由 `NotificationCenter[534]`（子系统 `com.apple.unc:application`）在**对整个存储库重跑一遍**时打，一次爆发覆盖**全部**记录，与「哪一发刚投递」无关。
+现跑 `pmset -g log`：powerd 那条 `Prevent sleep while display is on` 断言在 `10:44:41` 标着持有 `00:01:04` ⇒ 取得时刻 ≈**10:43:37**（爆发 +2 s）；同一断言 `11:25:40` 被 Released（爆发 +24 s）。
+⚠️ 只说「两次爆发各自紧跟一次显示状态转变」，**不说方向、不推成因**——一处是取得、一处是释放，样本两枚。
+⇒ UN 那发（13:18:36）`added to history` **0 命中**至此有完全解释：**13:18 之后一次爆发都没发生过**。
+29.4② 那句「一枚样本不够说『UN 不写 history』，登记为待读，解锁那一发顺手复量」——**本节收回它作为疑问的资格**：这行本来就不按发计数，拿它问后端差异是问错了对象。
+
+### 30.2 换成每发一行的那枚 NC 读数：`addOrUpdate listItem`
+
+现跑配对：NS 档（22 h）`Delivering` 去重 ident **6** 枚 ⇄ `addOrUpdate listItem` 去重 **6** 枚；UN 窗 **1 ⇄ 1**
+⇒ **与投递 1:1**，这才是「这一发进了通知中心」的每发机器读数。形状（去 handle，`<h>` 为每发唯一）：
+
+```
+13:18:36.536 Df NotificationCenter[534] addOrUpdate listItem: com.oschat.app:<h>:<h> from app com.oschat.app, canDisplayWhileCenterIsClosed: false, visibility: [history, alert, muted, lockscreen, allowsScreenWake], readCount: 0
+```
+
+`visibility` 数组里 `history` 那一枚**两代都有**（现跑：UN 窗该行 **1/1** 带、NS 档 **6/6** 带）
+⇒ **「这发进了 NC 历史」在 UN 载体上 13:18 那一发就已经读到了**，不必去等 `added to history`。
+**配方更新**：§28.1 / §29.2 那条窄谓词的 OR 支再加一支 `OR eventMessage CONTAINS "addOrUpdate"`
+——仍不需要 `--info --debug`（该行是 `Df`），仍不必解锁。
+
+### 30.3 「一发写两次存储」⇒ 29.4③ 结了，而且不是我们发了两发
+
+先数旧档（现跑）：NS 档含 `com.oschat.app` 的 `Adding notification to storage` **284 行 / 11 枚 ident**，单枚 **27–30 行**，且**按时刻成组**——一枚样：
+`17:25`×1、`17:26`×2、`17:36`×2、`19:14`×2、`08:12`×2、`08:52`×2、`09:06`×2、`09:47`×2、`09:48`×2、`10:29`×2、`10:43`×2、`11:25`×2、`11:26`×2、`11:33`×2、`12:45`×1。
+⇒ 每次 NC 重跑库，每枚记录**再各写一遍**；**「每发两行」不是异常**（§28 那句「12:45:40 载体 pid 2522 起来那一刻一次性补登记全部 11 枚」早就是同一种爆发，本节只是把它数到枚）。
+再读码（本轮唯一的源码动作，**一行没改**）：一发收件到 `addNotificationRequest` **只有 1 次**，链路逐段现读为
+
+* [crates/app/src/platform.rs:136-141](../../crates/app/src/platform.rs) 桌面 builder（无 action）
+* → 插件 `tauri-plugin-notification-2.7.0/src/desktop.rs:165` 与 `:435-438`（`report=false` 走非 tracked 那支，spawn 里 `let _ = notification.show();`）
+* → `notify-rust-4.18.2/src/notification.rs:538-539` → `src/macos/mod.rs:21-25` UN 分派 → `src/macos/unusernotifications.rs:264-281`（`show_notification_blocking` → `un.send_blocking()`）
+* → `mac-usernotifications-0.3.1/src/send.rs:331-340` → `:132 send_inner` → **`:179 addNotificationRequest_withCompletionHandler` 一枚请求、一次**
+
+且插件 `build()`（`:487-530`）**不设 `.id()`** ⇒ `send.rs:311-318 / :331-340` 每发新生成一枚 `NSUUID` 当 request_id
+⇒ 系统侧那三条 `removeDeliveredNotification(similarTo:)` / `Found no match to delete` **必然扫不到**（每发唯一），与「我们发了两发」正好相反。
+⇒ 29.4③ 那句「是 UN 的 add-request 先去重再补写、还是 NC 自己的二次落盘」——**两个选项都不必选**：两行都在系统侧，且这**不构成机制缺口**，登记收回。
+
+### 30.4 一条新的读数坑：谓词里写了被搜串 ⇒ 那一行**自命中**
+
+33 行真行之外的**那一行**是这条读数自己：`Df log[69194:…] log run noninteractively, args: '/usr/bin/log' 'show' … CONTAINS "added to history"'`
+⇒ `log` 会把自己 argv 打进统一日志，**谓词里写了被搜的那串，那一行必然命中**。
+⇒ 拿「某串 **0 命中**」当判据时，必须排除 `process == "log"`（或看命中行的 process 列）。
+⚠️ §29.4① 那格**不受影响**（现跑复核）：哨兵 `m4i-l22-circle` 没进谓词，且 `grep -c 'Df log\[' /tmp/m4i-l23-bundle.log` = **0**、同一档哨兵 **0** 命中。
+
+### 30.5 一条本节读出来但**不结**的预测
+
+30.1 那两次爆发覆盖的是**当时已存储的 11 枚**；13:18 那枚是在那之后才存进去的。
+⇒ 下一次 NC 重处理应当覆盖 **12 枚**（多出的正是 UN 那枚）。这条**要等一次显示状态转变**才读得到，本节造不出来（造=解锁/动载体，越界）——**登记，不判**：
+它只检验 30.1 这副「爆发」口径本身，**不检验 ④ 那两格**。
+
+### 30.6 本轮动作、载体新鲜度、卫生与复量
+
+* 机器侧动作：**零**。没造新的一发、没解锁、没重编、没起停载体、没动 `/Applications`、没碰系统设置、没 `launchctl setenv`、没换网、没装/删 APK。
+  读的全是旧档（`/tmp/m4i-l21-bundle.log`、`/tmp/m4i-l23-bundle.log`）、一发**已经打过**的统一日志（30.1 那条 `--last 3h`）、`pmset -g log` 与 `~/.cargo/registry` 里的三方源码。
+* 载体新鲜度（**13:42:52 现跑**）：桌面 pid **2522** 仍在跑；`/tmp/m4lock` = `locked=1 onConsole=1`；`lsappinfo front` = `ASN:0x0-0x1001:`，不是 oschat；
+  手机在 `adb devices` 上（序列号不进档）、`pidof com.oschat.app` = **27557**。**屏仍锁着** ⇒ ④ 那两格本节照旧一个字不判。
+* 台账动**四处**：**新增本节**；就地更正 §29.4 第 ②（结了，指向 30.1/30.2）、§29.4 第 ③（结了，指向 30.3）、§29.5 的 (c)(d)（本节做完，指向 §30）。原句一字不动留着。
+* **§2 勾框计数不变**（本节末**现跑** `grep -c '^- \[ \]'` = **0**、`grep -c '^- \[x\]'` = **24**）：本轮没结任何 U 格，③④ 仍是登记项。
+* 不进档：设备序列号 / 圈子名 / 每安装唯一设备号 / 匹配码 / `secret` / `device_token`；
+  本节所有 ident / uuid / 断言持有时刻一律 `<h>` 或不写；两份 bundle 档（`l21` 16,802,311 B、`l23`）**永不进档**。
+  ⚠️ 30.1 那份 `m4i-l24-hist.log` 里有**别的进程**的 `added to history` 同族行与 `<private>` 面，同样永不进档。
+* 仓库外残留（本轮新增）：`/tmp/m4i-l24-hist.log`（35 行）+ `.err`（0 B）。`oschat.toml` **一次没读**。
+* 复量（本节末**现跑**，都在本节写完后的树上）：`cargo test -p osnet --test archive_hygiene` = **5 passed / 0 failed**、
+  `cargo test -p app --lib` = **134 passed / 0 failed**、`cargo test -p app --test notify_backend` = **7 passed / 0 failed**。
+  代码一行没改（本轮只读 `~/.cargo/registry`，没写任何源码），三门只证两件事：台账没把凭证写进去、后端没漂。
+* 下一档只剩**一件**，且它必须等人：**（b）** 人工解锁 → 解锁后**现造一发** → 按 29.3 那条两行组合读 ④ 那两格；
+  顺手读 30.2 的 `addOrUpdate`（每发一行）与 30.5 那枚「下一次爆发是否覆盖 12 枚」的预测。
+  ⚠️ 换后端 / 加自检出口那两句（§22.4 ③ 原案）在本节**更没必要**了：每发一行的 NC 读数已经存在，只是不在 `Delivering` 那一支上。
