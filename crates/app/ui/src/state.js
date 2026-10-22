@@ -276,6 +276,26 @@ export function updateDirect(s, id, patch) {
   if (i >= 0) Object.assign(s.directs[i], patch)
 }
 
+// §25.4 ①：Android 选择器回的是 `content://…/document/raw%3A%2Fstorage%2F…` 这种串，documentId
+// 整段是百分号编码，直接取尾段会把这一串编码画上卡片。所以取两次尾段：先按分隔符切出 documentId，
+// 解开百分号后再切一次（`raw:/a/b.txt` 解出来就带斜杠了）。解不开就原样留着——宁可显示那串编码，
+// 也不发明一个名字。这只是**发出前那一帧**的占位名；真名以成功回包为准（store 侧覆盖）。
+export function directFileName(path) {
+  const tail = (p) => {
+    const t = p.split(/[\\/]/).pop()
+    return t === '' ? p : t
+  }
+  const raw = tail(path)
+  if (!raw.includes('%')) return raw
+  let decoded
+  try {
+    decoded = decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+  return tail(decoded)
+}
+
 // 面板双写：目标 + 来源面。Composer 只看 activeSource 这一个位路由发送。
 export function setActivePeer(s, host, source) {
   s.active = host

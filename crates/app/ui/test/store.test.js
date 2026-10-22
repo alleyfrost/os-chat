@@ -535,6 +535,26 @@ test('局域网直发文件：kind 是 file、fileName 取路径尾段（会话�
   assert.equal(s.state.directs[0].fileName, 'report.pdf')
 })
 
+test('局域网直发文件失败：卡片名是解码后的占位名，不是 documentId 那串编码', async () => {
+  const { ipc } = fakeIpc({
+    lanSendFile: () => Promise.reject('对方未在时限内确认接收'),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.lanSendFile('lan-a', 'content://com.android.externalstorage.documents/document/raw%3A%2Fstorage%2Femulated%2F0%2FDownload%2Fm4i-u104b.txt')
+  assert.equal(ok, false)
+  assert.equal(s.state.directs[0].fileName, 'm4i-u104b.txt', '失败卡片也得是人话名字（§25.4 ①）')
+})
+
+test('局域网直发文件成功：卡片名换成后端申报的线上名（单一源，去重改名也跟上）', async () => {
+  const { ipc } = fakeIpc({ lanSendFile: () => Promise.resolve('m4i(1).u104b.txt') })
+  const s = createStore(ipc)
+  await s.start()
+  await s.lanSendFile('lan-a', 'content://x/document/raw%3A%2FDownload%2Fm4i-u104b.txt')
+  assert.equal(s.state.directs[0].state, 'sent')
+  assert.equal(s.state.directs[0].fileName, 'm4i(1).u104b.txt', 'Kotlin 暂存时按已有文件去重改过名，卡片必须收后端那一份')
+})
+
 test('resolvePending(id,false)：本地先收队列，再走 lanRejectPending；accept 通道不许被碰', async () => {
   const calls = []
   const { ipc, handlers } = fakeIpc({

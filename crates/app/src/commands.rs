@@ -714,13 +714,15 @@ pub async fn lan_send_text(
 /// 这种串，`PathBuf::from(..).is_file()` 对它恒假，症状是同一发附件在圈子面发得出去、
 /// 在直连面撞出一句「要发送的文件不存在或已被移动」的假话。暂存复用同一个 `stage_content_uri`：
 /// 目录策略与回收判据都只有一份，这里不建第二套。
+/// §25.4 ①：成功回包是**上线申报的那个名字**（暂存净化与去重改名都发生在拿名字之前），
+/// 卡片拿它覆盖前端从路径推的占位名——否则安卓那一发显示的是 documentId 的百分号编码串。
 #[tauri::command]
 pub async fn lan_send_file(
     app: AppHandle,
     state: State<'_, AppState>,
     host: String,
     path: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let hub = state.hub()?;
     let data_dir = state.dir();
     let src = if crate::platform::is_content_uri(&path) {

@@ -211,13 +211,16 @@ impl LanService {
         DirectServer::send_text(&d.ip, d.tcp, self.ident(), next_id("lt"), body, ack_wait()).await
     }
 
-    pub async fn send_file(&self, host: &str, path: PathBuf) -> Result<(), String> {
+    /// 回包是**帧上申报的那个名字**（§25.4 ①）：发送方的卡片要显示线上名，
+    /// 而线上名只有这里知道——Android 暂存会按已有文件去重改名，路径尾段只是占位。
+    pub async fn send_file(&self, host: &str, path: PathBuf) -> Result<String, String> {
         let d = self.disc.registry_get(host).ok_or(NO_LAN_TARGET.to_string())?;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "file".to_string());
-        DirectServer::send_file(&d.ip, d.tcp, self.ident(), next_id("lf"), path, name, ack_wait()).await
+        DirectServer::send_file(&d.ip, d.tcp, self.ident(), next_id("lf"), path, name.clone(), ack_wait()).await?;
+        Ok(name)
     }
 
     pub fn decide_pending(&self, id: &str, accept: bool) -> Result<(), String> {
@@ -356,6 +359,59 @@ mod tests {
         assert_eq!(got.code, "123456", "匹配码逐字过线——它只这一次跨 IPC（弹窗文案），不落日志");
         assert_eq!(got.host, my_host, "host 取邀请端 Hello 申报的身份（每安装唯一号，不是圈子主机名）");
         assert_eq!(got.disp, "I");
+        std::fs::remove_dir_all(&dr).ok();
+        std::fs::remove_dir_all(&di).ok();
+    }
+
+    /// §25.4 ①：发送侧要把**申报上线的那个数名字**回传。
+    /// 卡片的占位名由路径推，而真正进收件方目录的名字是 Rust 取的这一个（Android 暂存还会去重改名）——
+    /// 只有回传，前端才有单一源可覆盖，否则「卡片名 ≠ 线上名」这一族缺陷修不掉。
+    #[tokio::test]
+    async fn send_file_returns_the_name_declared_on_the_wire() {
+        let dr = tmp_dir("name-r");
+        let Opened { store, .. } = Store::open(&dr).await.unwrap();
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        let (srv, port) = direct::DirectServer::start(
+            Arc::new(store),
+            tx,
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let di = tmp_dir("name-i");
+        let Opened { store, .. } = Store::open(&di).await.unwrap();
+        let svc = LanService::start_for(
+            &di,
+            Arc::new(store),
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        svc.set_display_name("I");
+        svc.registry_test_inject("lan-r", "R", "127.0.0.1", port);
+        let src = di.join("m4i-u104b.txt");
+        std::fs::write(&src, b"hello lan\n").unwrap();
+
+        let mut fut = std::pin::pin!(svc.send_file("lan-r", src));
+        // 确认门在收件侧：先把 pending 捞出来，发送侧才可能拿到 ack
+        let pend = loop {
+            tokio::select! {
+                r = &mut fut => panic!("用户还没确认，发送侧不该先返回: {r:?}"),
+                ev = rx.recv() => {
+                    if let Ok(LanEvent::Pending(p)) = ev {
+                        break p;
+                    }
+                }
+            }
+        };
+        assert_eq!(pend.name.as_deref(), Some("m4i-u104b.txt"), "帧上申报的名字");
+        assert!(srv.decide(&pend.id, true));
+        let got = tokio::time::timeout(Duration::from_secs(5), &mut fut).await.unwrap().unwrap();
+        assert_eq!(got, "m4i-u104b.txt", "回传的名字就是线上申报的那一个");
         std::fs::remove_dir_all(&dr).ok();
         std::fs::remove_dir_all(&di).ok();
     }

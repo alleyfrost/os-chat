@@ -77,6 +77,27 @@ test('timeline 归并 directs：同目标按 ts 排，失败直发排最后且�
   assert.equal(items[0].row.via, 'lan')
 })
 
+// §25.4 ①：卡片名不许是 SAF documentId 的那一串百分号编码。
+// 判据与线上名同源——线上名由 Rust 从落盘文件尾段取，前端这份只是占位。
+test('directFileName：SAF documentId 解出干净文件名', () => {
+  assert.equal(
+    S.directFileName('content://com.android.externalstorage.documents/document/raw%3A%2Fstorage%2Femulated%2F0%2FDownload%2Fm4i-u104b.txt'),
+    'm4i-u104b.txt',
+  )
+  assert.equal(S.directFileName('content://com.android.externalstorage.documents/tree/primary%3ADownload/document/primary%3ADownload%2Fm4i%20u104.txt'), 'm4i u104.txt')
+})
+
+test('directFileName：普通路径照旧取尾段（posix 与 windows 分隔符都认）', () => {
+  assert.equal(S.directFileName('/Users/me/Desktop/report.pdf'), 'report.pdf')
+  assert.equal(S.directFileName('C:\\Users\\me\\Desktop\\report.pdf'), 'report.pdf')
+})
+
+test('directFileName：坏编码与边界不抛错，回退成可读的原样', () => {
+  assert.equal(S.directFileName('content://x/document/raw%3Az%zz'), 'raw%3Az%zz', '解不开的百分号保持原样，不发明一个名字')
+  assert.equal(S.directFileName('/tmp/dir/'), '/tmp/dir/', '尾斜杠没有尾段可取——回退整串而不是空卡片')
+  assert.equal(S.directFileName(''), '', '空串进空串出')
+})
+
 test('setActivePeer 双写 host 与 source', () => {
   const s = S.initialState()
   S.setActivePeer(s, 'lan-1', 'lan')

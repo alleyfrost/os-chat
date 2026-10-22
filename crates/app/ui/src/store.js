@@ -232,12 +232,16 @@ export function createStore(ipc) {
   // 若 id 撞车，updateDirect 会把两条都改掉。
   let directSeq = 0
 
-  function directSend(id, base, call) {
+  function directSend(id, base, call, nameFrom) {
     S.addDirect(state, { ...base, id, state: 'sending', ts: Date.now() })
     S.setFx(state, '__self', 'ripple') // 按下发送就从中心球起一次波纹（发出去了，看得见）
     return attempt(call).then((r) => {
-      if (r.ok) S.updateDirect(state, id, { state: 'sent' })
-      else {
+      if (r.ok) {
+        // `nameFrom` 把成功回包里的名字写回卡片——文件卡片显示的必须是**线上名**（接收方落盘
+        // 用的那一个），占位名只是按下到回包之间那一帧（§25.4 ①）。
+        if (nameFrom) S.updateDirect(state, id, { state: 'sent', fileName: nameFrom(r.value) })
+        else S.updateDirect(state, id, { state: 'sent' })
+      } else {
         S.updateDirect(state, id, { state: 'failed', errorCopy: r.error })
         S.setFx(state, base.target, 'fail') // U40：对方拒绝/超时，发送方看目标节点红脉冲
       }
@@ -397,13 +401,17 @@ export function createStore(ipc) {
     },
     lanSendText: (hostName, body) =>
       directSend(`d${++directSeq}`, { target: hostName, kind: 'text', text: body }, () => ipc.lanSendText(hostName, body)),
-    // fileName 取路径尾段：会话流的文件卡片要个名字，而路径本身不过卡片（Rust 侧同样只留名字）。
-    lanSendFile: (hostName, path) =>
-      directSend(
+    // fileName 只是占位：SAF 的 documentId 要先解百分号（directFileName），真名以回包为准。
+    // 路径本身不过卡片（Rust 侧同样只留名字）。
+    lanSendFile: (hostName, path) => {
+      const name = S.directFileName(path)
+      return directSend(
         `d${++directSeq}`,
-        { target: hostName, kind: 'file', fileName: path.split(/[\\/]/).pop() || path },
+        { target: hostName, kind: 'file', fileName: name },
         () => ipc.lanSendFile(hostName, path),
-      ),
+        (declared) => declared || name,
+      )
+    },
     acceptPending: (id) => decidePending(id, true),
     rejectPending: (id) => decidePending(id, false),
     resolvePending: (id, ok) => decidePending(id, ok),
