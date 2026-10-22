@@ -4077,11 +4077,11 @@ line 3851 已就地补上方向（原句一字不动留着）。
 2. 重启后**现造一发**，stderr 按**具名字符串**判（这四条互斥）：
    * 有 `share inbox commit <id>` **且** 有 `收件事件找不到行 id=<id>` ⇒ **④′**（查失败那一半）；
    * 有前者、无后者、也没有下面两条 ⇒ **⑤/①**（`send` 回 Err 或任务不在 `recv`）；
-   * 有 `桌面通知未起来：…`（[platform.rs:143](../../crates/app/src/platform.rs) 的 warn）或 panic 回栈 ⇒ **③**（Err 形 / panic 形）；
+   * 有 `桌面通知未起来：…`（[platform.rs:143](../../crates/app/src/platform.rs) 的 warn）或 panic 回栈 ⇒ **③**（Err 形 / panic 形）；【§35 复量：这一行现读在 **145**——`ea64966`（§34 那次**纯注释**改动）把它从 143 推到 145；沿 4 个 rev `git grep -n` 读出 **145/143/143/143**。判据本身不变（还是那一发 warn）。】
    * 四条全无而 `share inbox commit` 在 ⇒ **②**（我们那发 `tauri::async_runtime::spawn` 没跑）。
    【§33 复核：这三条**具名字符串**现跑 grep 各 **1 命中**、行号与本节引的一致（`server.rs:544`、`supervisor.rs:361`、
    `platform.rs:143`）；第四条「panic 回栈」不是具名串 ⇒ 上面那句「这四条互斥」要按**三条具名串 + 一枚回栈**读。
-   起法与 filter 值的三条更正见 §33.3。】
+   起法与 filter 值的三条更正见 §33.3。】【§35 复量：上一段那句「现跑 grep 各 **1 命中**」按 `grep -rn <串> crates '--include=*.rs'` 现读是 **6 / 3 / 3** 行——这三条串同时是**测试与注释的锚点**，命中数从来不是发射点数；真正的**具名发射点各 1 处**（`server.rs:544` = debug、`supervisor.rs:361` = warn、`platform.rs:145` = warn），这一点现在由 `capture_spec()` 那枚新门钉住，不再靠台账自证。】
 
 这一步要**重启用户正在跑的载体**、还要人解锁，属本工作树外的副作用 ⇒ **动手前问**，本轮没做。
 
@@ -4156,9 +4156,9 @@ line 3851 已就地补上方向（原句一字不动留着）。
 
 ### 33.4 登记（**不修**）：app 侧 filter 缺那三条 `off` 钉
 
-修它是**行为改动**，不是文案改动：加上那三条钉会把 M4h §3.1 用来做旁证的上游 WARN 一起压掉。
+修它是**行为改动**，不是文案改动：加上那三条钉会把 M4h §3.1 用来做旁证的上游 WARN 一起压掉。【§35 更正：这句的**归因**是假的——M4h §3.1 那面 U117 拒绝面判的是**自家**那行 warn `接入面没收下这一发`（每腿 6 行、比接受腿多出的正好 1 行就是它），与上游 `foreign_network` 那行无关 ⇒ 「加钉会拆掉 U117 的旁证」不成立。裁决与三条独立理由见 §35.1。】
 且本档唯一一次合法重编已花（33.5 载体仍旧是 12:45:40 起那一发）⇒ 按「验收缺陷可登记不阻塞收尾」进下一档裁决，
-判据就现成在那枚新门里（`only_the_upstream_off_pins_block_that_warn` 就是「加上钉会怎样」的读法）。
+判据就现成在那枚新门里（`only_the_upstream_off_pins_block_that_warn` 就是「加上钉会怎样」的读法）。【§35 结掉：裁决 = **不加**——那三条钉不进 `DEV_DEFAULT_FILTER`（承重的理由是读码得到的分支结构：常量只到得了 dev 那一面，release 载体与显式 `RUST_LOG` 两面都不经它 ⇒ 加钉对历史上那两份抓取文件**一字不效**）；落点搬到 **(e) 那一发的 filter 串**上，单源 = `capture_spec()`（[log_filter_hygiene.rs:77](../../crates/app/tests/log_filter_hygiene.rs)）。三条理由、代价与两次证红见 §35.1–§35.2。】
 
 ### 33.5 载体新鲜度与拦路换形（15:34–15:35 现跑）
 
@@ -4277,3 +4277,136 @@ line 3176 早写着「**要跑不要 `cat`**」，踩对了那条坑才算复量
   产物路径里只写 bundle 相对那一段。**无新增 `/tmp` 工件**（`/tmp/u137.err` 是 0 B 的 stderr 落点，随本档作废）。
 * 下一档剩**四件**：**(e)**（配方按 33.3，屏前提此刻成立，**先问**——动的是载体，属工作树外副作用）、
   §33.4 那三条 `off` 钉的裁决、U105 半截等登出、U137 等上游新 tag。
+  【§35：四件里的**第二件已裁决并结掉**——裁决 = **不加**，落点从源码常量搬到（e）那一发的 filter 串（§35.1）；
+  下一档剩**三件**：**(e)**（配方按 33.3，屏前提 16:41 复量仍成立，**先问**——动的是载体）、U105 半截等登出、U137 等上游新 tag。】
+
+---
+
+## 35. M4i-S §33.4 那三条 `off` 钉的裁决：**不加**——落点从常量搬到（e）那一发的 filter 串、单源钉进 `capture_spec()`；顺带抓到第五处假话，这一处写在**我自己上一档写下的句子**里 · 2026-10-22 16:05–16:50
+
+### 35.0 这一档动了什么、没动什么
+
+**零机器侧动作、零重编**（本档唯一一次合法重编仍旧花在 §26）：载体没重启、屏没动、网络没动、没新造收件、
+`oschat.toml` 一次没读、DB 只按只读方式点过两个键（35.5）。四处改动全属**不进产物**那一类（§34.2 已量过）：
+
+* [crates/app/src/lib.rs:35](../../crates/app/src/lib.rs) 注释**行内替换**——文件仍 **488** 行、常量仍在 **:39** ⇒ **零行号漂移**（35.4 立的那条规矩，本轮自己先用上了）；
+* [crates/app/tests/log_filter_hygiene.rs](../../crates/app/tests/log_filter_hygiene.rs) **3 条 → 5 条**，新增 `capture_spec()`（:77）作单源；
+* [crates/osctl/src/logging.rs](../../crates/osctl/src/logging.rs) 模块文档第 2 条（第四处假话注释）+ 同文件内两枚测试的判据文本；
+* **新增** [crates/osctl/tests/log_doc_hygiene.rs](../../crates/osctl/tests/log_doc_hygiene.rs)（**2** 条，osctl 第一枚 `tests/` 独立目标）。
+
+时间戳现读（`stat -f %Sm`）：`log_doc_hygiene.rs` 16:16:42、`logging.rs` 16:21:08、`lib.rs` 16:29:31、
+测试文件 16:44:55。三处代码 sha/行数复核：`logging.rs` **235** 行、sha256 前缀 `45c810039e2fd86a`（与 §34 记下的同一枚，之后未动）。
+
+### 35.1 裁决：**不加**——那三条 `off` 钉不进 `DEV_DEFAULT_FILTER`
+
+**理由一（承重，读码）**：这枚常量到不了那两面真正会漏的面。[lib.rs:44-46](../../crates/app/src/lib.rs) 只有三条分支：
+
+`EnvFilter::try_from_default_env()` **先赢** ⇒ 任何显式 `RUST_LOG` 那一发**不经常量**；否则
+`cfg!(debug_assertions)` 才读它 ⇒ release 载体走裸 `"warn"`，**也不经常量**。
+历史上产出那两份带圈子名/摘要的 `--stderr` 抓取文件的恰恰是另外两面——**release 载体**与**显式 `RUST_LOG` 那一发**。
+⇒ 把钉加进常量，两案皆无效。（第三面 = dev 手跑、无 env，它是唯一读常量的那面。）
+
+**理由二（代价）**：加钉唯一的作用面就是 dev——那三面里只有它被改，改完 dev 手跑的上游可视性清零
+（`get_conn_info` / `foreign_network` 那一组诊断行不再出现）。上游证据有两条正规读法：osnet `error.rs:23` 许诺的
+`RUST_LOG=debug`（osctl 侧已带钉，M4n）与 VPS hub 自己的日志。
+
+**理由三（危害早已量化且双拦）**：钉住的上游 v2.7.0 复量（§33.1、§33.2）——那一行是 **WARN**，
+`get_network_identity()` 把 `network_secret` 写死成 `None` ⇒ **没有明文**；带得走的是圈子名 + 真摘要 + 对端 URL + noise 公钥；
+摘要反推不动（`gen_secret()` = 20 位 `Alphanumeric`，[onboard.rs:168-174](../../crates/osshare/src/onboard.rs)，≈119 bit）；
+圈子名与摘要早被 [crates/osnet/tests/archive_hygiene.rs](../../crates/osnet/tests/archive_hygiene.rs) 拦在档外（判 `docs/` 全量）。
+⇒ 加钉换来的是「抓取文件少一组诊断行」，**换不来任何一条尚未成立的卫生保证**。
+
+**落点**：裁决不落在源码常量上，落在 **(e) 那一发的读取面**——显式 `RUST_LOG` 用 `DEV_DEFAULT_FILTER` 全串**再加**三条上游 `off`。
+代码侧的产物就是 `capture_spec()`：台账与 §32.4 的判据今后引它，不再手抄。
+代价说清：§33.4 登记的那枚「缺陷」没有被修，被改掉的是它指错的落点。
+
+### 35.2 单源、两枚新门、三次证红
+
+`capture_spec()`（[log_filter_hygiene.rs:77](../../crates/app/tests/log_filter_hygiene.rs)）拼出的就是 (e) 要交给 `RUST_LOG` 的那枚串。
+现值——**不是手抄**，是变异 3 的 panic 文本自己带出来的：
+
+`warn,osnet=debug,osshare=debug,app=debug,easytier=off,easytier_core=off,easytier_proto=off`
+
+| 门 | 钉什么 | 证红读数（16:42–16:45 现跑，逐次还原） |
+| --- | --- | --- |
+| `fixture_levels_are_the_levels_the_real_lines_emit` | §32.4 分档表依赖的三行**档位**由真实源码校验：`emit_level()` 读文件、只认带 `tracing::` 宏的那一发，读不到文件 / 零命中 / 多命中**各判红**（锚点找不到就判红）。现读 `server.rs` = debug、`supervisor.rs` = warn、`platform.rs` = warn | 变异 1 期望档 `debug`→`warn`：`left: "debug" right: "warn"`；变异 2 把源码 [platform.rs:145](../../crates/app/src/platform.rs) 的 `warn!` 改成 `debug!`：红在同一处断言的第三段（:228），消息是 ③ 那句 |
+| `capture_spec_reaches_every_named_string_and_still_drops_upstream` | 那枚串里三条**自家具名串一枚都不丢**、上游两档（debug + warn）**全压住**——否则「抓取文件里没有 `share inbox commit`」分不清是「生产者没 publish」还是「被我们自己的钉压掉了」 | 变异 3 追加 `,osshare=off`：红并点名 `own share debug`，panic 里带出整串 |
+
+三次变异还原后：`cargo test -p app --test log_filter_hygiene` = **5 passed / 0 failed**（16:45:22 现跑），
+`git status` 里 `platform.rs` **已不在列** ⇒ 反向 Edit 逐字改回，字节级还原，**零重编债**。
+
+⚠️ 三条口径：
+* **fixture 与载体不同形**：fixture 的 fmt layer 用 `with_target(true)`，桌面载体用 `.with_target(false)`
+  （[lib.rs:72](../../crates/app/src/lib.rs)）⇒ 抓取文件按**消息文本**判，两档都落地，结论可传，但别按 target 读。
+* **同 target 后写的赢**：`osshare=debug` 之后再写 `osshare=off` ⇒ off 生效（变异 3 正是被这条抓住的）。
+  这也是「三条钉必须排在用户段之后」（M4n 那条 osctl 口径）背后的同一个语义。
+* 门头部注释写明 fixture 的 target 名是按 §32.4 那三条**具名串的发源地**拼的，不是泛泛的「自家日志」。
+
+### 35.3 第四处假话注释：osctl 模块文档那句「明文」+ 门住对面
+
+[crates/osctl/src/logging.rs](../../crates/osctl/src/logging.rs) 模块文档第 2 条原先把上游那行说成
+「DEBUG 打整个 `NetworkIdentity`，里面 `network_secret: Some("…")` 就是 circle secret 的**明文**」——两处失实：
+级别是 **WARN**，且 `network_secret` 是 `None`、没有明文。新话点名 `peers/foreign_network/client.rs:37`、`WARN`、`None`，
+把外泄类别写成「圈子名 / 对端 URL / 真摘要」，并写明「要看上游那一组去 VPS hub，osctl 侧的三条钉是硬压」。
+同文件内两枚测试里重复的同一句旧话一并改掉——不改的话，门会先在自己的判据文本上失配。
+
+**门住哪：断言「某串不得出现」的门必须住在被扫文件的对面。** 写在 `logging.rs` 里的那枚门会把自己那条判据字符串读进去 ⇒ 永远红。
+⇒ 新增 `crates/osctl/tests/log_doc_hygiene.rs`：① 三串旧话（`就是圈子里那份 secret 的明文`、`明文 circle secret`、
+`别让明文 secret 落在用户机器上`）**不得出现**在 `logging.rs`；② 模块文档**必须**点名 `foreign_network` + `WARN` + `None`。
+这一型不是本轮新坑：同族自指坑的第一次实撞记在 **§14**（「扫描面只取 `crates/*/src`、不取 `tests/`」那段，台账 :1695 附近）——
+本文件头部注释原先把它错引成 §22.5，本轮复量按 §14 改对（这是第五处，也是本轮最后一处需要更正的指涉）。
+
+### 35.4 两处台账失实是我这一档造成的 + 立一条规矩 + 四条工具层坑
+
+1. **行号漂移**：`ea64966`（§34 那一发**纯注释**改动）把 `桌面通知未起来` 那行 warn 从 **143** 推到 **145**
+   ⇒ §32.4 与 §33 复核里引的 `platform.rs:143` 就地失实。沿 4 个 rev 复量（`git grep -n`）：
+   `ea64966` **145** / `ea64966^` **143** / `787e8ed` **143** / `c747303` **143** ⇒ 分界就在 `ea64966`。
+2. **「各 1 命中」的口径**：§33 复核那句按 `grep -rn <串> crates '--include=*.rs'` 现读是 **6 / 3 / 3** 行——
+   这三条串同时是**测试与注释的锚点**，命中数从来不是发射点数。真发射点各 **1** 处
+   （`server.rs:544` / `supervisor.rs:361` / `platform.rs:145`），由 35.2 那枚新门钉住。
+3. **§33.4 自己的归因是假的**：它写「加钉会把 **M4h §3.1 用来做旁证**的上游 WARN 一起压掉」。回到那一节的实际读数——
+   U117 拒绝面判的是**自家**那行 warn `接入面没收下这一发`（每条腿 6 行，比接受腿多出的正好 1 行就是它），
+   与上游 `foreign_network` 那行无关 ⇒ 归因就地改掉。**裁决不受影响**：35.1 的理由一与理由三各自独立成立。
+4. **立规（本轮起的）**：动任何注释之前先 `grep` 台账有没有按 `文件:行号` 引用被改文件；被引用就在**同一次提交**里就地更正，
+   并优先用**行内替换**保住行数与行号（35.0 那枚 lib.rs 注释就是这么做的）。
+5. 四条工具层坑，全在本轮当场踩到（都不新，但都踩了）：
+   * zsh 里 `${PIPESTATUS[0]}` 是**空串**（zsh 用小写 `$pipestatus` 且下标从 1 起）⇒ 管道后打印 rc 读到空，**空不是 0**。
+   * `for t in "app --lib"; do cargo test -p $t` ⇒ zsh **不做词分割**，`app --lib` 被当成一枚包名，rc = **101**；
+     那是**用法红**，不是判据红——本轮同一枚坑踩了第二次，改成逐条显式调用才拿到 rc=0。
+   * `--include=*.rs` 不加引号会被 zsh 拿去 glob ⇒ 整条 grep **静默 0 命中**，**对照组自己可以是 0**；
+     加引号后同谓词（`tracing::` 全 `crates/`）读到 **149** 行。
+   * `git grep -n "$c:path"` 里 `$c:c` 会被 zsh 当 history modifier 吃掉 ⇒ 先 `spec="${c}:…"` 再传；
+     从 `git grep` 输出里取行号别用贪婪 `sed 's/.*://'`（它把行号一起删了，本轮第一发就读了个内容当行号），用 `awk -F: '{print $3}'`。
+
+### 35.5 载体新鲜度与 (e) 的三条前提（16:41–16:42 现跑）
+
+* `ps -p 2522 -o pid=,etime=,lstart=` = **`2522 03:56:12 Thu Oct 22 12:45:39 2026`**（16:41:51）
+  ⇒ 自 §26 那一枚 release 产物起**一次没重启**（§33.5、§34.5 之后仍成立）。
+* `/tmp/m4lock` **现跑**（同刻）= **`locked=0 onConsole=1`**；`/usr/bin/pmset -g log` 现读
+  **16:38:13 灭 / 16:38:41 转亮**（更早 16:03:01 灭 / 16:04:51 亮）⇒ **解锁亮屏窗此刻成立**（每档要重测，引用即过期）。
+* store 路径按活的句柄找回（`lsof -p 2522` = `…/Application Support/oschat/data.sqlite` 与它的 `-shm`/`-wal`）；
+  只读点键：`sqlite3 "file:…?mode=ro" "select count(*), max(received_at) from inbox;"` = **23 / 1792650211804**
+  ⇒ 与 §33.5、§34.5 **同值**，14:23:31 之后没有新收件（16:04、16:38 两次亮屏都没造发）。
+* ⇒ (e) 的三条前提里只剩**载体档位**这一条要处理：在跑的这枚是 release，默认 filter 是裸 `warn`，
+  而 (e) 要多读的 `share inbox commit` 是 **debug** 档 ⇒ 必须按 §33.3 的起法带**显式 `RUST_LOG`**（值就是 35.2 那枚串）。
+  重启用户正在跑的载体 + 现造一发属**本工作树外的副作用** ⇒ **动手前问**，本轮没做。
+
+### 35.6 门复量（终树，写台账之后再跑一遍）与不进档
+
+`cargo test -p app --lib` = **134 passed**；`--test log_filter_hygiene` = **5**；`--test notify_backend` = **9**；
+`-p osnet --test archive_hygiene` = **5**；`cargo test -p osctl` = `unittests src/main.rs` **22** + `tests/log_doc_hygiene.rs` **2**
+（另两块 `src/lib.rs` 与 `Doc-tests` 各 **0**，是本来的形状，不是本轮造成的空目标）。
+`cargo clippy -p app --tests` 与 `-p osctl --tests` 各 **rc=0**、stderr 各 **2 行**、`grep -c warning` 各 **0**。
+【就地更正（提交前终树复量，同一节同一判据）：`rc=0` 与 `warning=0` 复量照旧，**stderr 改读 1 行**——那「2 行」是
+冷缓存多打的 `Checking app v0.2.0` 一行（§35.2 那次实测见本档 4261 行），热缓存只剩 `Finished`。**行数是缓存形态，不是判据**；
+这一格判的是 rc 与 warning 两枚，两者都没漂。】
+⚠️ 上面这一串是在**已经踩过**「`-p $t` 不分割 ⇒ rc=101」之后逐条显式跑出来的；rc 一律 `>file 2>&1` 之后直接读 `$?`，不走管道。
+
+* 台账：新增本节 + **四处就地补**（§32.4 那条 bullet 与它下面那段【§33 复核】、§33.4 末句、§34.5 末条），
+  原句一字未动、全部**行内**追加 ⇒ 台账自身没有行号可漂；本档行数 **4279 → 4409**（现读 `wc -l`）。【就地补：4409 是这一节写完那一刻的数；紧接着本 §35.6 给 clippy stderr 那一格加了 3 行更正 ⇒ 终读 **4412**。漂的是**本档自己**，两处数字都对应各自那一刻的 `wc -l`。】
+* 活文档 `m2-app-acceptance.md` 的 `osctl` 那一行就地补【M4i §35 更正】（同一格、同一行、不加竖线，表结构未动）。
+* 不进档：设备序列号 / 圈子名 / 每安装唯一设备号 / 匹配码 / `secret` / `device_token`；摘要一律写不含数字的占位串；
+  消息正文与 `meta_json` 一个字没看；`oschat.toml` 一次没读。
+* `/tmp` 工件：本轮新增的都是门读数落点（`m4i-s35.[a-g].log`）与两处变异前的 `.orig` 快照，**随本档作废、已删**；不进档。
+* 下一档剩**三件**：**(e)**（配方 §33.3 + filter 值取 35.2 那枚串，屏前提 16:41 复量成立，**先问**）、
+  **U105** 半截（等用户注销登录）、**U137**（等上游新 tag；本轮 §34.5 那次单源命令复量仍旧 `v2.7.0`）。
