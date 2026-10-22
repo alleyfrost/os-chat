@@ -26,11 +26,16 @@ pub mod supervisor;
 
 use tauri::Manager;
 
-/// dev 默认 filter：**必须**把 easytier 压到 warn（或不出现）。
-/// easytier 2.7 的 `sync_route_info` DEBUG 行 Debug-print 整个 `NetworkIdentity`，
-/// 里面 `network_secret: Some("…")` 就是 oschat.toml 里那份 circle secret 的明文。
-/// 用户级 standing rule：secret/device_token 绝不进日志。测试钉这条字符串的口径（`dev_filter_hygiene`）。
-/// release 走裸 `"warn"`，一切低于 warn 都不打；`RUST_LOG` 覆盖是用户显式 opt-in，注释里写清风险。
+/// dev 默认 filter：把上游的 DEBUG 压掉（裸 default 是 `warn`）。**它压不住下面那一行 WARN。**
+/// 真实成因面按钉住的上游 checkout 复量过：打整枚 `NetworkIdentity` 的是
+/// `peers/foreign_network/client.rs` 那一行 **WARN**，而 `PeerConn::get_network_identity()` 把
+/// `network_secret` 写死成 `None` ⇒ 这一行没有明文，带得走的是圈子名与摘要那一格（真值）。
+/// 用户级 standing rule：secret/device_token 绝不进日志；圈子名与摘要数组由
+/// `crates/osnet/tests/archive_hygiene.rs` 拦在档外。要连上游 WARN 一起拦，得用 osctl
+/// `filter_spec` 那三条 `easytier*=off` 钉——app 侧没有，台账 §33 登记着。
+/// 这条字符串本身由下方 `dev_filter_hygiene` 那组和 `crates/app/tests/log_filter_hygiene.rs` 钉住。
+/// release 走裸 `"warn"`，一切低于 warn 都不打；`RUST_LOG` 覆盖是用户显式 opt-in，
+/// 且这里不追加任何钉，所以 `RUST_LOG=debug` 会把上面那行连同上游全部 DEBUG 一起放进来。
 pub const DEV_DEFAULT_FILTER: &str = "warn,osnet=debug,osshare=debug,app=debug";
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
