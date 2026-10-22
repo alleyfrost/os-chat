@@ -451,7 +451,7 @@ sentinel 每腿一枚、互不重复：`M4IPOST9xk4`（U113）/ 文件 `m4h-u115
 | M4i-C 装机 + 手机面回归 U121–U126 | **环境阻塞（≠ PASS ≠ FAIL）**：`adb install -r -t -g app-universal-debug.apk` 报 `INSTALL_FAILED_ABORTED: User rejected permissions`，同场 `dumpsys window policy` `showing=true`、`dumpsys trust` `deviceLocked=1`——即 §6 之外的老坑「锁屏 install 假报权限红」。机上仍是 `versionName=0.2.0 lastUpdateTime=2026-10-19 17:20:55` | 人工解锁手机（华为这台要输入 PIN，探针代不了）→ 重跑同一条 `adb install -r -t -g` → `lastUpdateTime` 变今天 → 跑 §8.1 那六格；清单正文原先**不存在**，是本次（§8）补写的 |
 | 双设备下的弹层出口 | 本机圈内**没有在线对端**，所以每条接受腿读到的都是 `发送出口=0` + 「圈里没有在线的设备」那句；设备名按钮那一格从未在桌面上点过 | 第二台设备入圈且在线 → U113 那一发之后读 `发送出口≥1` 并点它，验「不自动发」在桌面也成立（同 §6.3 的 outbox 计数法） |
 | U105 半截：下次登录真自启 | 仍未证（要注销登录） | 打开自启 → 注销/重启 → 桌面出 `oschat` 且 `lsof` 两口在它名下；验完关掉 |
-| U103/U104 圈子面与 LAN 面通知 | **两格都已结掉**：U103 = §22.1（PASS）、U104 = §25.2（PASS）。本行原记的「仍缺第二台设备」是 §7.4 那一轮的现状；**且这行原先写的「通知授权那一下要手点『允许』」是错的**，桌面那条路径从不请求授权（§22.4 第 ①、已就地更正过一次） | 无需再跑；要复跑就按 §25.2 那五步，接受腿**禁用 `m4i_click`**（它会把应用拉到前景 ⇒ §25.3） |
+| U103/U104 圈子面与 LAN 面通知 | **两格都已结掉**：U103 = §22.1（PASS）、U104 = §25.2（PASS）。本行原记的「仍缺第二台设备」是 §7.4 那一轮的现状；**且这行原先写的「通知授权那一下要手点『允许』」是错的**，桌面那条路径从不请求授权（§22.4 第 ①、已就地更正过一次）。**这句到 2026-10-22 也不成立了**：`c747303` 起桌面启动时自己请求授权（§26.3）；原句一字不动留着，它记的是当时 | 无需再跑；要复跑就按 §25.2 那五步，接受腿**禁用 `m4i_click`**（它会把应用拉到前景 ⇒ §25.3）。**但本轮复跑不了**：桌面横幅的载体换了 UN 后端，「到人眼前」这一格现在卡在系统授权（§26.3）+ 屏锁（§26.0 第 5 行），复跑前先解 §26.5 那两件 |
 
 ### 7.5 M4i-B 泄漏读数复量 + 一条取证方法更正
 
@@ -2630,8 +2630,8 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
 | --- | --- | --- |
 | ① | 本档 §5 原 U103 行、§21.6 倒数第二行 | 已就地更正为「这条路径不弹授权框」。原话让用户去等一个永不到来的「允许」点击 |
 | ② | [platform.rs:123](../../crates/app/src/platform.rs)、`:126-127` | **已改，见 §23.1.2**。注释两处假话：「还要 spawn 一个 helper 进程」（NS 后端在同一个 spawn 里 `Drop` 投递）、「这一发是本机唯一的记录」（投递错误被上游 `.ok()` / `let _ =` 吞掉，那条 warn 根本到不了） |
-| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口 |
-| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app` |
+| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口。**§26.4 收窄**：`c747303` 后**拒绝侧有了一行 warn**（载体上真打出来了，§26.3），**成功侧仍旧什么都没有** ⇒ 这条登记继续留着，措辞改「成功侧」 |
+| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app`。**§26.3 处理了一半**：后端已换 UN、授权请求已补、`.app` 已重编（三层钉全绿）；但载体上报回 `Ok(false)`（系统答没授权）⇒「前台也出横幅」这一格**未证，既不 PASS 也不 FAIL**，拦路是授权 + 屏锁，不是代码 |
 | ⑤ | 本档 §2 U104 行 | 原记阻塞理由「同上，且 LAN 面同机造不出广播域」两句都不准，已就地改写成 §22.3 那两条真拦路 |
 
 ### 22.5 本轮新增取证口径三条
@@ -2723,6 +2723,9 @@ test desktop::tests::autostart_outcome_is_red_when_readback_fails ... FAILED
   那条路既会真请求授权、也给了 `shouldPresent:` 的位置。但它同时会**开始**要求用户在系统设置里点允许（现在这条路径永远不要），
   那是产品行为改动，不是改配置。**本轮不动依赖 feature**；下一档开头先把这条读一遍再拍：
   读 `notify-rust` 的 UN 分支与 `mac-usernotifications` 的实现，判它能不能一次解 ③④、代价是不是换一条授权面。
+  **⇒ 这句「本轮不动 feature」由 §26.3 作废**：用户拍了「开 `preview-macos-un`」，读了 `auth.rs` 全文，
+  结论是**④ 的机制面能解、③ 只能解一半**（拒绝侧有 warn、成功侧仍旧没有），代价正是那条新的授权面——而那条授权面
+  在第一发载体上答回来的是 `Ok(false)`（§26.3）。原句一字不动留着，它记的是当轮的决策边界。
 
 ### 23.5 卫生
 
@@ -2979,7 +2982,7 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
 
 | # | 位置 | 读数 | 性质 |
 | --- | --- | --- | --- |
-| ① | 手机 outbox 卡片 | 两行标题显示成 `raw%3A%2Fstorage%2Femulated%2F0%2FDownload%2Fm4i-u104b.txt`（URL 编码的 SAF 原 URI），而**接收侧**的门文案与磁盘文件名是干净的 `m4i-u104b.txt` | 发送侧显示名取错了字段：拿暂存前的原 URI 而不是净化后的文件名。文案面，不动机制 ⇒ 与 §23 那一类同格，下一次改文案时一起收 |
+| ① | 手机 outbox 卡片 | 两行标题显示成 `raw%3A%2Fstorage%2Femulated%2F0%2FDownload%2Fm4i-u104b.txt`（URL 编码的 SAF 原 URI），而**接收侧**的门文案与磁盘文件名是干净的 `m4i-u104b.txt` | 发送侧显示名取错了字段：拿暂存前的原 URI 而不是净化后的文件名。文案面，不动机制 ⇒ 与 §23 那一类同格，下一次改文案时一起收。**§26.2 结掉（占位名那一半）**：`ae81a6d` 落码 + 新 debug APK 装机（`lastUpdateTime=2026-10-22 11:50:42`）后，同一条腿两帧标题都是 `m4i-l2.txt`。**另一半（回包名覆盖）本轮没跑到**——桌面屏锁、确认门没人答 ⇒ 环境阻塞，见 §26.2 |
 | ② | 桌面 UI 能否看见 LAN 对端 | `lan.json` `friends` **0 条**却能收 LAN 文件（§25.1 第二条）；桌面 AX 面读不出 LAN 源节点有无（§25.1 第三条） | **未证边界**，不是缺陷。要补得换一个能区分两处同字文本的取证面（AX 在这格上盲） |
 
 ### 25.5 卫生与本轮台账动了哪几处
@@ -3008,3 +3011,140 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
   §8.3 尾巴那句、§22.3 与 §24.4 各加就地更正（原句一字不动留着）、§24.6 表 U104 那一行划掉——**并新增本节**。
   **§2 的未勾框计数：本轮前 1，本轮后 0**（`grep -c '^- \[ \]'` = 0，`grep -c '^- \[x\]'` = 24）。
 * 卫生门 `cargo test -p osnet --test archive_hygiene` 见提交前读数（本轮新增行不含 `secret_digest` 那一族，也不含 capture 面的活凭证形）。
+
+---
+
+## 26. M4i-L 续段（§25.4 ① 进产物 + 桌面通知换 UN 后端）· 2026-10-22
+
+§25.4 那两条登记与 §22.4 ③④ 那两条「要动机制」的，本轮都动了。动完之后：**① 结掉一半、④ 的机制进了产物、
+④ 的到人眼前这一格反而被系统侧卡住**。本节全部现读；§25.2 那五步的读数一个字不拿来当本轮证据。
+
+### 26.0 载体与前置（六条现读）
+
+| 项 | 读数 | 取法 |
+| --- | --- | --- |
+| 桌面载体 | `target/release/bundle/macos/oschat.app/Contents/MacOS/oschat` **32,319,744 B** / mtime `Oct 22 11:27` / sha256 前 16 **`9daad19f653a18d3`**；进程 pid **4868**、`lstart` **`Thu Oct 22 11:29:58 2026`** | `ls -l` + `shasum -a 256` + `ps -p 4868 -o lstart=,etime=`（`etime` 是活值，别当锚点用，锚点是 `lstart`） |
+| 手机载体 | debug APK **1,290,854,428 B** / mtime `Oct 22 11:37` / sha256 前 16 **`94302c37ff0e13db`**；`dumpsys package com.oschat.app` 现读 **`lastUpdateTime=2026-10-22 11:50:42`**（上一发是 10-21 14:37:28）；WebView devtools 进程 **27557**、CDP 页 `visibilityState=visible` | `ls -l` + `shasum -a 256` + `adb shell dumpsys package` + `/proc/net/unix` 找 socket + `curl :9222/json/list` |
+| 共享域 | 仍是 §25.0 那一发热点，**没重新切网**。手机侧 LAN 节点在环上、抽屉现读 `Mac-host（局域网）` / `局域网直连` / hint `局域网直连：对方需要确认`；RTT 逐次现读 54 → 145 → 100 → 87 ms | CDP 读 `document.body.innerText` 与 `.node-arm` 文本 |
+| 屏锁 | `/tmp/m4lock` 现读 **`locked=1 onConsole=1`**（11:55:25）；`lsappinfo front` = **`ASN:0x0-0x1001:`**（不是 oschat） | §22.5 第 1 条那两读并用 |
+| 桌面 AX 面 | `m4g_ui 4868 fields` 回显 **0 行**（rc=0、stderr 空） | 这条**不是新发现**，就是 §22.5 第 1 条写过的连带毒化：屏锁期间整棵 web area 不吐，`m4g_ui` 回空。⇒ 本轮桌面上任何「看得见 / 点得动」的格子都结构性跑不了 |
+| 桌面日志面 | `LC_ALL=C grep -c m4i-l2 /tmp/m4i-l4-app.log` = **0** | 不是「没收到」的反证：release 默认 filter 是 `warn`，offer 事件是 `info!`（§8.0 那条结构性口径） |
+
+### 26.1 本轮桌面 `.app` 编了**三**发（动作记录，不是读数）
+
+本档的规矩是「一档一次合法重编」。这一档实际起了三发，如实记：
+
+1. 切 UN 后端（`5186644`）之后那一发；
+2. 我那条坏探针把构建门判成**不可证伪的绿**（用 `strings -a | grep -cF` 数中文常量 ⇒ 恒 0，同 §7.5 那个坑，本轮又踩一次），
+   探针改成 `LC_ALL=C grep -aFc` 后重跑那一发；
+3. 补上系统授权请求（`c747303`）那一发 = 现在跑着的 `9daad19f`。
+
+前两发的 mtime 已被第三发原地覆盖，**取不回读数**，所以这三发的存在性是我的动作记录，能证的只有 §26.0 那一行。
+规矩被破在这里，不在读数里找补。
+
+### 26.2 §25.4 ①（发送侧卡片名）— 载体级 **PASS（判据限定在占位名）**
+
+发（手机，真实 UI，无捷径）：CDP 点环上第二枚 `.dev-node lan friend` ⇒ 抽屉起来、`附件…` 现读 `disabled=false`
+⇒ 页内 `click()` ⇒ `mCurrentFocus=com.android.documentsui/.picker.PickActivity` ⇒ `uiautomator dump` 取
+`text="m4i-l2.txt" bounds="[222,1788][399,1845]"` ⇒ `adb shell input tap 310 1816`（23 B 一发）。
+
+**两帧读数**（CDP 现读 `innerText` 与卡片节点）：
+
+| 帧 | 卡片标题 | chip |
+| --- | --- | --- |
+| 发完 5 s | `m4i-l2.txt` | `发送中` / `今天 11:52` |
+| ≈55 s 后 | `m4i-l2.txt` | `失败：对方拒绝接收，或在确认等待里超时` |
+
+对照 §25.4 ① 那格的原读数 `raw%3A%2Fstorage%2Femulated%2F0%2FDownload%2Fm4i-u104b.txt`——同一条腿、同一个 `附件…` 按钮、
+同一份 DocumentsUI，标题这轮是干净文件名。修复点在 [state.js:283](../../crates/app/ui/src/state.js) `directFileName`
+（解百分号后再取尾段），调用点 [store.js:407](../../crates/app/ui/src/store.js)，注释就写着「fileName 只是占位，真名以回包为准」。
+
+⇒ **结掉的是占位名那一半**。`ae81a6d` 同时改的另一半——**成功 ack 回来后以线上申报名覆盖卡片名**——本轮**没跑到**：
+桌面屏锁、确认门没人点，这一发停在超时帧上。这是**环境阻塞（≠PASS ≠FAIL）**，既不给 ① 的另一半记绿，也不当反证。
+
+**顺带证到的一条**（不是本轮判据，但省下一档一次猜测）：`DIRECT_DECLINED` 在这条腿上只有**两个**来源——ack 窗到顶、
+或对面回 `Ack{ok:false, why:None}`（[direct.rs:496-510](../../crates/app/src/lan/direct.rs)）。两条都以
+**连上、帧写成功、字节写成功**为前提：帧写失败走 `DIRECT_TOO_LONG` / `DIRECT_UNREACHABLE`，字节写失败走
+`DIRECT_UNREACHABLE`（同文件 `:462-494`）。所以那枚超时帧本身就说明**桌面直连服务接了这条连接、把 23 B 收完了**，
+取不到的只是它对确认门做了什么——不需要读桌面日志，也不需要屏解。
+
+### 26.3 §22.4 ④：UN 后端 + 授权请求**已进产物**；「到人眼前」这一格本轮**未证**
+
+用户拍的板是「开 `preview-macos-un`（推荐），付一次 `.app` 重编」。落码两发：
+`5186644`（[Cargo.toml:65](../../crates/app/Cargo.toml) `notify-rust = { version = "4.18.2", features = ["preview-macos-un"] }`，
+锁里 `mac-usernotifications 0.3.1`）+ `c747303`（[platform.rs:158](../../crates/app/src/platform.rs) `request_notify_auth`
+接线点 [lib.rs:245](../../crates/app/src/lib.rs)）。**两层钉 + 一层产物**，全绿：
+
+* 离线判据 `cargo test -p app --test notify_backend`（本轮**现跑**）：**5 passed / 0 failed**——
+  `app_manifest_opens_the_un_backend_for_macos`、`the_un_backend_is_actually_resolved_in_the_lock`、
+  `the_plugin_and_the_app_share_one_notify_rust`、`the_macos_gate_does_not_leak_into_android`、
+  `someone_actually_asks_macos_for_authorization`（这一条是 TDD 先红的，RED 话术见提交）。
+* 产物链接面（现读）：`otool -L` 里 `UserNotifications.framework` 命中 **1**。
+* 产物文案面（现读，字节级）：`LC_ALL=C grep -aFc '通知授权被用户拒了'` = **1**。构建门
+  `scripts/m4/desktop_bundle.sh` 收进了这两条（`:174` 的 `UN_HITS`、`:182` 的 `AUTH_HITS`，尾巴 `:185` 那行把两个命中数一起打出来），
+  本轮跑它那一发的全绿行记的是这两个数**都 > 0**；上面那两枚「1」是收尾时对同一个产物**复量**的绝对值。
+  **本轮没有为核对这两条读数再编一发**——那个脚本会 `cargo tauri build`（`:108`），跑第二次就是多破一次重编。
+* 前端与仓库门（现跑）：`npm test` = **366 pass / 0 fail**（含四条 `directFileName` 与 LAN 卡片名判据）。
+
+**然后载体上出了这一行**——pid 4868 起来不到两秒，stderr **第一行**就是：
+
+```
+2026-10-22T03:29:59.795774Z  WARN 通知授权被用户拒了：桌面横幅不会再出现，去系统设置的通知里为 oschat 打开
+```
+
+（本地 11:29:59；这台机 `date +%z` 现读 `+0800`。这枚 warn 只可能来自 [platform.rs:163](../../crates/app/src/platform.rs)，
+而那条分支要求 `request_auth()` 回的是 **`Ok(false)`**——按 `mac-usernotifications-0.3.1/src/auth.rs`，
+`Ok(false)` 是系统 completion handler 答了 `granted=false`；出错才是另一句 `通知授权请求没成`。
+时序现读：`ps -p 4868 -o lstart=` = **`Thu Oct 22 11:29:58 2026`** ⇒ WARN 落在启动后 **≤2 s** 内，是 setup 那一发的回响，
+不是后来哪次操作触发的。）
+
+**且那一下没有弹窗**：这台机器上没人点过拒绝。屏锁那一读本轮早些时候取过（11:24 与启动那一刻都是 `locked=0`，
+`locked=1` 是本轮后半段才出现的），`lsappinfo front` 现读 `ASN:0x0-0x1001:` 也不是 oschat
+⇒ 弹窗本体根本没出现过，而不是「弹了被人点了否」。
+
+**根因未定**，两条候选摆着，屏锁期间分不开：
+
+* **H1** 系统里这个 bundle id 已被记成 Denied。候选污染源：`/Applications/oschat.app`——现读存在、
+  `Oct 20 08:15`、可执行文件 **`Contents/MacOS/app`（49,849,344 B）**、id 同为 `com.oschat.app`，是 §22 之前那一发旧载体。
+* **H3** 在 `setup` 闭包里、应用尚未激活时调 `requestAuthorizationWithOptions`，UN 直接答 false 而不弹。
+
+**系统侧状态本机读不到**（这条要钉住，免得下一档又去撞）：`TCC.db` 与 `group.com.apple.usernoted/db2` 都 Operation not permitted、
+`ncprefs` 里 oschat **0 命中**（这条是弱证，别当读数）⇒ **应用自己那行 WARN 是这台机器上唯一可用的授权取证面**。
+排除掉的三条污染候选（全现读）：在跑的这发 bundle `xattr -l` 只回 `com.apple.provenance`（值为空）、**没有 `com.apple.quarantine`**；
+`PlistBuddy Print :LSUIElement` 回 **Does Not Exist**；`hdiutil info` 里 `/Volumes` 命中 **0**（没有残留挂载的同名 app）。
+但 `/Applications/oschat.app` 那枚旧发的 `CFBundleIdentifier` 现读就是 **`com.oschat.app`**（与本发同 id）、
+`CFBundleExecutable` 现读 **`app`** ⇒ H1 那个「同 id 的旧载体把系统记成 Denied」的嫌疑**排除不掉**，只能靠处置它或读系统设置来分。
+
+⇒ **④ 既不记 PASS 也不记 FAIL**：机制面（后端 + 请求 + 三层钉）已进产物并复核；
+「前台也出横幅」「后台仍出横幅」这两格在拿到系统点头之前**结构性跑不了**。
+下一档若仍取不到授权，按「验收缺陷可登记不阻塞收尾」把 ④ 收口为**登记**，
+桌面横幅在**这台机器**上记为未证——**这不是产品缺陷的证据，是取证面缺失**。
+
+### 26.4 ③（成功侧零可观测）本轮被动了一半
+
+`c747303` 之后**拒绝侧有了一行 warn**（就是 §26.3 那一枚，载体上真打出来了）；
+**成功侧仍旧什么都没有**——`show()` 的返回值仍被上游吞掉。⇒ ③ 的登记**继续留着**，只是措辞要收窄成「成功侧」。
+
+### 26.5 下一档要跑的三件事，前两件要先问（机器级副作用，不在本工作树内）
+
+| # | 事 | 为什么先问 |
+| --- | --- | --- |
+| ① | 人工解锁桌面 → 复跑 §25.2 那五步（接受腿走 `m4g_ui press`，**禁用 `m4i_click`**） | 屏锁是本轮全部桌面格子的唯一拦路；这一发同时能补 ④ 的后台回归与 ① 的另一半（回包名覆盖） |
+| ② | 处置 `/Applications/oschat.app` 那枚旧发（删 / 改名隔离），或在系统设置里为 oschat 打开通知后重启一发再问一次授权 | 动的是**这台机器的应用目录与系统设置**，不是本工作树；本轮只读数、未动 |
+| ③ | §25.4 ②（桌面看得见 LAN 对端）——`m4g_ui` 需要加层级/父上下文输出才能分开那两枚同字 `华为手机` | 与 ① 同车：屏不解，AX 面回 0 行，改了工具也读不到 |
+
+### 26.6 卫生与本轮台账动了哪几处
+
+* 设备/机器侧动作：一次 debug APK 覆盖装机（`adb install -r -t`，回显 `Success`，那条命令耗时 12 分 29 秒——1.2 G 一发走的是
+  streamed install）、一次 `am start`、一次同参数 `adb forward`、三次真实点击（环上节点、`附件…`、DocumentsUI 那一行）、
+  一次 `adb push` 到 `/sdcard/Download/`。**没动网络、没动系统设置、没删任何应用**。
+* 仓库外残留：`/tmp/m4i-l2.txt`（23 B）与设备上同名那枚；`/tmp/m4i-l4-app.log`（2,802 行，**含上游 WARN 里 Debug-print 的
+  `NetworkIdentity`** ⇒ 永不进档；本节只引了它第一行，那一行里没有凭证面）；`/tmp/m4i_u104_poll.log` 等旧探针输出。
+* CDP 口收尾：`adb forward --remove-all` 后 `adb forward --list` **空**（rc=0），与 §22.6 / §25.5 同形。
+* 台账动**五处**：§7.4 表 U103/U104 那行（就地更正那句「从不请求授权」）、§22.4 表 ③ 行、§22.4 表 ④ 行、
+  §23.4 那条「本轮不动依赖 feature」（现由 §26.3 作废）、§25.4 表 ① 行——**并新增本节**。原句全部一字不动留着。
+  **§2 勾框计数不变**（`grep -c '^- \[ \]'` = 0、`grep -c '^- \[x\]'` = 24，本轮没有新结掉的 U 格；
+  ①④ 是登记项不是 U 格，④ 那一格本来就已勾的是 §22.1 那发 U103）。
+* 卫生门 `cargo test -p osnet --test archive_hygiene` **现跑 = 5 passed / 0 failed**。
+* **不进档**：设备序列号、`lan-…` 那串每安装唯一设备号与由它派生的 blob 目录名、热点网关 MAC、匹配码、`secret` / `device_token`、
+  本轮圈子名。`oschat.toml` **一次没读**；`lan.json` 本轮**没读**。
