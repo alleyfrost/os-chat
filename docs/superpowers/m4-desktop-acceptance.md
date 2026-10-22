@@ -2988,6 +2988,8 @@ run #1 那一发（`m4i-u104-lan.txt`，10:19 落盘）对应的 poll **#48–#6
   设备侧动作只有：一次同参数 `adb forward`、若干次页内驱动、一次 DocumentsUI 真实点击、一次 `adb pull`/`push` 到**仓库外** `/tmp`。
   fixture `/tmp/m4i-u104-lan.txt`（20 B）与 `/tmp/m4i-u104b.txt`（17 B）留在仓库外，`/sdcard/Download/` 上那两枚是设备侧残留，可复现可覆盖。
 * 后台轮询器（pid 9314）**已 kill**，`m4g_ui`/`m4i_*` 那几个 Swift 工具都在 `/tmp`，没有一个进仓。
+* **收尾态复量（提交后再取的一发，防下一轮追一个不存在的口）**：`adb forward --remove tcp:9222` 后 `adb forward --list` **空**
+  ⇒ 本轮那发 CDP 口已清，与 §22.6 那一条同形。设备侧只留 `/sdcard/Download/` 那两枚 fixture。
 * 落档里**没有**：设备序列号（走 §22.0 占位口径）、MAC 地址、`lan-…` 那串每安装唯一设备号与由它派生的 blob 目录名、
   热点侧网关的 MAC、匹配码、`secret` / `device_token`、本轮的圈子名。`lan.json` 只点键取了 `friends` 长度与两格显示字段，
   **`oschat.toml` 一次都没读过**。
