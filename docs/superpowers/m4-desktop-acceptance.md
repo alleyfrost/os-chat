@@ -216,7 +216,7 @@ Info.plist=not bound
 | 项 | 缺什么 | 下一档怎么跑 |
 | --- | --- | --- |
 | ~~U103 圈子面通知~~ | — | **已由 §22.1 结掉（PASS，2026-10-21）**。本行原写「**首次 `show()` 会先弹系统授权框**…那一下要点「允许」」——**这句是错的**：这套 feature 组合下这条路径从不请求授权，插件在桌面直接硬返 `Granted`，等不到那一下（机制五条与出处在 §22.2） |
-| U104 LAN 面通知 | **真·同广播域的两台机器**（现网被 AP 客户隔离挡死，见 §22.3） | 通知正文带文件名（预期形状：标题=对端显示名、正文=「发来了文件 <文件名>」，来自 [desktop.rs:75-92](../../crates/app/src/desktop.rs) 那张文案表）；这一格专钉 M4e 那类「只接了一个平面」。**下一档取法**：手机开热点、Mac 连进去 ⇒ 两台在同一个 AP 下 ⇒ 广播腿才有域可广播 |
+| U104 LAN 面通知 | **真·同广播域的两台机器**（现网被 AP 客户隔离挡死，见 §22.3；2026-10-22 四条复量 + 「USB 那根线不产第二广播域」见 §24.4） | 通知正文带文件名（预期形状：标题=对端显示名、正文=「发来了文件 <文件名>」，来自 [desktop.rs:75-92](../../crates/app/src/desktop.rs) 那张文案表）；这一格专钉 M4e 那类「只接了一个平面」。**下一档取法**：手机开热点、Mac 连进去 ⇒ 两台在同一个 AP 下 ⇒ 广播腿才有域可广播 |
 | U105 半截：下次登录真自启 | 没注销登录复验 | 打开自启 → 注销/重启 → 桌面出 `oschat` 进程且 `lsof` 两口在它名下；验完关掉 |
 | 分发签名 | 只 adhoc，`Info.plist=not bound` | Developer ID + notarize 一档（spec 已声明不在范围内） |
 | Android 门复量 | `mainBinaryName` 改动后没重跑 Android 侧门 | 该字段只在桌面路径被读；仍应在下次接手机时随门复量一次 |
@@ -862,9 +862,16 @@ kick 硬删 victim 行之后它的 token 任何后续 API 都 401，所以被踢
 
 ### 8.3 本档不覆盖的两格（登记，别在 U 序列里找）
 
-- **M4k 那句 422 人话**（`e14c48a`）不在这发载体里——§7.6 的新鲜度判据数出来 M4k = 0。
-  它要下一次合法重编才上机，届时才有 U 格。
+- ~~**M4k 那句 422 人话**（`e14c48a`）不在这发载体里——§7.6 的新鲜度判据数出来 M4k = 0。
+  它要下一次合法重编才上机，届时才有 U 格。~~
+  **更正（2026-10-22 现读）**：这句记的是 §7.6 那一发载体（sha 前 8 `a4dad3b3`）的事实，当时成立；
+  **M4z 那一轮三次合法重编**（§18 表那三行；在机的那两枚 sha 前 8 是 debug APK `1e238ef4`（§19.0 记过）与
+  桌面 `.app` `92467fd6`（§21 记过））之后，
+  那句现在**两发载体里都有**（桌面 Mach-O 命中 1、在装 `base.apk` 的 `libapp.so` 命中 1），
+  U 格也随之落成 **U146**。载体读数与行为腿见 **§24.1 / §24.2**——原句留着不删，因为它确实是那一次的读数。
 - **U103/U104 与两机桌面发送腿**仍在 §5 那份未证边界里，本节没动它。
+  尾巴现状（2026-10-22）：U103 已由 **§22.1** 结掉（PASS）；U104 仍环境阻塞，同日四条复量读数在 **§24.4**；
+  两机桌面发送腿那半截本节仍未动。
 
 ---
 
@@ -2715,5 +2722,149 @@ test desktop::tests::autostart_outcome_is_red_when_readback_fails ... FAILED
 
 没有设备动作 ⇒ 没有凭证面暴露。本轮新落档的只有源码两行与台账本节；`productName` / `identifier` 是产物配置里的公开值，
 本来就在仓里（`crates/app/tauri.conf.json:3`、`:5`），不是凭证。
+
+---
+
+## 24. M4i-J 续段（U146 落成 + 隔夜复量 + 息屏 CDP 口径）· 2026-10-22 USB 重接实跑
+
+日期：2026-10-22 08:1x–08:3x。触发条件：USB 接回来了，手机在圈里、页面在前台。
+本轮**零重编、零装机、零新实例**——只做取证与一格判定。
+
+### 24.0 载体与夹具（全部现读，没有一条来自记忆）
+
+* 桌面：**release 载体仍是 §22.0 那一发**——`Contents/MacOS/oschat` 32,183,296 B、sha256 前 8 **`92467fd6`**、
+  在跑 pid **37315**（`pgrep -fl` 只此一条）。隔夜复量：`ps -p 37315` ELAPSED **15:09:25**、RSS **110,416 KB**；
+  `lsof -nP` 两条 LISTEN `*:7445`、`*:55021`；日志 `/tmp/m4i_u103_desktop.log` **33,867 行 / 4,204,214 B**
+  （§22.0 记的是 2,349 行，一直在长 ⇒ 这发实例隔夜没死、也没停写）。
+  `~/Library/LaunchAgents/` 里**没有** oschat 的 plist ⇒ 自启此刻是关的（与 §2 那格「关掉半」一致）。
+* 手机：**debug APK** pid **9839**，沿用 §22.0 的序列号占位口径（`<手机序列号>`，本轮只出现在命令回显里）。
+  `dumpsys package` 现读 `lastUpdateTime=2026-10-21 14:37:28`、`versionName=0.2.0`。
+  隔夜常驻四条读数：`/proc/9839` 目录时间 `10-21 15:03`；`StartTime_ticks=35711404`（HZ=100）与
+  `/proc/uptime 419848.35` 合算 ELAPSED ≈ **17:25:34** —— 这一枚与目录时间**互相咬合**
+  （08:27 回推 17h25m = 昨天 15:02，与 `15:03` 同一次启动，两个独立 witness）；
+  `VmRSS` **528,852 kB**（本轮早一些那次是 535,564 kB，同一进程同一枚载体）；`oom_score_adj` **0**；
+  `dumpsys activity services com.oschat.app` 里 `com.oschat.app/.KeepAliveService`
+  `isForeground=true foregroundId=4711`、通知槽 `channel=oschat_keepalive`。
+* 界面：手机顶栏 `华为手机 / 圈子在线`，对端 `Mac-host · 23ms`；抽屉里 `Mac（局域网）/ 局域网直连`、
+  会话区仍是「还没有消息」。
+* CDP 通道：`adb forward` 同参数重发一次，`--list` 回读 `<手机序列号> tcp:9222 localabstract:webview_devtools_remote_9839`
+  （localabstract 与在跑 pid 同号，直接接得上）。
+* 依赖 pin 现读：`crates/osnet/Cargo.toml:7` 与 `:11` 两处 tag 都是 **v2.7.0**、workspace `version = "0.2.0"`（`Cargo.toml:12`）
+  ⇒ U137 那条演练仍要等上游发新 tag，本轮没动 pin。
+
+### 24.1 载体新鲜度：M4k 那句 422 人话**两发载体里都有**（§8.3 第 1 条就此更正）
+
+判法沿用 §7.5 登记、§7.6 用它数出结果那条口径——`strings` 看不见中文（只吐可打印 ASCII），要数 UTF-8 字面必须
+`LC_ALL=C grep -ac "<中文原字>"`；移动端先 `unzip -p base.apk lib/arm64-v8a/libapp.so` 流出来再数。
+
+| 载体 | 取法 | 命中 |
+| --- | --- | --- |
+| 桌面 release `.app` 的 Mach-O（32,183,296 B，sha 前 8 `92467fd6`） | `grep -ac` 整份二进制 | **1** |
+| 在装 `base.apk` 里的 `lib/arm64-v8a/libapp.so`（652,782,008 B） | `adb pull` → `unzip -p` → `grep -ac` | **1** |
+
+新鲜度的另一半是**同一枚载体，按哈希认**：`adb pull` 下来的 `base.apk` sha256 前 8 **`1e238ef4`**、
+**1,290,853,436 B** —— 这两个数与 §19.0 记的那发装机载体**逐字同**（那节写的是
+「装的是 §18.3 那一发 debug APK：盘上文件 sha256 前 8 `1e238ef4`、`1290853436` 字节、构建时间 10-21 11:44」），仓里
+`crates/app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` 现算也是 `1e238ef4`。
+⇒ 手机上跑的就是 §18 那一批带进 M4k 文案的 debug 产物，不是更早的残留。`libapp.so` 除字节数 `652,782,008 B` 与
+§18.3 表同数外，**现算 sha256 前 8 也是 `90fce2dd`** —— 与 §18.3 那条「两条 Android 门都验到包内那份 == `target/`
+那份同 sha（debug `90fce2dd…`）」记的是同一枚 ⇒ 这一轮 `grep -ac` 数的那份 `.so`，就是当初 M4z 门判过的那份，中间没换。
+`dumpsys package` 另两读 `lastUpdateTime=2026-10-21 14:37:28`、`versionName=0.2.0`（装机晚于构建，正常）。
+同一次 `adb pull` 的速率读数 41.5 MB/s、29.6 s——只用来证明拉全了，不是判据。
+
+⇒ §8.3 原句「M4k = 0、要下一次合法重编才上机」对 §7.6 那发成立、对当前两发**已不成立**，就地更正（原句保留）。
+
+### 24.2 U146 服务端 422 的专属人话，在载体上到人眼前 — **PASS（2026-10-22，手机 debug 载体 + CDP）**
+
+判据三条，各自独立可红：
+1. 界面 `.notice`（[App.vue:135](../../crates/app/ui/src/App.vue) 那枚 `state.notice`）必须是
+   [onboard.rs:102](../../crates/osshare/src/onboard.rs) 表里 `(422, Some("invalid_request"))` 那一格的**原字**；
+2. **不许**是兜底那句「服务暂时不可用，请稍后重试」（M4k 之前 422 就是落到这里）；
+3. **不许**是本地门那句 `NEED_DISPLAY_NAME` = 「请先填一个显示名」（[commands.rs:31](../../crates/app/src/commands.rs)）——
+   命中这句只证明本地 trim 门生效，什么都没测到。
+
+取法（那条「唯一可达形状」是 [onboard.rs:99-101](../../crates/osshare/src/onboard.rs) 那段注释自己写的：
+422 的可达站点都在设备名上——**过得了 `trim()`、过不了 `is_control()`**）：
+1. 手机已在圈里 → 齿轮 [Scene.vue:400](../../crates/app/ui/src/Scene.vue) → 设置浮层 → 点显示名
+   [Scene.vue:430](../../crates/app/ui/src/Scene.vue) 换成输入框 [Scene.vue:432](../../crates/app/ui/src/Scene.vue)。
+2. 往输入框灌**一枚 U+0001**（`String.fromCharCode(1)`；回读 `len=1`、`code=1`）。
+   本地两道门放行是因为 `trim()` 只吃 Unicode `White_Space`，U+0001 不在其列
+   （[Scene.vue:257](../../crates/app/ui/src/Scene.vue) 的 `nameDraft.value.trim()` 与
+   [commands.rs:553-555](../../crates/app/src/commands.rs) 的 `display_name.trim()` 都不是空）；
+   服务端 [api.rs:87-94](../../crates/intro-svc/src/api.rs) 先 `filter(|c| !c.is_control())` 再 `trim()` ⇒ 清洗后为空 ⇒ `InvalidRequest` = **422**。
+3. `keyup Enter` 提交 → 读 `.notice`。
+
+读数（**两枚独立 witness**，同一发请求）：
+* 界面：`notice` = 「设备名不能是空的或只有空格与不可见字符，请换一个名字再试」，与表里那一格逐字同；
+  同一次读数里 `rename-target` 仍是 `华为手机` ⇒ 服务端拒了、**本端配置没被写**
+  （`onboard::rename` 只在 2xx 之后才 `cfg.save`，[onboard.rs:369-391](../../crates/osshare/src/onboard.rs)）。
+* logcat（整份 buffer 非空行 **8,701**，`grep -E "失败|rename_device"` 只命中那一发）：
+  ```
+  10-22 08:27:40.288  9839  9936 I oschat  : 2026-10-22T00:27:40.286949Z  WARN app::commands: rename_device 失败: 设备名不能是空的或只有空格与不可见字符，请换一个名字再试
+  ```
+  这一行出自 [commands.rs:62-66](../../crates/app/src/commands.rs) 的 `onboard_msg`（warn 级），
+  它证明那句是**API 错误折叠**出来的链路（`api_error` → `friendly_error`），不是前端另写一遍的文案——
+  同一条链上还有一处纪律顺带被钉住：[store.js:77](../../crates/app/ui/src/store.js) 那句注释写着
+  「notice 只在这里写这一次，消费方不许再 setNotice 第二遍」——这发的 notice 确实是 Rust 返回的原字，前端没加工。
+* 反证两格：观察到的既不是「请先填一个显示名」也不是「服务暂时不可用，请稍后重试」⇒ 判据 2、3 各自成立。
+
+边界（别把这格读大）：这一格证的是**纯控制字符名这一条 422 形状**在**手机 debug 载体**上到人眼前。
+桌面 `.app` 那半截只做了载体级命中（24.1 表第一行），**行为腿没跑**——改名那条腿要动在跑的 37315 的状态，
+本轮按「零新实例、不动在跑产物」的规矩没动它；下一档重编 `.app` 时顺手补。
+另记一条取证边界：`grep -ac "oschat.plist"` 在**在跑的 Mach-O 上命中 0**，而源码 [desktop.rs:108](../../crates/app/src/desktop.rs) 已有那串
+——这不矛盾，§23.3 那条「改了源码里的串要重编才到产物」在跑的那发里仍是 `com.oschat.app.plist`（现读命中 **1**）。
+
+### 24.3 息屏/锁屏时 CDP 派发不动页内事件（新口径，与 §22.5 那两条前置读数并列）
+
+本轮第一次开跑时手机是**息屏 + 锁屏 PIN**：`mCurrentFocus=Window{… StatusBar}`、页内
+`document.visibilityState` = **hidden**（这两枚是当时现读；`Display Power: state=ON` 是解锁之后复量的，不算息屏证据）。在那种状态下测到的三件事：
+* JS **照执行**、页内状态**照读**，自打的 `__probe` 标记跨调用存活 ⇒ 不是页面被重载；
+* **DOM 事件派发不生效**：给一个自建 detached 元素挂 inline listener 再 `d.click()`，命中计数 = **0**；
+* `setTimeout` 被 throttle ⇒ 第一版多步异步驱动脚本挂在自己的 60 s 内部超时上。
+
+判据（下一轮照做，别再靠猜）：**接 CDP 驱动界面之前先读 `document.visibilityState`，必须 `visible` 才开跑**；
+不是就去解锁。本轮只 `KEYCODE_WAKEUP` + 上滑到 PIN 界面，**没有也没有试图绕过 PIN**。
+解锁后同一套**同步分步**脚本（gear / open / type / enter / notice 五发，页内不用 timer）五步全通
+⇒ 拦路的只有可见性，代码路径无碍。这与 §22.5 那两条 Mac 侧前置读数是同一类东西：**取证面前置条件**，不是设备故障。
+
+### 24.4 U104 复量：USB 接上**不产**第二个广播域 ⇒ 仍环境阻塞（≠PASS ≠FAIL）
+
+四条现读，与 §22.3 那四条一一对：
+1. Mac `en0` = `10.9.37.191` netmask `0xffff0000`（/16，与手机**同段**）；`route -n get 10.9.36.38` 的出口是 **en0**
+   （不是 utun，说明这发单播没被任何 overlay 路由救回来）。
+2. 手机 `wlan0` UP = `10.9.36.38/16`；`adb shell ping -c 3 -W 2 10.9.37.191` → **100% loss（+3 errors）**，
+   `ip neigh show dev wlan0` 里 `10.9.37.191` 那一行是 **FAILED** ⇒ AP 侧连 ARP 都不给过，是**客户隔离**不是主机防火墙。
+3. Mac → 手机 `ping -c 3 -t 6 10.9.36.38` → **100.0% packet loss**。
+4. 那根 USB 线**没带网络接口**：`getprop sys.usb.config` = `hisuite,mtp,mass_storage,adb`（**无 rndis**），
+   手机 `ip -brief addr` 除 `lo`/`wlan0` 外没有第三个 UP 的载接口
+   （`dummy0`/`ip_vti0`/`sit0` 那些不是广播域）。⇒ 「插上 USB 就能造出同域」这个想法本轮证伪。
+
+⇒ 取法仍是 §5 那一行写的那条：**手机开热点、Mac 连进去**。换的是这台机器的网络（本工作树外的副作用），
+**照旧不擅自切；要切先问**（§22.3 原话仍然生效）。
+
+### 24.5 卫生与收尾态
+
+* 本轮**零盘上产物写入**：没重编、没装机、没起新实例（桌面还是 37315 那一发，手机还是 `14:37:28` 装的那一版）。
+  设备侧动作只有：一次同参数 `adb forward`、若干次页内驱动（§24.2 那五步：读状态 + 开浮层 + 灌名 + 回车 + 收 notice）、一次 `adb pull` 到**仓库外** `/tmp`。
+* 取证副本**已删**：`/tmp/m4i_u146_base.apk`（1,290,853,436 B）与 `/tmp/m4i_u146_libapp.so`（652,782,008 B）
+  在记完数后 `rm`；驱动脚本 `/tmp/m4i_u146_step.mjs` 留在仓库外（一次性工具，不进档）。
+* 落档里**没有**：设备序列号（走 §22.0 的占位口径）、MAC 地址、APK 安装目录那串 base64 哈希、匹配码、
+  `secret` / `device_token`、本轮的圈子名。全程**没点键读过 `oschat.toml`**。
+  24.2 引的那两行是文案表的字面，不含凭证。
+* 界面上 `.notice` 那一行**留在手机屏上**（`attempt()` 只在下一次成功动作里清它）——已知残留显示，不是故障，
+  下一轮任何成功动作自然抹掉。设置浮层本轮开过又收掉（`overlay.panel` 读数 **false**）。
+* 台账本轮动三处：§8.3 第 1 条就地更正、§5 的 U104 那一行加指 §24.4、新增本节。**§2 里 U104 那一格保持未勾**——环境阻塞不是判定。
+
+### 24.6 本档还欠的（都不在本轮权限内）
+
+| 项 | 欠谁 | 备注 |
+| --- | --- | --- |
+| U104 LAN 面通知 | 用户点一次网络切换（手机开热点、Mac 连进去） | §24.4 四条读数说明现网无解；USB 不救 |
+| U105 半截「下次登录真自启」 | 用户注销/重启登录会话 | §5 第三行那条取法没变 |
+| §22.4 ③④（自启成功侧零可观测 / 前景不弹横幅） | 一次「要不要开 `preview-macos-un`」的产品决策 + 一次合法重编 | 读 notify-rust UN 分支那件事本轮没做 |
+| U137 | 上游发新 tag | pin 现读 v2.7.0（§24.0） |
+| 桌面 `.app` 上 U146 的行为腿、§23 那两处源码修复到产物 | 下一次合法重编 | 本轮发已用完；§24.2 边界那条记着 |
+| §8.2 那两条（踢后显示名退化、暂存大文件无出口） | 各自独立的修法 | 本轮未动 |
+
 
 
