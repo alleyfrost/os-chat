@@ -2630,8 +2630,8 @@ NotificationCenter（pid **534**，`ps -p 534 -o comm` 复认 = `/System/Library
 | --- | --- | --- |
 | ① | 本档 §5 原 U103 行、§21.6 倒数第二行 | 已就地更正为「这条路径不弹授权框」。原话让用户去等一个永不到来的「允许」点击 |
 | ② | [platform.rs:123](../../crates/app/src/platform.rs)、`:126-127` | **已改，见 §23.1.2**。注释两处假话：「还要 spawn 一个 helper 进程」（NS 后端在同一个 spawn 里 `Drop` 投递）、「这一发是本机唯一的记录」（投递错误被上游 `.ok()` / `let _ =` 吞掉，那条 warn 根本到不了） |
-| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口。**§26.4 收窄**：`c747303` 后**拒绝侧有了一行 warn**（载体上真打出来了，§26.3），**成功侧仍旧什么都没有** ⇒ 这条登记继续留着，措辞改「成功侧」。**§26.8 再收窄一次**：拒绝侧连「换后端 / 加自检出口」都不必——`RUST_LOG` 经 `LogTracer` 桥接就能读到 crate 自己那行 trace（`err.is_null=false` 那一读取的就是它），零重编；**成功侧仍旧什么都没有**（`show()` 的返回值仍被上游吞），本条继续挂着。**【§26.9 添第三个面】**：统一日志 `log show` 按 `com.apple.usernotificationsd` 子系统过滤，读得到 daemon 自己那三行**带原因的拒绝**（缺哪条私有 entitlement、拒的是哪个 bundle id）——比应用那行 warn 和 crate 那行 trace 都多给一件事：**成因**。零重编、零机器动作，且不必设 `RUST_LOG`。要两条谓词都跑（`entitlement` 那行不含我们的 bundle id，只按 id 过滤 0 命中）。**成功侧仍旧只有 `show()` 被吞这一条缺口**，本条继续挂着。**【§27.4 换面：措辞再改一次，改到「投递成功侧」】**：授权的**成功侧现在有面了**——统一日志 framework 那一行 `didGrant`（新载体现读 `didGrant: 1 hasError: 0`，见 §27.1），不重编、不設 `RUST_LOG`、不动会话环境就能读；**投递的成功侧仍旧没有面**（`show()` 的返回值仍被 `.ok()` 与 `let _ =` 各吞一层），且 §27 那一发**没有任何投递可测**（屏锁 + 没造对端消息）。本条按「投递成功侧」继续挂着。**【§28 换面：这条从「拦路的取证障碍」降级成「整洁度缺口」】**：`subsystem == "com.apple.unc"` 里 `usernoted[454]` 对 com.oschat.app 各打一行——`Delivering <…> to [ .alert .lockScreen .notificationCenter ]: updatedExisting: false`（投进去了）与 `Presenting <同一枚 record> as banner (["badge", "sound", "alert"])`（横幅挂出去了）⇒ **投递成功侧有面，零重编、零解锁、零机器设置**。现跑 22h 窗口 9 行 = **6 Delivering + 3 Presenting**，且「只有 Delivering、没有 Presenting」那一格与本档 §25.2 run #1 的旧读数（poll #48–#66 连续 19 发零横幅）**独立对上同一发消息**。**本条不结**，留着的是两半截：① 代码面 `show()` 的返回值仍旧被 `.ok()` 与 `let _ =` 各吞一层（这一半只是整洁度，已不再是判投递的前提——「换后端 / 加自检出口」那两句按 §28 不再必要）；② 文案一个字都不在日志里（record 打 `text: nil`、全量 dump 里 `发来了` **0 命中**）⇒ 标题/正文两枚判据仍只能靠 AX 树或人眼。另有 §28.4③：9 行全 `staticCategory:"<LEGACY…>"`，**UN 后端的投递行形状一次没读到**。**【§29：那一半读到了】**UN 载体上 13:18:36 那一发的 `Delivering`/`Presenting` 两行里，`staticCategory` 与 `<response … foreground: true text: nil>` **两块整截消失**，前面还多出五行管线（其中三条是 UN 才有的面）——形状见 §29.2。本条继续挂着，剩的只有文案那半截（28.4①，§29.4① 已换证据重跑一遍） |
-| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app`。**§26.3 处理了一半**：后端已换 UN、授权请求已补、`.app` 已重编（三层钉全绿）；但载体上报回 `Ok(false)`（系统答没授权）⇒「前台也出横幅」这一格**未证，既不 PASS 也不 FAIL**，拦路是授权 + 屏锁，不是代码。**【§26.8 更正尾句】**：「不是代码」这半句被证伪了一小块——那一发是**带着 NSError 回来**的，而 `auth.rs` 把 NSError 丢了 ⇒ 产物里「通知授权被用户拒了」是**一行没有资格指认成因的假话**，这一条是确凿的代码面缺陷，已按 TDD 改掉（锚点换成 `通知授权没拿到`，构建门 `AUTH_HITS` 同步）；**进产物要下一次合法重编**，旧产物里仍旧是旧串。授权 + 屏锁仍是「到人眼前」两格的拦路，成因（H1/H3）仍未定。**【§26.9 再更正——成因读到了，H1/H3 一起退役】**：统一日志里 `usernotificationsd` 两发启动都回同一句 `[app-<hash>] Entitlement 'com.apple.private.usernotifications.bundle-identifiers' required to request user notifications` + `requestAuthorization not allowed: com.oschat.app`，而 `codesign -dvvv` 现读这发产物的签名标识符就是那枚 `app-<hash>`（`flags=0x20002(adhoc,linker-signed)`、`Sealed Resources=none`、`Info.plist=not bound`），plist 写的却是 `com.oschat.app`——**打包器一个 codesign 都没跑**（`tauri.conf.json` 里 `bundle.macOS` 整段缺失）。daemon 在**自己的连接鉴权层**、在查 consent/系统设置**之前**就拒了 ⇒ H1（系统记成 Denied）与 H3（应用未激活时答 false）问的都是错的问题，「去系统设置里打开」这条路从来不可能修好它。修法已落码（`bundle.macOS.signingIdentity: "-"` + `hardenedRuntime: false`，离线判据 ⑧ + 产物门 `codesign` 三行判据，红绿都现跑；新门 dry-run 对**现发产物判红**）。**拦路换了**：不是「授权 + 屏锁」，是「**下一次合法重编** + 屏锁（+ 若要换装位置则先问）」。仍**不判 PASS/FAIL**；重签后 daemon 是否放行**本机一次没测过**。**【§27 换掉了这一句的尾半截——测了，而且是放行】**：本档那次唯一合法重编之后，产物上 `Identifier=com.oschat.app`、`flags=0x2(adhoc)`（`linker-signed` 那枚没了）、`Sealed Resources version=2`、`Info.plist entries=18`，`--verify --deep --strict` 回 **valid on disk + satisfies its Designated Requirement**；同一发载体（pid 2522，`open`、默认 filter）在统一日志里回到 `Requested authorization [ didGrant: 1 hasError: 0 … ]`，daemon 那三行一组的拒绝 `not allowed` / `bundle-identifiers` / `[app-<hash>]` 三个面各 **0 命中**。**授权这一半结了**（consent 是 Approved，H1 连「嫌疑」都不成立）；但**投递那两格仍旧一个字没结**，拦路第三次换形成「**只剩屏锁**（+「前台」那一格还要前景）」，见 §27.3。本行原话一字不动留着。**【§28 再添一面：「横幅挂没挂」现在是机器可读的】**：`usernoted` 那一行 `Presenting <record> as banner (["badge", "sound", "alert"])` 就是「横幅真出去了」的系统侧读数，与 `Delivering` 行同 ident 可配对、可计数（现跑 22h = 3 行）；同一 bundle-id 谓词还读到 NotificationCenter 自己说的两条**带成因的**不展示——`<ident> (com.oschat.app) muted by display state (displaySleeping)`（首行 10-21 17:36:12.523，与本档 line 2641 那条「17:36 那发对照失败就是屏锁」咬合）与 `Will not show … on locked-login: canShow: true, shouldAlert: false, …`。⇒ 解锁那一档跑 ④ 的两格时，「有没有横幅」不必再只靠 AX 树 + 人眼；**但两格仍不判**：文案判据不在日志里（§28.4①）、`foreground: true` 不能读成应用前景（§28.4②，§22.1/§25.2 那两发都在后台却全带这一枚）、9 行样本全是 NS 时代（`<LEGACY`）。拦路不变：**屏锁**（+ 前景那一格的前景）。**【§29 更正上面那句的过头部分——`Presenting` 单行不是「横幅到了人眼前」】**：UN 那一发 `Presenting` 打在 13:18:36.535，**1 ms 后**同一枚 ident 就打 `muted by display state (displaySleeping)`，而现跑 `locked=1`；NS 时代 17:39:28 那一发更是**同一毫秒**。⇒ 判据必须是**两行组合**（有 `Presenting … as banner`，且同 ident 其后 ≤1 s 内没有 `muted by display state`），五发对照与口径见 §29.3——单行判据在四发带 Presenting 的样本上**假阳两次**，两行组合那五发全与独立面对上。两格照旧既不 PASS 也不 FAIL，拦路不变 |
+| ③ | [platform.rs:135-143](../../crates/app/src/platform.rs) | 桌面通知**没有任何成功侧可观测面**：日志取不到、TCC 读不到（`TCC.db`、`group.com.apple.usernoted/db2` 都 Operation not permitted）、`screencapture -x` 这台机报「could not create image from display」。要么换成能拿到返回值的后端，要么给一条自检出口。**§26.4 收窄**：`c747303` 后**拒绝侧有了一行 warn**（载体上真打出来了，§26.3），**成功侧仍旧什么都没有** ⇒ 这条登记继续留着，措辞改「成功侧」。**§26.8 再收窄一次**：拒绝侧连「换后端 / 加自检出口」都不必——`RUST_LOG` 经 `LogTracer` 桥接就能读到 crate 自己那行 trace（`err.is_null=false` 那一读取的就是它），零重编；**成功侧仍旧什么都没有**（`show()` 的返回值仍被上游吞），本条继续挂着。**【§26.9 添第三个面】**：统一日志 `log show` 按 `com.apple.usernotificationsd` 子系统过滤，读得到 daemon 自己那三行**带原因的拒绝**（缺哪条私有 entitlement、拒的是哪个 bundle id）——比应用那行 warn 和 crate 那行 trace 都多给一件事：**成因**。零重编、零机器动作，且不必设 `RUST_LOG`。要两条谓词都跑（`entitlement` 那行不含我们的 bundle id，只按 id 过滤 0 命中）。**成功侧仍旧只有 `show()` 被吞这一条缺口**，本条继续挂着。**【§27.4 换面：措辞再改一次，改到「投递成功侧」】**：授权的**成功侧现在有面了**——统一日志 framework 那一行 `didGrant`（新载体现读 `didGrant: 1 hasError: 0`，见 §27.1），不重编、不設 `RUST_LOG`、不动会话环境就能读；**投递的成功侧仍旧没有面**（`show()` 的返回值仍被 `.ok()` 与 `let _ =` 各吞一层），且 §27 那一发**没有任何投递可测**（屏锁 + 没造对端消息）。本条按「投递成功侧」继续挂着。**【§28 换面：这条从「拦路的取证障碍」降级成「整洁度缺口」】**：`subsystem == "com.apple.unc"` 里 `usernoted[454]` 对 com.oschat.app 各打一行——`Delivering <…> to [ .alert .lockScreen .notificationCenter ]: updatedExisting: false`（投进去了）与 `Presenting <同一枚 record> as banner (["badge", "sound", "alert"])`（横幅挂出去了）⇒ **投递成功侧有面，零重编、零解锁、零机器设置**。现跑 22h 窗口 9 行 = **6 Delivering + 3 Presenting**，且「只有 Delivering、没有 Presenting」那一格与本档 §25.2 run #1 的旧读数（poll #48–#66 连续 19 发零横幅）**独立对上同一发消息**。**本条不结**，留着的是两半截：① 代码面 `show()` 的返回值仍旧被 `.ok()` 与 `let _ =` 各吞一层（这一半只是整洁度，已不再是判投递的前提——「换后端 / 加自检出口」那两句按 §28 不再必要）；② 文案一个字都不在日志里（record 打 `text: nil`、全量 dump 里 `发来了` **0 命中**）⇒ 标题/正文两枚判据仍只能靠 AX 树或人眼。另有 §28.4③：9 行全 `staticCategory:"<LEGACY…>"`，**UN 后端的投递行形状一次没读到**。**【§29：那一半读到了】**UN 载体上 13:18:36 那一发的 `Delivering`/`Presenting` 两行里，`staticCategory` 与 `<response … foreground: true text: nil>` **两块整截消失**，前面还多出五行管线（其中三条是 UN 才有的面）——形状见 §29.2。本条继续挂着，剩的只有文案那半截（28.4①，§29.4① 已换证据重跑一遍）。**【§31 换面 + 收窄】**：成功侧**现在有两枚每发一行的面**——① app 进程自己那侧的 UN 客户端面 `process == "oschat" AND subsystem == "com.apple.UserNotifications"`（`Df`，需 `--info --debug`，每发一对 `Adding…/Added… hasError: 0`，见 §31.2a），② 自家库里 `inbox.received_at` 每发一行（只读 SQL，见 §31.1，13:18 那发两面对秒吻合）⇒「到了应用」与「到了 UN 客户端」从此能就地分开，不必再等横幅。**且这一档不再只是整洁度缺口**：解锁亮屏窗里四发收件在①里 **0 行**、NC 库里 **0 增长**，缺口收窄成 §31.4 那三个分不出的可能（泵臂没跑 / 我们的 spawn 没跑 / 插件 `show()` 在 dispatch 前 panic），三者唯一的载体级分法是**带可读 stderr 重启载体** |
+| ④ | 机制面（`shouldPresent:` 缺失） | 应用在前景时桌面横幅**不弹**。这是产品行为，不是取证障碍；修要重编 `.app`。**§26.3 处理了一半**：后端已换 UN、授权请求已补、`.app` 已重编（三层钉全绿）；但载体上报回 `Ok(false)`（系统答没授权）⇒「前台也出横幅」这一格**未证，既不 PASS 也不 FAIL**，拦路是授权 + 屏锁，不是代码。**【§26.8 更正尾句】**：「不是代码」这半句被证伪了一小块——那一发是**带着 NSError 回来**的，而 `auth.rs` 把 NSError 丢了 ⇒ 产物里「通知授权被用户拒了」是**一行没有资格指认成因的假话**，这一条是确凿的代码面缺陷，已按 TDD 改掉（锚点换成 `通知授权没拿到`，构建门 `AUTH_HITS` 同步）；**进产物要下一次合法重编**，旧产物里仍旧是旧串。授权 + 屏锁仍是「到人眼前」两格的拦路，成因（H1/H3）仍未定。**【§26.9 再更正——成因读到了，H1/H3 一起退役】**：统一日志里 `usernotificationsd` 两发启动都回同一句 `[app-<hash>] Entitlement 'com.apple.private.usernotifications.bundle-identifiers' required to request user notifications` + `requestAuthorization not allowed: com.oschat.app`，而 `codesign -dvvv` 现读这发产物的签名标识符就是那枚 `app-<hash>`（`flags=0x20002(adhoc,linker-signed)`、`Sealed Resources=none`、`Info.plist=not bound`），plist 写的却是 `com.oschat.app`——**打包器一个 codesign 都没跑**（`tauri.conf.json` 里 `bundle.macOS` 整段缺失）。daemon 在**自己的连接鉴权层**、在查 consent/系统设置**之前**就拒了 ⇒ H1（系统记成 Denied）与 H3（应用未激活时答 false）问的都是错的问题，「去系统设置里打开」这条路从来不可能修好它。修法已落码（`bundle.macOS.signingIdentity: "-"` + `hardenedRuntime: false`，离线判据 ⑧ + 产物门 `codesign` 三行判据，红绿都现跑；新门 dry-run 对**现发产物判红**）。**拦路换了**：不是「授权 + 屏锁」，是「**下一次合法重编** + 屏锁（+ 若要换装位置则先问）」。仍**不判 PASS/FAIL**；重签后 daemon 是否放行**本机一次没测过**。**【§27 换掉了这一句的尾半截——测了，而且是放行】**：本档那次唯一合法重编之后，产物上 `Identifier=com.oschat.app`、`flags=0x2(adhoc)`（`linker-signed` 那枚没了）、`Sealed Resources version=2`、`Info.plist entries=18`，`--verify --deep --strict` 回 **valid on disk + satisfies its Designated Requirement**；同一发载体（pid 2522，`open`、默认 filter）在统一日志里回到 `Requested authorization [ didGrant: 1 hasError: 0 … ]`，daemon 那三行一组的拒绝 `not allowed` / `bundle-identifiers` / `[app-<hash>]` 三个面各 **0 命中**。**授权这一半结了**（consent 是 Approved，H1 连「嫌疑」都不成立）；但**投递那两格仍旧一个字没结**，拦路第三次换形成「**只剩屏锁**（+「前台」那一格还要前景）」，见 §27.3。本行原话一字不动留着。**【§28 再添一面：「横幅挂没挂」现在是机器可读的】**：`usernoted` 那一行 `Presenting <record> as banner (["badge", "sound", "alert"])` 就是「横幅真出去了」的系统侧读数，与 `Delivering` 行同 ident 可配对、可计数（现跑 22h = 3 行）；同一 bundle-id 谓词还读到 NotificationCenter 自己说的两条**带成因的**不展示——`<ident> (com.oschat.app) muted by display state (displaySleeping)`（首行 10-21 17:36:12.523，与本档 line 2641 那条「17:36 那发对照失败就是屏锁」咬合）与 `Will not show … on locked-login: canShow: true, shouldAlert: false, …`。⇒ 解锁那一档跑 ④ 的两格时，「有没有横幅」不必再只靠 AX 树 + 人眼；**但两格仍不判**：文案判据不在日志里（§28.4①）、`foreground: true` 不能读成应用前景（§28.4②，§22.1/§25.2 那两发都在后台却全带这一枚）、9 行样本全是 NS 时代（`<LEGACY`）。拦路不变：**屏锁**（+ 前景那一格的前景）。**【§29 更正上面那句的过头部分——`Presenting` 单行不是「横幅到了人眼前」】**：UN 那一发 `Presenting` 打在 13:18:36.535，**1 ms 后**同一枚 ident 就打 `muted by display state (displaySleeping)`，而现跑 `locked=1`；NS 时代 17:39:28 那一发更是**同一毫秒**。⇒ 判据必须是**两行组合**（有 `Presenting … as banner`，且同 ident 其后 ≤1 s 内没有 `muted by display state`），五发对照与口径见 §29.3——单行判据在四发带 Presenting 的样本上**假阳两次**，两行组合那五发全与独立面对上。两格照旧既不 PASS 也不 FAIL，拦路不变。**【§31 换拦路：屏锁那半句作废】**两截解锁亮屏窗（`pmset -g log` 现读 13:49:45→14:16:28、14:19:02→14:36:37）里**现造四发**（14:02:49 text、14:13:24 text、14:19:27 file、14:23:31 file），三条**与锁无关**的面一致说**没一发到 UN 客户端**：app 侧 add **0 行**、NC 每发面 `addOrUpdate` 近 2h **仅 13:18 那 1 枚**、NC 整库普查 `14:16:28`×**12** → `14:36:38`×**12**（库里一条没添）。⇒ 拦路第四次换形：**不是屏锁、不是前景，是 §31.4 那三个应用侧可能之一**；两格照旧不判，但「等解锁」这句话从此没有资格再当理由 |
 | ⑤ | 本档 §2 U104 行 | 原记阻塞理由「同上，且 LAN 面同机造不出广播域」两句都不准，已就地改写成 §22.3 那两条真拦路 |
 
 ### 22.5 本轮新增取证口径三条
@@ -3762,6 +3762,7 @@ rc=**0**、stdout **10 行**（1 行表头 + **9 行 oschat**）、stderr **0 B*
   → 按 29.3 那条**两行组合**读，这才是 ④ 两格第一条 UN 时代的机器读数；**（c）** 顺手复量 `added to history`（29.4②）；
   **（d）** 想弄 29.4③ 那条「一发写两次存储」就先读代码，别凭日志猜。
   【§30：（c)（d）**已跑完**，且**不必等解锁**——两条都按读旧档 + 读码结了。（b）仍旧等人工解锁。】
+  【§31：（b）**也跑完了**——两截解锁亮屏窗里现造四发，三条与锁无关的面一致说「没一发到 UN 客户端」，见 §31.2/§31.3；④ 的拦路从此不再是屏锁。】
 
 ## 30. M4i-O §29.4 那两条「读到但不结」就地结了——`added to history` 与 `Adding notification to storage` 都是 NotificationCenter 的**整库重处理行**，不是投递计数 · 2026-10-22 13:35–13:42
 
@@ -3849,3 +3850,136 @@ rc=**0**、stdout **10 行**（1 行表头 + **9 行 oschat**）、stderr **0 B*
   ⚠️ 换后端 / 加自检出口那两句（§22.4 ③ 原案）在本节**更没必要**了：每发一行的 NC 读数已经存在，只是不在 `Delivering` 那一支上。
 * **U137 前置复量**（本节末**现跑**，`git ls-remote --tags origin`，rc=**0**，只读不 fetch）：上游 tag 到 **v2.7.0** 为止，与我们钉的那枚同名
   ⇒ 手上仍没有第二个「可解析且不同」的 tag 可演练，**U137 继续环境阻塞**，不判 PASS 也不判 FAIL。
+
+## 31. M4i-P §29.5 的（b）跑完了：解锁亮屏窗内现造的四发**一发都没进 UN 客户端**——④ 判不成 PASS、也判不成环境阻塞；`inbox` 那张家什表长成了每发一行的收件面；两条「假 0 命中」的新坑 · 2026-10-22 14:02–15:00
+
+### 31.0 这一档动了什么、没动什么
+
+人工解锁之后（`pmset -g log` 现读：显示 `13:49:45` 转亮、`14:16:28` 灭、`14:19:02` 亮、`14:36:37` 灭），
+在这两截亮屏窗里**现造了四发收件**（不是翻 13:18 的旧账）。除此之外**一行机制没改**：
+没重编、没起停载体、没动 `/Applications`、没碰系统设置、没 `launchctl setenv`、没换网、没装/删 APK、没杀进程。
+本节读的是统一日志、`~/Library/Application Support/oschat/data.sqlite` 的**只读连接**（点键，不看不进档）、
+`pmset -g log`、`/tmp/m4lock`、AX 探针，与 `~/.cargo/registry` 里的三方源码。
+
+### 31.1 新的收件面：`inbox` 每发一行的 `received_at`（零重编，本节才想到）
+
+现跑（`sqlite3 "file:…/data.sqlite?mode=ro"`，只选 `received_at / kind / read / deleted` 与 hostname 的前两字节 hex 掩码，
+正文 `meta_json` **一个字没看、不进档**）——今日 **7 行**：
+
+| 时刻 | kind | read | 面（掩码） | 显示状态（`pmset -g log` 现读） |
+| --- | --- | --- | --- | --- |
+| 10:19:31 | file | 1 | `la…` | 亮（09:48:54→10:29:41） |
+| 10:24:41 | file | 1 | `la…` | 亮 |
+| **13:18:36** | text | 0 | `de…` | 亮（11:26:03→11:33:42 之后是 13:49:45；这一发在**灭屏**窗里） |
+| 14:02:49 | text | 0 | `de…` | **亮**（13:49:45→14:16:28） |
+| 14:13:24 | text | 0 | `de…` | **亮** |
+| 14:19:27 | file | 0 | `de…` | **亮**（14:19:02→14:36:37） |
+| 14:23:31 | file | 1 | `la…` | **亮** |
+
+**13:18:36 这一行的秒与 app 侧 UN 客户端那对 add 行的秒（`13:18:36.421/.428`）对上**
+⇒ 这张家什表可以直接当「这一发进了收件路径」的每发读数用，且它与投递面**同秒可配对**——§28/§29/§30 找了四档的「每发一行的收件侧」原来就在自己的库里。
+⚠️ 它证的只是**行落库**：`notify_new_message` 在泵臂里、在库写之后，所以这行**不证泵臂跑过**（见 31.4）。
+
+### 31.2 三条独立面一致说：解锁亮屏窗里那四发**没一发到 UN 客户端**
+
+* **(a) app 侧 UN 客户端面**（新谓词，需 `--info --debug`，行是 `Df`）：
+  `/usr/bin/log show --last 4h --info --debug --predicate 'process == "oschat" AND subsystem == "com.apple.UserNotifications"'`
+  现跑 rc=**0**、**15 行** = 表头 + **14 行真行** = **4 组授权三行 + 13:18:36 那一对 add**，**13:18:36 之后再没有一行**。
+  四组授权（每枚载体一组，掩掉 tid）：`11:29:59` **didGrant: 0 hasError: 1**、`12:11:41` **0 / 1**、`12:12:17` **0 / 1**、
+  `12:45:40`（现载体 pid **2522**）**didGrant: 1 hasError: 0**
+  ⇒ **§26.8 那格 `granted=false` 的三种成因里，「系统已记过」这一种现在有了 framework 侧的读法**：同一天里有三枚载体带着 `hasError: 1` 回来过，而我们那行 warn 只能回一句「分不出」。
+* **(b) NC 每发面**（§30.2 那支 `addOrUpdate listItem`）：现跑近 **2 h** 只有 **1 枚命中 = 13:18:36**，四发 **0 命中**。
+* **(c) NC 整库普查**（§30.1 那族 `muted by display state`，一次显示状态转变 = 每枚存储记录一行）：现跑近 2 h **26 行** = `13:18:36`×**1** + `14:16:28`×**12** + `14:36:38`×**12**。
+  ⇒ 14:16 那组**正好 12 枚**（旧 11 枚 + 13:18 那枚 UN），**§30.5 登记的预测结了**；14:36 那组**仍旧 12 枚**
+  ⇒ 四次收件**没给 NC 的库里添进任何一条记录**——这一条与锁屏/前景无关，它在「记录存没存进系统」那一层就把「我们没发出去」钉死了。
+
+### 31.3 ④ 那两格：判不成 PASS，也**不登记成环境阻塞**
+
+§29.3 那条两行组合判据本轮不用动用——**四发里连第一行（`Presenting`）都没有**，而且 31.2(c) 证明缺的不是「挂出去」而是「请求发出去」。
+拦路**不再是屏锁**（那四发全在亮屏窗里，且其中两发在 `14:19:02` 转亮之后），而是**我们这一侧的调用链**：
+`notify_new_message` 到 `addNotificationRequest` 之间，四发一次没走通。
+⇒ ④ 照旧**既不判 PASS 也不判 FAIL**，但**理由换了**：从前写「等解锁」，现在写成「解锁亮屏窗已用过、缺口在应用侧」。
+⚠️ §22.5 那条「判通知之前必须两读（`locked=0` 且前景不是 oschat）」本轮**没能逐秒做到**——`/tmp/m4lock` 是现势探针，不能回头读。
+本节因此**不靠**显示状态判 ④，靠的是 31.2(a)(b)(c) 三枚与锁无关的面。
+
+### 31.4 §22.4 ③ 收窄到最后三个分不出的可能（附一条**撤回**）
+
+现读排除掉的：
+* **UN worker 线程没了** ⇒ 排除：`sample` 里 `Thread_29146276: mac-usernotifications` 在（十进制 = 日志 TID `0x1bcbca4`，
+  同一条臂既跑过 12:45:40 的授权、也跑过 13:18:36 的唯一一次 add），且 `worker.rs` 那枚 `OnceLock` 不能死而复生，`dispatch` 只会 `log::error!`。
+* **`check_bundle()` 翻转** ⇒ 排除：它读的是 `NSBundle mainBundle bundleIdentifier`（进程级稳定），13:18:36 就在同一枚 pid 上刚过。
+* **应用被 NC 注销** ⇒ 排除：31.2(c) 那两组普查都数得到 com.oschat.app 的记录。
+* **泵/运行时死锁** ⇒ 排除：主线程停在 `-[NSApplication run]`，14 枚 tokio worker 全停泊。
+
+剩下三个**现面分不出**：① 泵臂根本没跑（`Err(RecvError::Lagged(_)) => continue` 会把 emit 与 notify **一起静默丢掉**，[supervisor.rs:370](../../crates/app/src/supervisor.rs)）；
+② 我们那发 `tauri::async_runtime::spawn` 没跑；③ 插件 `show()` 在 `worker::dispatch` **之前** panic
+（`Cargo.toml:14-17` 的 `[profile.release]` 是 `lto="thin"` + `codegen-units=1` + `strip=true`，**没有 `panic = "abort"`** ⇒ panic 被 tokio 吞掉（JoinHandle 丢弃），只打到 stderr，而 pid 2522 的 stderr 是 `/dev/null`）。
+
+**撤回一条本节早些时候说过的过强断言**：WebKit `WebPage::runJavaScriptInFrameInScriptWorld` 的爆发**不能**用来证「某一发的 emit 到了 JS」。
+现量基线：`14:19–14:26` 这 7 分钟里该串 **32 行**（约 4 次/分钟），落在收件秒附近的爆发按这个率本来就该出现。
+⇒ 这条**不是**判据，本节不据它排除 ①。
+
+⇒ 还能分开这三者的**唯一载体级判据**：带着**可读的 stderr** 重启载体（`open` 拿不到 stderr）。这属于本工作树外的副作用，**先问再动**。
+
+### 31.5 #332（§25.4 ②：桌面 UI 看得见 LAN 对端）**判 PASS**，附一条判据短板
+
+读数取自同一枚载体（pid 2522）`14:23–14:24` 的 `/tmp/m4g_ui 2522 hier`（**14 行**、rc=0）与同窗的表面对读（19 行）：
+
+* 两枚文本**同名** `华为手机`，但分处不同子树、不同环带：`path=…0.0.0` 中心 ≈ **(864.5, 307)**（圈内那支），
+  `path=…1.0.0` 中心 ≈ **(1034, 402)**（LAN 那支），**距窗心 (756, 420.2) 分别 ≈157 px 与 ≈279 px**（由读数现算），两枚标签中心相距 ≈176 px；
+* LAN 那支紧接着挂 `path=…1.1` 的角标 **`2`**；抽屉/表面对读里那行写的是 **`华为手机（局域网）想发给你文件 …，接`** ⇒ 面级词「（局域网）」在标题里有；
+* 圈那支的容器是一枚 `AXButton title='Mac-host 圈子在线'`。
+⇒ **两个平面各自的 LAN 对端在桌面 UI 上独立成节点、可区分**——按 §25.4 那一格要的事判 **PASS**。
+⚠️ 短板写清：**环上标签文本本身不区分**（两枚一字不差），区分靠的是子树索引 + 半径档位 + 角标 + 抽屉标题里那枚 `（局域网）`。
+⚠️ 本节**不**引用 `STAGE=72 / R_RING=34 / R_OUT=54`（[Scene.vue:20-23](../../crates/app/ui/src/Scene.vue)）去反推 vmin：AX 读到的是**标签文本盒**，不是节点中心，换算对不上是意料之中——只报量到的 px。
+`14:52` 复量：同一探针同一 pid 回 **0 行**（原因见 31.5(2)），**不据以改判**。
+
+### 31.6 两条新的「假 0 命中」坑（都进那族门）
+
+1. **`log` 被 zsh builtin 遮蔽**。裸敲 `log show …` 回 `(eval):log:1: too many arguments`，再套一层 `2>/dev/null` 就成了一场**静默假 0**。
+   本节因此废掉**前 6 次读数**（含一次「全场 0 行 `Presenting`」的假读数——真跑起来满窗都是）。
+   ⇒ 固定写法：**`/usr/bin/log`**，且每条「0 命中」都要配一枚**对照窗**（同谓词换个窗口必须非 0）才算读到了。
+2. **桌面 AX 面在锁屏/非前景时整棵子树为空**。`/tmp/m4lock` 现读 `locked=1` 时，`m4g_ui 2522 hier` 与 `fields` 各回 **0 行**（rc=**0**、stderr **0 B**），
+   而探针那句「无窗（当前隐藏）」**没打** ⇒ 窗还在；同一时刻对 **Finder** 跑同一枚探针回**满树** ⇒ 不是系统级 AX 坏了，是**这枚 WebView 的 AX 树只在前景时才有**。
+   ⇒ 「AX 0 行」不许读成「界面没了」，与手机端那条「CDP 只信前台可见页」同族；判 UI 的格要在亮屏 + 会话 unlocked 的窗里读。
+   附带一条：`m4g_ui` 的子命令只有 `fields|hier|press|setv|enabled|type`（现读 `/tmp/m4g_ui.swift:69-122`），
+   别的（本节试过的 `sheet`/`ax`）只回一行 `unknown`——**别把 `unknown` 读成读数**。
+
+### 31.7 本节读出来但**不结**的一条
+
+四发的 `kind` 是 text、text、file、file，13:18 那枚也是 text——**同平面（`de…`）、同载体、同 pid**，中间没有任何重编或重启。
+⇒ 「13:18 走通了、14:02 起走不通」这一变化**在应用侧**，本节排除到了 31.4 那三个可能为止。
+**登记不判**：下一次带 stderr 重启载体时，顺手读一次这四枚候选里到底是哪一个（造法 = 重启后现造一发）。
+
+### 31.8 两条源码侧更正候选（**登记，不夹带**）
+
+1. [platform.rs:120-128](../../crates/app/src/platform.rs) 那条注释的「桌面没有 logcat 那样的对照面 ⇒ 判成只能读横幅本身」——**被本节证伪**：
+   app 侧 UN 客户端面（31.2a）+ 自家 `inbox` 表（31.1）合起来就是「每发一行的对照面」，零重编可得。
+2. [platform.rs:157-171](../../crates/app/src/platform.rs) 那条 `Ok(false)` 的「NSError 没往上送」——**半截过时**：
+   crate 那侧确实一个字没送，但 framework 侧的 `Requested authorization [ didGrant: N hasError: M … ]` 把「有没有错」这件事给读出来了（31.2a 里三组 `hasError: 1`）。
+   ⚠️ 它仍只给「有没有」，**不给 NSError 的内容** ⇒ 原注释那半句「分不出成因」仍旧成立，改的是措辞不是判据。
+两条都要**下一次合法重编**才进产物；本节**一行代码没改**，也不与任何登记项夹带。
+
+### 31.9 本轮动作、载体新鲜度、卫生与复量
+
+* 机器侧动作：**只造了那四发收件**（31.0 的两截亮屏窗内）。读数全是日志 / 只读 SQL / `pmset` / AX 探针 / 三方源码。
+* 载体新鲜度（**14:52 现跑**）：桌面 pid **2522** 在跑，WebContent **2526** 在跑（ELAPSED `02:12:02`）；`/tmp/m4lock` = `locked=1 onConsole=1`；
+  屏 **14:36:37** 起灭 ⇒ 31.2 那三枚面**都不依赖亮屏**，本节照旧不对「横幅到没到人眼前」作任何新判。
+* 台账动**三处**：**新增本节**；§29.5 的（b）就地标「跑完，见 §31」（原句一字不动留着）；§22.4 的 ③④ 各**在行尾追加**一段【§31】（表格单元格内不换行，行数不变）。
+* **§2 勾框计数不变**（本节末**现跑** `grep -c '^- \[ \]'` = **0**、`grep -c '^- \[x\]'` = **24**）：④ 两格照旧是登记项，#332 那格本来就不在 §2 的勾框里。
+* 不进档：设备序列号 / 圈子名 / 每安装唯一设备号与由它派生的 blob 目录名 / 匹配码 / `secret` / `device_token`；
+  消息正文与 `meta_json`（含文件名）**一个字没看、不进档**；所有 ident / uuid / request id 片段一律 `<h>` 或不写；
+  `/tmp` 那些 bundle 档（`l21` 16,802,311 B、`l23`、`l26-proc.log` 342,916 B）**永不进档**——里面夹着别的进程的 `<private>` 与网络面。
+* 仓库外残留（本轮新增，全在 `/tmp`）：`m4i-l27-unc-face.log`（15 行）+ `.err`（0 B）、`m4i-l27-muted.log`（26 行）+ `.err`（0 B）、
+  `m4i-l27-hier.txt`（0 行）、`m4i-l27-fields.txt`（0 行）、`m4i-l27-sheet.txt`/`m4i-l27-ax.txt`（各 1 行 `unknown`）与各自 `.err`（0 B）、
+  `m4i-l26f.txt`/`.err`（各 0 B，本节作废）。`oschat.toml` **一次没读**。
+* 夹具残留（本轮没清，都不影响下一档）：桌面抽屉停在 `华为手机（局域网）`；手机端 LAN 节点仍是活动设备；
+  桌面上方挂着一行旧提示 `这条待确认消息已经不在了（超时或被清理）`；`/sdcard/Download` 里躺着 `m4i-l26.txt`/`m4i-l26b.txt`。
+* adb 隧道卫生（本节末**现跑**）：`adb forward --remove-all` → rc=**0**，`adb forward --list` 回**空**（现验）。
+  清前那一条是 `tcp:9222 → localabstract:webview_devtools_remote_<手机 pid>`，那枚 pid **与 §30.6 在 13:42 记的同值**
+  ⇒ 手机载体自那以后**一次没重启**；设备序列号不进档。
+* 复量（本节末**现跑**，都在本节写完后的树上）：`cargo test -p osnet --test archive_hygiene` = **5 passed / 0 failed**、
+  `cargo test -p app --lib` = **134 passed / 0 failed**、`cargo test -p app --test notify_backend` = **7 passed / 0 failed**。
+  代码一行没改（本轮只读了 `~/.cargo/registry`、`/tmp/m4g_ui.swift` 与自家 `Scene.vue`/`store.js`，没写任何源码），三门只证两件事：台账没把凭证写进去、后端没漂。
+* 下一档剩**两件**：**（e）** 带可读 stderr 重启载体 ⇒ 分 31.4 那三个可能（**先问**，属工作树外副作用）；
+  **（f）** 下一次合法重编时把 31.8 那两条注释更正夹上车（不与任何机制改动夹带）。
