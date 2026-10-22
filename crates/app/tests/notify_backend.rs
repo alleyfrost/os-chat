@@ -11,6 +11,8 @@
 // 1) 那行 feature 被删 ⇒ 编译照过、锁里 `mac-usernotifications` 消失，症状回到「前景不弹」；
 // 2) notify-rust 在锁里解析成两份 ⇒ feature 开在我这一份上，插件用的还是 NS 那一具，
 //    看着修了其实没修。所以两条都由文件文本判，不由运行时判。
+// 换完后端还多出第三漂：UN 这具要先有系统授权才投递，而这条链上没人替你要
+// ——它由 `someone_actually_asks_macos_for_authorization` 判，判的仍是文件文本。
 //
 // 判红口径与本仓其他静态门一致（同源写法见 `crates/osnet/tests/dep_pin.rs`）：
 // **锚点找不到就判红，不当跳过**——文件改名或写法变了，这条门就该立刻停止作证。
@@ -98,6 +100,43 @@ fn the_plugin_and_the_app_share_one_notify_rust() {
     assert!(
         plugin.contains("tauri-plugin-notification"),
         "crates/app/Cargo.toml 里找不到 tauri-plugin-notification——桌面通知的发射面不在这了"
+    );
+}
+
+#[test]
+fn someone_actually_asks_macos_for_authorization() {
+    // UN 后端比 NS 后端多一道门：**没记过授权的 app，add() 一律不投递**（NotDetermined）。
+    // 而这一发不会自己冒出来——插件的 `request_permission` 在桌面上恒回 `Granted`、从不问
+    // （tauri-plugin-notification-2.7.0/src/desktop.rs:195-200 那句 doc 就是它自己写的），
+    // notify-rust 只把 `request_auth` 原样转出去、`show()` 里不会代你要。
+    // 所以「开了 preview-macos-un 却没处要授权」是这条链上第三个静默漂移：编译绿、测试绿、
+    // 横幅从「后台会弹」退化成「什么时候都不弹」。判红口径同前两测：锚点找不到就判红。
+    let platform = read("crates/app/src/platform.rs");
+    let hits: Vec<&str> = platform
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("//"))
+        .filter(|l| l.contains("request_auth"))
+        .collect();
+    assert!(
+        !hits.is_empty(),
+        "crates/app/src/platform.rs 里没有任何 request_auth 调用点——UN 后端在 NotDetermined 下不投递，桌面横幅一具都不出"
+    );
+    assert!(
+        hits.iter().any(|l| l.contains("notify_rust::request_auth")),
+        "要授权的那一发不是 notify_rust::request_auth（当下 {hits:?}）——插件那套 API 在桌面上恒回 Granted，问不到真授权"
+    );
+
+    let lib = read("crates/app/src/lib.rs");
+    let wired: Vec<&str> = lib
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("//"))
+        .filter(|l| l.contains("request_notify_auth"))
+        .collect();
+    assert!(
+        !wired.is_empty(),
+        "crates/app/src/lib.rs 的装配里没有 request_notify_auth——函数写好了但没人调，授权请求永远不发"
     );
 }
 

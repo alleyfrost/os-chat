@@ -239,6 +239,10 @@ pub fn run() {
             if let Err(e) = build_tray(app.handle()) {
                 tracing::warn!("托盘未建立（左键唤窗与右键菜单缺席）：{e}");
             }
+            // §22.4 ④：桌面通知走的是 notify-rust 的 UN 后端，而它在系统记过授权之前一条都不投递。
+            // 这一发要自己打（插件与 notify-rust 都不会代问，见 platform.rs 那段），且只 spawn 不 block。
+            #[cfg(target_os = "macos")]
+            app::platform::request_notify_auth();
             // 装配在 async_runtime 上跑，setup 本身绝不阻塞（窗口必须先出来）——
             // setup 自己就跑在 tauri 的 async_runtime（多线程 Tokio）上，这里 block_on 会 panic，只许 spawn。
             let h = app.handle().clone();

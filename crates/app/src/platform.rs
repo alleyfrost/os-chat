@@ -145,6 +145,28 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     });
 }
 
+/// macOS 换到 UN 后端之后，投递多了一道**系统授权**：`UNUserNotificationCenter` 在
+/// `NotDetermined` 下根本不投递（NS 后端不吃这一步，所以换之前这条链从来不需要授权）。
+/// 也没人替我们要——插件的 `request_permission` 在桌面上恒回 `Granted`、从不问
+/// （tauri-plugin-notification-2.7.0/src/desktop.rs:197-199），notify-rust 只把 `request_auth`
+/// 原样转出去、`show()` 里不会代问。所以这一发只能在装配时自己打一次。
+///
+/// `request_auth()` 内部把活派给它自己的 worker 线程再 await 一枚 oneshot，在 tauri 的
+/// async_runtime 上等是安全的；但仍只在 spawn 里等——setup 阻塞 = 窗口不出来。
+/// 授权是**一次性**的：系统记过之后再来问不回弹窗，只回当下的授权状态，所以每次启动打这一发是稳的。
+#[cfg(target_os = "macos")]
+pub fn request_notify_auth() {
+    tauri::async_runtime::spawn(async move {
+        match notify_rust::request_auth().await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!("通知授权被用户拒了：桌面横幅不会再出现，去系统设置的通知里为 oschat 打开")
+            }
+            Err(e) => tracing::warn!("通知授权请求没成：{e}"),
+        }
+    });
+}
+
 /// 桌面自启的**当下真值**（M4g spec §6）：读系统登记状态，不是读前端点过什么。
 ///
 /// 读不回时返回 `false` 并记 warn——界面上那行开关本来就默认关，「读不到」与「没开」在这条

@@ -174,7 +174,15 @@ assert_bundle_shape() {
   UN_HITS=$(otool -L "$BIN" | grep -cF 'UserNotifications.framework' || true)
   test "$UN_HITS" -gt 0 \
     || { echo "$tag 产物没链 UserNotifications.framework——notify-rust 走回了 NS 后端，「本 app 在自己前景时永远不弹横幅」这条缺陷就回来了（① 的漂移门判文本，这一格判字节）"; exit 1; }
-  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次、UserNotifications.framework 命中 $UN_HITS 次"
+  # UN 后端比 NS 后端多一道系统授权，而这一发必须我们自己打（插件在桌面上恒回 Granted、从不问）。
+  # ① 那扇门判的是「有没有 request_auth 这行」，这一格判的是「打授权那一段有没有真编进这一发产物」。
+  # 取法照 scripts/common/carrier_fingerprint.sh 那句原话：**`strings -a` 在这里不合用**——它只打 ASCII
+  # 连续段，中文常量整个看不见（这一格首发就是这么红的：产物里明明有，取面取不到）。
+  # 所以吃裸字节：`LC_ALL=C grep -aFc`，读的是文件不是管道（同那条 SIGPIPE 口径）。
+  AUTH_HITS=$(LC_ALL=C grep -aFc '通知授权被用户拒了' "$BIN" 2>/dev/null || true)
+  test "${AUTH_HITS:-0}" -gt 0 \
+    || { echo "$tag 产物里没有 request_notify_auth 那句人话——macOS 的授权请求没进这一发：UN 后端在 NotDetermined 下不投递，桌面横幅什么时候都不出"; exit 1; }
+  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次、UserNotifications.framework 命中 $UN_HITS 次、授权文案命中 $AUTH_HITS 次"
 }
 assert_bundle_shape ⑤
 
