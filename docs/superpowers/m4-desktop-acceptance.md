@@ -4793,7 +4793,7 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 ### 38.7 新面：`NotificationCenter[544]` 每发 8 行——以及「文案不在日志里」的真正成因
 
 同一份 `com.apple.unc` + bundle-id 捕获里，`NotificationCenter[544]` 每发 **8 行**（本轮 **72 = 9×8**）：`record <…> is not intelligentlyBrokethrough`（dnd，**每发 2 行**）→ `addOrUpdate listItem: com.oschat.app:<uuid>:<ident> … visibility: [history, alert, lockscreen, allowsScreenWake], readCount: 0` → `Adding notification to storage: …` → `[com.oschat.app:<uuid>:<ident>][record: …] **displaying as banner, body: <private>, summary: <private>**` → `Not playing sound for <…>: consoleConnected: true, isMuted: false, hasSound: false, darkWake: false` → 第二组 `is not intelligentlyBrokethrough` + `updating existing notification with content from <uuid>` + `Adding notification to storage`。
-* **`displaying as banner` 9/9** ⇒ 这是「NC 真把这条挂上去了」的**第二具**系统侧读数（第一具是 `usernoted` 的 `Presenting … as banner`），两具按 ident/UUID 可互相配对。
+* **`displaying as banner` 9/9** ⇒ 这是「NC 真把这条挂上去了」的**第二具**系统侧读数（第一具是 `usernoted` 的 `Presenting … as banner`），两具按 ident/UUID 可互相配对（**39.5 就地更正：这个 1:1 只在单发时成立**——11:12 那波十发里 usernoted `Presenting` = 10，NC `displaying as banner` 只有 6、`added to history` = 4，成串时 macOS 自己节流）。
 * **「文案不在日志里」这句改成「文案被 oslog 私有化」**：那一行**说了** body 与 summary，只是两枚 key 被打成 `<private>`。计数：投递窗 `<private>` **18 次**（= 9 行 × 2 key），26h 控制窗 **267 次**（同谓词 1999 行）；明文 `m4j-` 在 147 行窗与 1999 行窗里**各 0 命中**，`m4j-e.err` 与 add 面也 **0** ⇒ 涂掉的是这一份日志的配置（oslog privacy），不是「我们没写」。⇒ §22.4 ③ 里挂了六档的那半截，成因就地更正。
 * **`hasSound: false` 9/9**（`Not playing sound … consoleConnected: true, isMuted: false, hasSound: false, darkWake: false`）⇒ 本轮九发**全都无声**。本档从来没有「有声」这一格判据，故本节**登记不判**（38.11 下一档第 3 条）。
 * §36.10 新坑②（NC 周期重刷整份存量、按行数估投递会大幅高估）在这一格**没咬人**：开窗计数得 72 = 9×8 干净加总。 ⇒ 用它必须**开窗 + 按 ident 去重**，任何「NC 面 N 行 = N 发」都不许写。
@@ -4802,14 +4802,14 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 
 原始行形状：`2026-10-23T00:26:14.670779Z DEBUG share error write-timeout: frame write timed out`（出自 [crates/osshare/src/error.rs:24](../../crates/osshare/src/error.rs) 的 `tracing::debug!("share error {}: {detail}", token.as_str())`）。
 * 计数 **9/9**，与九发一一对应；偏移 = 该发 `share inbox commit` 之后 **10 000.6–10 001.3 ms**（九枚：10000.591 / 10000.772 / 10001.306 / 10000.751 / 10001.307 / 10000.758 / 10000.982 / 10001.310 / 10001.209）。
-* ⇒ 这是一枚**定长 10 s 超时**，不是抖动：每一发都撞上、都恰好 10 s。它落在**发送侧写帧**那条腿上，与 ④ 那两格（判的是投递）无关 ⇒ **本轮不判**，只登记：如果哪一档要判「文件/消息发得出去吗」，这九枚是第一条要读的线索。
+* ⇒ 这是一枚**定长 10 s 超时**，不是抖动：每一发都撞上、都恰好 10 s。它落在**发送侧写帧**那条腿上（**39.4 就地改判：这句归错了面**——超时的是**收端把 Ack 写回**那一帧，字节在超时点之前就出去了，14/14 配对全 `已送达`），与 ④ 那两格（判的是投递）无关 ⇒ **本轮不判**，只登记：如果哪一档要判「文件/消息发得出去吗」，这九枚是第一条要读的线索。
 * 九对时刻（commit → write-timeout，本地）：08:26:04.670→08:26:14.670、08:28:53.210→08:29:03.211、08:28:59.661→08:29:09.662、08:29:06.164→08:29:16.164、08:29:12.716→08:29:22.717、08:29:22.240→08:29:32.241、08:29:28.844→08:29:38.845、08:29:35.244→08:29:45.245、08:29:43.794→08:29:53.795。
 
-### 38.9 §36.9 欠的那半**没结**：此刻跑着的不是本轮产物
+### 38.9 §36.9 欠的那半**没结**：此刻跑着的不是本轮产物（**39.3 已结**：换 release 路径载体后这一格测到了）
 
 38.0 那次换载体是**为了跑 A/B**；跑完之后，此刻用户机器上的载体不是它。现读：
 * 载体 **67689**、PPID **1**、`lstart Fri Oct 23 08:44:59`、`etime 56:35`（09:41 现读）、fd `1u`/`2u` = **`/dev/null`** ⇒ **无 `RUST_LOG`，默认 filter**。这一半是 §36.9 欠的那件事，**已结**（默认 filter 载体确实在跑）。
-* 但 `lsof` 现读它的 txt = `target/**debug**/bundle/macos/oschat.app/Contents/MacOS/oschat`（**164,301,880 B、mtime 10-21 15:51**、`codesign -d` = `Identifier=app-157639a5d01ed023`）⇒ **不是本轮那份 release 产物**。⇒「**默认 filter + 本轮修好的产物**」这个组合，本机**一次都没测过**。
+* 但 `lsof` 现读它的 txt = `target/**debug**/bundle/macos/oschat.app/Contents/MacOS/oschat`（**164,301,880 B、mtime 10-21 15:51**、`codesign -d` = `Identifier=app-157639a5d01ed023`）⇒ **不是本轮那份 release 产物**。⇒「**默认 filter + 本轮修好的产物**」这个组合，本机**一次都没测过**（**39.3 就地更正**：载体 **45912**（11:15:04 起、同一份 release 产物、`RUST_LOG=` 0 条）就是这个组合，控制一发 `m4o-e1` 七面到齐——本节当时确实没测，测到这件事归 39.3）。
 * 67689 存活期（08:45:00–09:45:00）的三面读数：app 侧 UN 客户端面 **0 行**、`com.apple.unc` + bundle-id 面 **0 行**、`usernotificationsd` 面 **337 行**里含 oschat **0 行**（同一份里 `com.google.Chrome` 264 行、`com.qodercn.app` 42 行 ⇒ 谓词与 daemon 都活）。放宽到「任何 subsystem、eventMessage 含 com.oschat.app」= **1063 行**，但里面 `Presenting`/`Delivering`/`addOrUpdate`/`Adding new request`/`didGrant`/`Requesting authorization` **各 0**，`app-157639…` 也 **0**——那 1063 行是 runningboardd（587）、symptomsd（234）、ControlCenter（82）等**别家在提我们的 bundle id**。
 * **最关键的一枚**：同一枚「授权形状」谓词，42402 起动窗（08:23:00–08:26:30）现读 **2 行**（`[com.oschat.app] Requesting authorization with options 6` @08:23:35.242 + `Requested authorization [ didGrant: 1 hasError: 0 …]` @08:23:35.246），67689 起动窗（08:44:00–08:47:00）现读 **0 行**。⇒ 当前这台载体上**连「请求通知授权」这一步都没发生过**（同一窗里 tccd 有四行 `AUTHREQ_SUBJECT: subject=com.oschat.app`，那是**别人来问**，不是我们请求，本节不据此判任何事）。
 * ⇒ 所以这一格**既不是 PASS 也不是 FAIL**：0 行的正确读法是「**没有任何投递可测**」，连「被拒」都不能读（拒发至少有形状）。这份 debug 产物能不能出通知，本机**未测**；它 mtime 10-21 15:51，早于 §26.8/§27 那批授权与签名改动，「所以它压根没请求」是一个**有来路但未证**的解释，本节不写成结论。
@@ -4831,9 +4831,95 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 **卫生**：本节抄进档的每一行都先把 uuid 段掩掉，只留词面、时刻与计数（`req:"…"` 那三枚只留首段，`ident` 留末两段）；`meta_json`、正文、intro 主机名、圈子名、`device_token` 一次没读；匹配码没进档；手机侧只用 CDP 点键（`/tmp/m4j_send.mjs`），没有 `m4i_click`、没用 System Events；adb 序列号没进档。
 **门**：代码半边（`b3dea35`）的门是**落码那一轮 + 打包那一轮**跑的，本节复核过口径与行号：`desktop_bundle.sh:61` `cargo test -p app --test notify_backend`、`:66` `cargo clippy --workspace --all-targets -- -D warnings`、`:69-80` 十位参的 `node scripts/m4/desktop_residency_checks.mjs`（绿副本 `/tmp/m4j_res2.out` 现读含 `platform.rs:141 macOS notify_new_message 走 notify_copy + show_async（不经插件）`）。**本节只动台账** ⇒ 不复量门。
 **下一档**：
-* **38.9 那半截**：要让「默认 filter + 本轮产物」这一格可测，只有两条路——(i) 用 release 路径起一发载体（停/起载体这一类动作本轮已获授权过，仍先说一句）；(ii) 换装到 `/Applications/oschat.app`（**换装位置 = 先问**）。另外那份 debug 产物**从未被证明能出通知**，别把它当「能出」用。
-* **38.8 那九枚 +10.000 s `write-timeout`**：判不判、归哪一面（它每发必现、时长定长，不像偶发）。
-* **38.7 那枚 `hasSound: false` 9/9**：要不要给「有声」立一格判据——现档没有这一格，立之前先问产品口径（`notify_copy` 那批文案与 `["badge","sound","alert"]` 的关系本节没读）。
-* **前景判据换面**（可选，便宜）：38.5 那枚 options 数组可以顶掉 `ab.log` 里逐发活读 `lsappinfo` 那一半编排，A/B 复跑能少一半动作。
+* **38.9 那半截**：要让「默认 filter + 本轮产物」这一格可测，只有两条路——(i) 用 release 路径起一发载体（停/起载体这一类动作本轮已获授权过，仍先说一句）；(ii) 换装到 `/Applications/oschat.app`（**换装位置 = 先问**）。另外那份 debug 产物**从未被证明能出通知**，别把它当「能出」用。**⇒ 39.3 已结，走的是 (i)**：45912 起在 release 路径 + 默认 filter，控制一发 `m4o-e1` 七面到齐（六面各 1、`Adding notification to storage` 每发 2 行、`Asking` 0 = 非前景，与当时前台是访达同意）；不必换装、不必重装，那条 debug 产物也不必再当载体用。
+* **38.8 那九枚 +10.000 s `write-timeout`**：判不判、归哪一面（它每发必现、时长定长，不像偶发）。**⇒ 39.4 已判并改判**（判的是本轮同形的 **14** 枚，不是复量这 9 枚本身）：归**收端 Ack 写回**那一面——偏移 10.0008–10.0022 s、commit/事件/超时三数各 14、手机侧 15 枚 chip 全 `已送达`；代价与修法候选在 39.5，落它 = 一次重编，本档没动。
+* **38.7 那枚 `hasSound: false` 9/9**：要不要给「有声」立一格判据——现档没有这一格，立之前先问产品口径（`notify_copy` 那批文案与 `["badge","sound","alert"]` 的关系本节没读）。**⇒ 仍未判，计数已长到 23/23 全无声**（§38 的 9 + 39.8 记的本档 14；四窗 `hasSound: false` 与同窗 `Presenting` 逐窗等数）：这一格欠的是**产品的口径**，不是机器侧的读数。
+* **前景判据换面**（可选，便宜）：38.5 那枚 options 数组可以顶掉 `ab.log` 里逐发活读 `lsappinfo` 那一半编排，A/B 复跑能少一半动作。**⇒ 39.2 已做完并在第二具载体（17461）上复验**：`["sound","banner"]` = 前景 / `["badge","sound","alert"]` = 非前景，三枚 ident 的分裂与 `lsappinfo`、`Asking`+`Presentation reply` 那对三方同意；且这行落在 `Df` 上、隔窗可重读 ⇒ 以后 A/B 复跑**不再需要逐发活读 `lsappinfo`**，也不必开 `log stream`（39.1③）。
 * §36.9 剩下的没变：U105 半截（等用户注销登录）、U137（等上游新 tag）、36.6② 两个面的不一致（动它=换网络，先问）。
 * 用户点名挂着的**档外待办**：**M5d 跨平面设备合并**（同一台手机在圈子面与局域网面只画一个节点；现状 `Scene.vue` 只按 hostname 精确去重，两面永不合并），本轮**没动代码**。
+
+## 39. ④ 那两格在**第二具载体**上复跑成立（七面 3/3、前景判据换面也一并验了）；`write-timeout` 改判成「**收端 Ack 写回的完成信号丢了，字节早就出去了**」；§38.10⑦ 派生出的那句「归档面老化到 0 行」**当场撤回** · 2026-10-23 10:58–11:45
+
+### 39.0 这一档动了什么：三具载体各判一件事，代码一行没动
+
+* **没落码、没重编、没换装**：本档合法重编配额用了 **0 次**（三处结论全部落在「读已有面 + 读码」上）。
+* 三具载体各判一件事（现读，两份 release 载体的 filter 判据 = `ps eww` 里 `RUST_LOG=` **0 条** + stderr 里 DEBUG **0 行**，配方同 §33）：
+
+| 载体 | 产物 / filter 判据 | stderr 读数（现读） | 这一具判的是 |
+| --- | --- | --- | --- |
+| **17461** | `target/release/bundle/macos/oschat.app`（32,150,080 B、mtime 10-23 08:21）、默认 filter=warn | `/tmp/m4n-rel.err` **1408 行 = 1331 WARN + 38 ERROR + 0 DEBUG** | ④ 那两格的 A/B 复跑（后台/前景/后台三发） |
+| **31997** | filter 钉到 debug（58 行**全是** DEBUG 即证）；**产物路径本轮没记**、该载体已停取不到 ⇒ 这一格判的是收端事件先后，与档位无关 | `/tmp/m4n-dbg.err` **58 行 = 0 WARN + 0 ERROR + 58 DEBUG** | `write-timeout` 的配对（9 → **14**）与 roster 面 |
+| **45912** | 同一份 release 产物；PPID **1**、`lstart Fri Oct 23 11:15:04`、`RUST_LOG=` **0 条** ⇒ 默认 filter | `/tmp/m4o-live.err` **3020 行 = 2884 WARN + 55 ERROR + 0 DEBUG**（11:42 现读；11:2x 那次是 739 行——载体还活着，一直在长） | §38.11 第 1 条那个「默认 filter + 本轮产物」组合 + 控制一发 `m4o-e1` |
+
+### 39.1 归档面（`/usr/bin/log show`）的耐用性：`Df`/`E` 跨小时留、`I` 半小时就没了 ⇒ **复跑 A/B 不必开 `log stream`**
+
+* **先撤回一句**：本节上一度写「`log show` 归档面老化到 0 行、`log stream` 是唯一可用面」。那是**踩了裸 `log` 这枚坑**读出来的假数（39.7①）。换 `/usr/bin/log` 逐字复跑同一窗读到的是 **138 行**；不带谓词的 `--last 2m` 现读 **51 839 行**（归档面活着的那枚对照）。⇒ 归档面从来没坏，坏的是取数命令。
+* 耐用性实测（同一谓词 `subsystem == "com.apple.unc" AND eventMessage CONTAINS "oschat"`、带 `--info`、窗逐字对齐）：
+  - §38 那轮 08:26 窗（08:26:04–08:29:44）：**11:44 现读 138 = 120 `Df` + 18 `E` + 0 `I`**，与 §38.10⑦ 09:57 那次「对齐窗」的读数**逐级相同** ⇒ `Df`/`E` 在**约三小时**尺度上一行不动。
+  - 本轮 10:58 A/B 窗（10:58:30–10:59:00）：**11:4x 现读 46 = 40 `Df` + 6 `E` + 0 `I`**；而当时 `log stream` 落盘副本同窗有 `Added request` **3** + `Asking` **1** + `Presentation reply` **1**（三枚全 `I` 级）⇒ 这 5 行在**约 45 分钟**尺度上整族消失，`Df`/`E` 一行没少。
+  - 另两窗事后重读同一数：11:12 十发窗 **150 = 130 + 20 + 0**、11:15 控制窗 **15 = 13 + 2 + 0**。
+* ⇒ 规矩落成三条：① **Info 级判据只能当场落盘**（§38.10⑦ 的 ① 再验一次，这次给的是「半小时」这个尺度而非「一小时」）；② **A/B 复跑的判据全取 `Df` 级**——app 侧 `Adding notification request` / `Added notification request: [ hasError: 0 hasCompletionHandler: 1 ]` 是 `Df`（10:58 窗 `process == "oschat" AND eventMessage CONTAINS "otification request"` = **6 行 = 3+3**），前景判据那枚 options 数组也在 `Df` 行上（39.2）；③ 于是**不必再开 `log stream`**，一份归档复读就能重跑整套判据。
+
+### 39.2 ④ 那两格：第二具载体（17461）上七面 3/3，前景分裂按 options 数组复判成立
+
+* 三发 = 后台 `m4n2-bg1` / 前景 `m4n2-fg1` / 后台 `m4n2-bg2`（手机 WebView 造收件，`/tmp/m4n_ab2.sh`；点击时刻本地 10:58:33.518 / 43.123 / 51.783）。
+* 归档面七面计数（11:4x 重读）：`Adding new request` **3**、`Delivering` **3**、`Presenting <NotificationRecord app:"com.oschat.app" …> as banner` **3**、NC `addOrUpdate listItem` **3**、NC `displaying as banner` **3**、NC `Not playing sound … hasSound: false` **3**、NC `Adding notification to storage` **6**（每发 2 行）；app 侧 `Adding notification request` **3** + `Added notification request: [ hasError: 0 … ]` **3**。⇒ 形状与 §38 那九发**同一式**：**非前景那一发照样走完 `Presenting as banner`** ⇒ §38 判掉的「代码面拦路没了」在**另一具载体**上第二次成立（这就是 #352 要的那半件事）。
+* **前景判据换面**（本轮第一次在第二具载体上复验，§38.11 第 4 条就地结掉）：options 数组 `["sound", "banner"]` = delegate 答了（前景），`["badge", "sound", "alert"]` = 非前景默认。三枚 ident 的分裂 = `B21B-2…` → `["sound", "banner"]`（前景那发）/ `E9AD-6…`、`6FA6-2…` → `["badge", "sound", "alert"]`，与三面同意：`lsappinfo` 逐发现读（访达 → `open -b com.oschat.app` 后回读 `oschat` → 又回访达）、活流里那一对 `Asking UserNotifications client com.oschat.app:pid: 17461` + `Presentation reply com.oschat.app ["sound", "banner"]`（**只有前景那一发有**，各 1 枚）、上列 options。⇒ 以后复跑 A/B **可以不再逐发活读 `lsappinfo`**，且这行是 `Df`、隔窗可重读（`Asking`/`Presentation reply` 两枚是 `I`，隔窗必空——见 39.1③）。
+* 延迟（点击 → 事件，取 `log stream` 那具面）：click → app 侧 UN 客户端行 **+0.379 / +0.297 / +0.340 s**；click → `Presenting … as banner` **+0.486 / +0.403 / +0.444 s**。归档面重读同三枚各 **+18 ms**（39.7④）⇒ 拿延迟当判据必须指明用的哪一具面。
+* 失败分支：**0 命中**——该载体 stderr `桌面通知未起来` **0 / 1408 行**，同份 WARN **1331 行**是活对照（三发没有一发走失败分支）；文案进产物这一腿也已复量：release 二进制 `grep -ac '发来了一条消息'` = **1**、`grep -ac '桌面通知未起来'` = **1**（`strings` 两份都 **0**，§38.10③ 那枚坑又撞一次，这次撞的是另一句文案）。
+
+### 39.3 「默认 filter + 本轮 release 产物」这一格终于可测 ⇒ §38.11 第 1 条与 §36.9 欠的那件一起结
+
+* 载体 **45912** 就是这个组合本身：跑 `target/release/bundle/macos/oschat.app`（与 A/B 那具同一份产物）、PPID 1、11:15:04 起、`RUST_LOG=` **0 条**、stderr DEBUG **0 行**。§38.9 说「本机一次都没测过」的就是它。
+* 控制一发 `m4o-e1`（手机 11:15:34 发出），归档窗 11:15:30–11:16:30 现读 **15 行**：`Adding new request` **1**、`Delivering` **1**、`Presenting … as banner (["badge", "sound", "alert"])` **1**、NC `addOrUpdate listItem` **1**、`displaying as banner` **1**、`hasSound: false` **1**、`Adding notification to storage` **2**（每发 2 行，与 39.2 同式）、`Asking` **0**（非前景——当时前台是访达）。app 侧两行钉在 `oschat[45912:…]` @11:15:34.941 / .943 ⇒ **投递是从这具默认 filter 载体发出的**，不是别家。
+* ⇒ §38.9 那格「既不是 PASS 也不是 FAIL」的正确读法在此收口：**测得到、且测到了**——默认 filter 不影响投递，因为投递判据全在**系统侧的 `Df` 面**，不在我们自己的日志里（这正是 §33 那条 filter 成因的下游）。至于「那份 10-21 的 debug 产物能不能出通知」——**仍未测**，但这条路已经不需要了：不必换装、不必重装。
+* 顺手把「0 命中要配活对照」再钉一遍：该载体 stderr `桌面通知未起来` **0**，活对照 = 同份 WARN **2884 行**；`roster poll failed` 在两具默认 filter 载体上**结构性 0**（39.6）。
+
+### 39.4 `write-timeout` 改判：**收端 Ack 写回的「完成」信号丢了，字节在超时点之前就出去了** ⇒ §38.8 那句「落在发送侧写帧那条腿上」撤回
+
+* 计数复量（断言必复量，连我自己上一节的数一起复）：§38.8 写的是 9/9，本轮同形状读到 **14/14**——`share inbox commit` **14** : `事件出界 inbox:new` **14** : `share error write-timeout` **14**（载体 31997 的 `/tmp/m4n-dbg.err`，58 行全 DEBUG）。14 枚偏移全落在 commit 之后 **10.0008–10.0022 s** 这个带内。⇒ 「定长 10 s」更硬了：`WRITE_TIMEOUT = Duration::from_secs(10)` [crates/osshare/src/wire.rs:8](../../crates/osshare/src/wire.rs)（`OSSHARE_WRITE_TIMEOUT_MS` 可覆盖 [:35](../../crates/osshare/src/wire.rs)）。
+* 四腿：
+  ① **配对**：入库 14 ↔ 前端事件 14 ↔ 超时 14，一发不多一发不少 ⇒ 超时不发生在「有没有收到、有没有入库」这一步。
+  ② **代码**：commit 与 timeout 之间唯一会执行的 `send_msg` 是 [crates/osshare/src/server.rs:375](../../crates/osshare/src/server.rs) 那行 `let _ = self.ack(&mut w, ok, already_had, error).await;`（`publish_new` 在 :373，距 commit 只有亚毫秒）。⇒ 超时的是**收端把 Ack 写回**那一帧，不是发端写数据帧。
+  ③ **方向**：14 发全 `from=dev-1`（手机）、`kind=text`、size=5–6 B；那几窗桌面侧没有发出过任何东西 ⇒ 与「桌面发不出去」无关，§38.8 归错了面。
+  ④ **送达**：手机 CDP 现读（11:5x）15 枚 chip **全 `已送达`**、`发送中`/`失败` **0**——含 14 枚各带一枚 write-timeout 的 `m4o-c1..c3` / `m4o-d1` / `m4q-1..10`，外加 11:15 的 `m4o-e1`。⇒ **超时 ≠ 没送到**：字节早已离开对端，丢的是「写回完成」这个信号。
+* 深层成因**没往深挖**（本档不动代码）：候选是数据面 `tokio::io::split` 之后 WriteHalf 的完成信号与 smoltcp 不关连接那条（[crates/osnet/src/transport.rs:44-47](../../crates/osnet/src/transport.rs) 把流拆成 `BoxedRead`/`BoxedWrite`）——**读码得出的候选、未测**，本节不据此判任何事。
+* 可测的那半截代价见 39.5。另注：本轮**没有**引用「手机侧 logcat 里 0 枚 write-timeout」这一腿——那条命令挂死后被终止、没拿到读数（39.7⑥）。
+
+### 39.5 一波十发的两笔代价：**permit 被 Ack 写回占满 8 格**、**系统侧横幅自己吞了 4 发**
+
+* 我们这一侧（读码与读数同意）：`MAX_CONCURRENT_TRANSFERS = 8` [crates/osshare/src/wire.rs:12](../../crates/osshare/src/wire.rs)；拿不到 permit 立刻回 `Busy` [crates/osshare/src/server.rs:229-230](../../crates/osshare/src/server.rs)；文本臂**在 ack 之后**才 `drop(permit)` [server.rs:373-376](../../crates/osshare/src/server.rs) ⇒ **permit 在整个 10 s 里不释放**。读数：CDP 十发按 ~0.34 s 间隔打进（11:12:11.5 → 14.5），实际入库只有 **8** 枚（11:12:11.502–13.909），第 9/10 枚落在 11:12:44.575 / 11:12:46.574（距第 8 枚 **+30.666 / +32.665 s**）——与 `Busy` 非终态（`is_terminal` 只认 Checksum / ProtoMismatch / StorageCorrupt [crates/osshare/src/outbox.rs:108](../../crates/osshare/src/outbox.rs)）+ `BACKOFF_BASE_SECS = 30` [:27](../../crates/osshare/src/outbox.rs) 完全对得上。⇒ 修它的候选（**读码得出、未测**）：把 `drop(permit)` 挪到 `ack` 之前，或让 Ack 不经 permit；落它必须尊重 finding 2 那两道独立闸的注释 [server.rs:379-381](../../crates/osshare/src/server.rs) 与 F-8 那段注释 [server.rs:369-371](../../crates/osshare/src/server.rs)——**F-8 治的是「前端等 10 s 才见事件」，事件腿已经不等 permit；permit 腿还开着**。落它 = 一次重编，本档不做。
+* 系统这一侧（新读到，且与 §38.7 冲突）：同一轮 11:12 十发的归档窗 **150 行**里，usernoted `Presenting … as banner` = **10**，但 NC `displaying as banner` 只有 **6**、NC `added to history with groupingIdentifier <private>, readCount: 0` = **4**；弹出来的横幅彼此隔 **0.62–1.07 s** ⇒ **macOS 在密集成串时自己节流**，两具面能对同一发互相矛盾（十发的 options 数组全是 `["badge", "sound", "alert"]`，非前景那一档投了 10/10）。⇒ §38.7「两具按 ident/UUID 可互相配对」就地更正为**只在单发时 1:1 成立**。
+* 每发 2 枚 `E` 行再确认一次不是新缺陷：150 = 130 `Df` + 20 `E`，那 20 = 10 发 × 2（`Found no match to delete for ["<ident>"]` + `Record <…> ineligible for pipeline due to summarizationDisabled(globally)`) ⇒ §38.6 记过的形状。
+
+### 39.6 roster 那一腿：**每轮第一次尝试必败、重试必成**；release 默认 filter 下结构性 0 行
+
+* 载体 31997（钉了 debug）现读 `roster poll failed(1)` **10** 枚（`grep -c roster` = **11** 是 `roster changed → v8` 混进来的，39.7⑤）。相邻间隔 **65.2–65.5 s**，中间一枚 **125.4 s** 的空档 = 那一轮没失败 ⇒ **10 败 / 11 轮**。
+* 全是 `(1)` ⇒ 按 [crates/osnet/src/roster.rs:16](../../crates/osnet/src/roster.rs) POLL 60 s + [:18](../../crates/osnet/src/roster.rs) RETRY 5 s（60+5 正好是那 65 s）与 `failed_rounds` 成功即复位：**每轮首试必败、重试必成**，名单一直是活的（同份里 `roster changed → v8` 在动）。⇒ 上一轮记的「~9 of 10 cycles」当场复量更正。
+* 这行是 `debug!` ⇒ 在两具默认 filter 的 release 载体（17461 / 45912）上**结构性取不到**（两份 stderr DEBUG 各 **0**）⇒「release 载体上 roster 有没有失败」这一格对 release **跑不了**，不是 FAIL（同 U129/U130 那条口径）。
+* 局域网面在这一档仍**结构性不可测**：该载体 stderr 首行又是那枚 `局域网广播 ping 未成 255.255.255.255:7444: Can't assign requested address (os error 49)`（11:02:53），与 §38 之前各轮同形——换网络要先问，本节不动。
+* 失败 URL 里带圈子名，档内一律写作 `circles/<圈子名>/roster?since=8`；上游 ERROR 的公网出口 IP（`remote_mapped_addr=…`）不进档。
+
+### 39.7 新坑（七条，各带本轮撞上的读数）
+
+1. **裸 `log` 这枚旧坑换了个更毒的身体**：`log show --style compact --last 2m …` 不但不执行，还**回 rc=0**——`2>&1` 里才看得见 `(eval):log:1: too many arguments`，下游 `grep -cE '^2026-10-23 '` 干干净净回 **0**。本轮四个窗（08:26 / 10:58 / 11:12 / last-3m）全读成「0 行」，于是本节写下过「归档面老化到 0 行、只剩 `log stream`」这句假话（已在 39.1 撤回）。⇒ oslog 一律写 `/usr/bin/log`；**任何 0 都要配一份不带谓词的同窗行数对照**（本轮那枚 = 51 839 行 / `--last 2m`）。
+2. **zsh 的 `set -- $var` 不做词切分**：`for w in "11:15:30 11:16:30"; do set -- $w; …` 里 `$1` 拿到整串、`$2` 空 ⇒ 两个窗的 `--end` 缺失、又各读成 **0 行**（同一枚「0 命中」假象第二次）。⇒ 多参窗要么写死、要么显式 `${=w}`。
+3. **锚点必须锚到行首**：`log show` 的记录面会**折行**，且别家 bundle 共用同一词面。本轮裸谓词 vs 锚定谓词（`^2026-10-23 [0-9:.]+ [A-Za-z]+ usernoted.*Presenting <NotificationRecord app:"com\.oschat\.app".* as banner \(`）的差 = `displaying as banner` **5 vs 3**、`hasSound: false` **4 vs 3**、`as banner` **11 vs 3**。
+4. **同一枚事件在两具 oslog 面上时间戳差约 +18 ms**（`log stream` 记本地接收、`log show` 记落库）：本轮三枚 ident 的 `Presenting` 行差 17–20 ms、app 侧两行同向同幅 ⇒ 延迟判据必须指明哪一具面，**不许把两具面的时刻混进同一次相减**。
+5. **`grep -c` 的关键词要选到整行，别选到词根**：`grep -c roster` = 11 里混了 `roster changed → v8`；失败数只有 `grep -c 'roster poll failed'` = 10 那一枚。⇒「N 轮里败几轮」用整行谓词数。
+6. **`adb logcat -d`（取整份缓冲）会挂死**：本轮这条过了 2 分钟被挪后台、随后终止，**没拿到读数** ⇒「手机侧 logcat 里 0 枚 write-timeout」这一腿**未复量**，39.4 的四腿里没有它。要读手机侧就 `-d -t <n>` 限长，或先清缓冲。
+7. **谓词内部也有词序**：`…com\.oschat\.app.*Presenting .* as banner` 回 **0**，因为行里 `Presenting` 在 bundle id **之前**——枚 0 命中差点又被当成「没投递」。⇒ 锚定谓词要照行的真实词序写，并配活对照（这条是 39.1「0 配对照」的一个具体形状）。
+
+### 39.8 此刻状态 / 卫生 / 门 / 下一档
+
+**此刻（11:4x 现读）**：载体只剩 **45912** 一具（release 产物、默认 filter、PPID 1、`RUST_LOG=` 0 条、etime 34:44，stderr 还在长）；A/B 那两具（17461 / 31997）已停，读数全在落盘的 `/tmp` 副本里（`m4n-rel.err` / `m4n-dbg.err` / `m4n_stream.txt` / `m4n_run2.txt` / `m4n_ab2.log` / `m4q_*.txt` / `m4r_*.txt`）；`log stream` 进程 **0**；`/tmp/m4lock` 回 `locked=1` ⇒ **屏现在锁着**（A/B 那三发跑的时候是亮的），`onConsole=0` 那半枚按 §38.10① 当假红，`who` = console since 07:52。手机 USB 还挂着、CDP forward 活着（`9222 → webview_devtools_remote_<pid>`，序列号与 pid 不进档）。
+**卫生**：抄进档的行只留词面、时刻、计数；`req:"…"` 整段没抄，`ident` 只留首段（`E9AD` / `B21B` / `6FA6`），`uuid`/`source` 一个没写；roster URL 的圈子名换成 `<圈子名>`，公网出口 IP 不落；adb 序列号、devtools pid 不落；正文 / `meta_json` / `device_token` / 匹配码一次没读也没打印；手机侧只用 CDP 点键（`m4j_send.mjs` / `m4q_burst.mjs` / `m4q_chips.mjs`），没有 `m4i_click`、没用 System Events；本节**只动台账** ⇒ 不复量门、不跑构建。
+**门**：本档无代码改动 ⇒ 无门可跑。上一档那三扇（`cargo test -p app --test notify_backend`、`cargo clippy --workspace --all-targets -- -D warnings`、十位参 `node scripts/m4/desktop_residency_checks.mjs`）口径仍按 §38.11 记录，未被本节改动影响。
+**下一档**：
+* **「有声」那一格**：`hasSound: false` 累计 **§38 的 9 + 本档的 14 = 23 发全无声**（本档 14 = A/B 3 + 十发 10 + 控制 1；四窗现读 `hasSound: false` = **9 / 3 / 10 / 1**，与各自同窗 `Presenting … as banner` **逐窗等数**，不是拿行数当发数）。立判据前先问产品口径（§38.11 第 3 条那句没变）。
+* **`write-timeout` 的修法**：`drop(permit)` 挪到 `ack` 之前，或让 Ack 不经 permit（39.5，**读码得出、未测**）。落它 = 一次重编；**要不要与 #353 M5d 同车是用户的决定**，本节不自作主张。
+* **要不要在界面上露出「成串投递被系统节流」**：39.5 那笔是 macOS 侧行为，产品口径问题，本节不判。
+* **手机侧 logcat 那一腿**：按 39.7⑥ 的限长写法再取，用来判「发端有没有自己报超时」。
+* 没变的三条：U105 半截（等用户注销登录）、U137（等上游新 tag）、§36.6② 两个面的不一致（动它 = 换网络，先问）。
+* 档外待办仍挂着 **M5d 跨平面设备合并**（#353）：同一台手机在圈子面与局域网面只画一个节点；现状 `Scene.vue` 只按 hostname 精确去重，两面永不合并。**本档代码一行没动。**
+* **欠用户的一只眼睛**（#352 唯一还没机器侧替代的一腿）：那一发前景横幅弹出时，标题/正文的原样读数——系统把 body 打成 `<private>`（§38.7），本机没有第二具面能读到它。测试消息 `m4n2-bg1/fg1/bg2` 与 15 枚 `m4o-*` / `m4q-*` 现在都还挂在通知中心历史里，要不要清由用户定；屏此刻锁着，解锁是「先问」那一类动作。
