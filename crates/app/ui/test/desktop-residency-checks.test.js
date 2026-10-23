@@ -101,8 +101,27 @@ const capsGreen = JSON.stringify(
   2,
 )
 
-const platformDesktopBody = [
-  `${DESKTOP_CFG}`,
+// M4i §37.9(b)：macOS 那一发换到 notify_rust 的 `show_async`（`un.send().await`，全程不进
+// `block_on_current`），插件那一支留在其余桌面——notify-rust 只在 macos 目标段里（Cargo.toml）。
+const platformMacNotify = [
+  `${MACOS_CFG}`,
+  'pub fn notify_new_message(_handle: &AppHandle, dto: &InboxDto) {',
+  '    let (title, body) = crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref());',
+  '    tauri::async_runtime::spawn(async move {',
+  '        let mut n = notify_rust::Notification::new();',
+  '        n.summary(&title);',
+  '        n.body(&body);',
+  '        if let Err(e) = n.show_async().await {',
+  '            tracing::warn!("桌面通知未起来：{e}");',
+  '        }',
+  '    });',
+  '}',
+].join('\n')
+
+const OTHER_DESKTOP_CFG = '#[cfg(all(not(target_os = "android"), not(target_os = "macos")))]'
+
+const platformOtherDesktopNotify = [
+  `${OTHER_DESKTOP_CFG}`,
   'pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {',
   '    use tauri_plugin_notification::NotificationExt;',
   '    let (title, body) = crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref());',
@@ -112,6 +131,8 @@ const platformDesktopBody = [
   '    });',
   '}',
 ].join('\n')
+
+const platformDesktopBody = [platformMacNotify, '', platformOtherDesktopNotify].join('\n')
 
 const platformAutostart = [
   `${DESKTOP_CFG}`,
@@ -343,17 +364,46 @@ test('两条链都注册判红：同一条收件会发两次通知', () => {
   assert.match(r.fails[0], /发两次通知/)
 })
 
-test('桌面实现还是空 stub 判红', () => {
+test('macOS 实现还是空 stub 判红', () => {
   const plat = platformGreen.replace(
-    platformDesktopBody,
-    `${DESKTOP_CFG}\npub fn notify_new_message(_handle: &AppHandle, _dto: &InboxDto) {}`,
+    platformMacNotify,
+    `${MACOS_CFG}\npub fn notify_new_message(_handle: &AppHandle, _dto: &InboxDto) {}`,
   )
   const r = judgeAll(libGreen, plat, supervisorGreen)
   assert.equal(r.fails.length, 1, failsText(r))
   assert.match(r.fails[0], /空 stub/)
 })
 
-test('桌面实现自己拼文案（不走 notify_copy 那张表）判红', () => {
+test('macOS 实现换回插件的阻塞 show 判红：那一发落在插件自己 spawn 的 worker 线程上（M4i §37.5）', () => {
+  const plat = platformGreen.replace(
+    platformMacNotify,
+    [
+      `${MACOS_CFG}`,
+      'pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {',
+      '    use tauri_plugin_notification::NotificationExt;',
+      '    let (title, body) = crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref());',
+      '    let h = handle.clone();',
+      '    tauri::async_runtime::spawn(async move {',
+      '        let _ = h.notification().builder().title(&title).body(&body).show();',
+      '    });',
+      '}',
+    ].join('\n'),
+  )
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 1, failsText(r))
+  assert.match(r.fails[0], /缺：.*show_async/)
+  assert.match(r.fails[0], /notification\(/)
+})
+
+test('三条 cfg 腿少一条判红：某平台的收件从此没有发射面', () => {
+  const plat = platformGreen.replace(`${platformMacNotify}\n\n`, '')
+  const r = judgeAll(libGreen, plat, supervisorGreen)
+  assert.equal(r.fails.length, 2, failsText(r))
+  assert.match(r.fails[0], /三条 cfg 腿/)
+  assert.match(r.fails[1], /target_os = "macos"/)
+})
+
+test('macOS 实现自己拼文案（不走 notify_copy 那张表）判红', () => {
   const plat = platformGreen.replace(
     'crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref())',
     '("Studio".to_string(), "发来了一条消息".to_string())',

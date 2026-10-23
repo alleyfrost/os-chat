@@ -117,18 +117,43 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     });
 }
 
-/// 桌面收件通知（M4g spec §5）：正文只从 `desktop::notify_copy` 那张表来，两处发射点共用一份。
+/// macOS 收件通知（M4g spec §5 + M4i 台账 §37）：正文只从 `desktop::notify_copy` 那张表来，
+/// 两处发射点共用一份。
 ///
-/// 与 Android 那条同形：算完文案就 spawn。但别把这句读成「不 spawn 就会堵泵」——插件的 `show()`
-/// 本来就不阻塞：它的 doc 写明投递在后台任务上（plugin desktop.rs:115），macOS 分支里它自己还
-/// `spawn` 了一发（`:435-438`），所以这里这层在桌面是第二层，留着只图为让两条发射路径同形。
+/// 这一发**不走插件**：插件的 builder `show()` 在它自己的 macOS 分支里又 spawn 了一发
+/// （tauri-plugin-notification-2.7.0/src/desktop.rs:437），投递于是以**阻塞**方式跑在 tokio worker
+/// 线程上；notify-rust 那层的 `send_blocking` 在非主线程分支里要读主线程**那一刻**是否在泵
+/// （mac-usernotifications-0.3.1/src/lib.rs:232-233 那句 `is_waiting()`，一枚跨线程瞬时读），读到
+/// false 就 `Err(MainThreadNotRunning)`、future 一次都不 poll ⇒ `addRequest` 从未发生。载体上 16 发
+/// 里 12 发死在这一跳（§37.4：统一日志的 add 面与 `usernoted` 面各 0 行，同毫秒的库写与泵臂都在）。
+/// 外层包 `handle.run_on_main_thread(…)` 修不到它——投递落在哪条线程由插件那次 spawn 决定
+/// （§37.9(a) 已自证不成立）。`show_async()` 走的是 `un.send().await`
+/// （notify-rust-4.18.2/src/macos/unusernotifications.rs:280），全程不进 `block_on_current`，
+/// 而且把返回值交回我们手上——插件那一支是 `let _ =`。
 ///
-/// 下面那条 warn 只能证明「builder 层没报错」，**不是成功侧证据**：投递返回值在插件里被 `let _ =`、
-/// 在 notify-rust 里被 `.ok()` 各吞一层，投递失败到不了这一行。但这一发**不是只有横幅可看**——
-/// 统一日志里 UN 客户端那具的投递行 + 自家 `inbox` 表合起来就是「每发一行的对照面」，零重编可得
-/// ⇒ 判成读这两枚面（M4i 台账 §31.2 与 §31.2a；§22.1 那一格当初确实只有横幅一具面可读，
-/// 「桌面除了横幅没有第二具面」那句已被 §31 推翻，链路五段各自做了什么见 §22.2）。
-#[cfg(not(target_os = "android"))]
+/// 下面那条 warn 于是读得到投递结果，但它仍**不是成功侧证据**：每发一行的对照面是统一日志里
+/// UN 客户端那具的投递行 + 自家 `inbox` 表，零重编可得（§31.2 与 §37.3；「桌面除了横幅没有第二具面」
+/// 那句已被 §31 推翻，链路各段做什么见 §22.2）。
+///
+/// `notify_rust` 只在本 crate 的 macos 目标段里（Cargo.toml），所以 Linux/Windows 那一支留在下面
+/// 的插件实现里——`_handle` 因此没被用上：UN 这条路不需要 AppHandle。
+#[cfg(target_os = "macos")]
+pub fn notify_new_message(_handle: &AppHandle, dto: &InboxDto) {
+    let (title, body) = crate::desktop::notify_copy(&dto.from_display, &dto.kind, dto.file_name.as_deref());
+    tauri::async_runtime::spawn(async move {
+        let mut n = notify_rust::Notification::new();
+        n.summary(&title);
+        n.body(&body);
+        if let Err(e) = n.show_async().await {
+            tracing::warn!("桌面通知未起来：{e}");
+        }
+    });
+}
+
+/// 非 macOS 桌面（Linux / Windows）仍走插件：`notify_rust` 不在那两个目标的依赖图上，
+/// 而插件那条链在这里只是**没被 §37 那枚竞态命中**（`block_on_current` 是 macOS UN 后端独有的），
+/// 不是已验证可用——本仓的桌面产物与真机判据都只在 macOS 上跑过。
+#[cfg(all(not(target_os = "android"), not(target_os = "macos")))]
 pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     use tauri_plugin_notification::NotificationExt;
     // `handle.notification()` 的前提是插件挂在桌面 builder 链上（lib.rs，M4g-T3 同一发）。

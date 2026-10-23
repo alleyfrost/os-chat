@@ -205,34 +205,8 @@ fn the_desktop_comment_names_both_comparison_faces() {
     // 而且零重编可得。留着这句，下一个读它的人会以为成功侧无从取证，于是去动机制。
     // 判红口径同本档其他静态门：锚点找不到就判红，不当跳过。
     let platform = read("crates/app/src/platform.rs");
-    let lines: Vec<&str> = platform.lines().map(str::trim).collect();
-    // 桌面与 Android 那两条签名**逐字相同**，取第一条会落到 Android 那一发上——锚点是「上一行是桌面 cfg」。
-    let at = lines
-        .iter()
-        .enumerate()
-        .find(|(i, l)| {
-            **l == "pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {"
-                && *i > 0
-                && lines[i - 1] == "#[cfg(not(target_os = \"android\"))]"
-        })
-        .map(|(i, _)| i)
-        .expect("`platform.rs` 里找不到挂在 `cfg(not(target_os = \"android\"))` 上那发 `notify_new_message`——桌面发射面换人了，这条门该重写而不是恒绿");
-    let mut doc: Vec<&str> = Vec::new();
-    let mut i = at;
-    while i > 0 {
-        i -= 1;
-        let l = lines[i];
-        if l.starts_with("///") {
-            doc.push(l);
-        } else if l.is_empty() || l.starts_with("#[") {
-            continue;
-        } else {
-            break;
-        }
-    }
-    assert!(!doc.is_empty(), "`notify_new_message` 上方没有 doc 注释了——这条门失去判据对象");
-    doc.reverse();
-    let text = doc.join("\n");
+    let (text, _body) = desktop_notify(&platform, MACOS_CFG);
+    assert!(!text.is_empty(), "macOS 那发 `notify_new_message` 上方没有 doc 注释了——这条门失去判据对象");
     assert!(
         !text.contains("没有 logcat 那样的对照面") && !text.contains("只能读横幅本身"),
         "那段 doc 还在说桌面没有对照面（现读：{text}）——§31 已经用 UN 投递行 + `inbox` 表反证，零重编可得"
@@ -301,4 +275,109 @@ fn the_gate_reads_the_signing_identifier_off_the_product() {
     want("\"$CS_ID\" = \"$BID\"", "读回来的签名标识符没跟 Info.plist 的 bundle id 比——比不了就等于没判");
     want("*linker-signed*", "只有链接器那枚戳时标识符必然不是 bundle id，这一发必须单独指出来（换一个错法好认）");
     want("签名标识符", "全绿那行没把标识符报出来——归档里没有这一读，下一档只能重编一次才能看");
+}
+
+/// macOS 那一支发射面的 cfg 锚点（与 `scripts/m4/desktop_residency_checks.mjs` 里那枚同名常量同形）。
+const MACOS_CFG: &str = "#[cfg(target_os = \"macos\")]";
+
+/// 某一条 `notify_new_message` 声明的**函数体**与**上方 doc**（按 cfg 属性认，不靠行号）。
+///
+/// 三条声明的签名不再逐字相同（macOS 那一发的首个参数是 `_handle`），所以锚点认的是
+/// 「`pub fn notify_new_message(` 这个前缀 + 上一行是那枚 cfg」这一对，而不是整行签名。
+/// 函数尾只认**顶格的 `}`**：缩进过的 `}` 会被 `trim()` 变成同一个形状，用它找边界会把函数体截在半截 if 上。
+fn desktop_notify(platform: &str, cfg: &str) -> (String, Vec<String>) {
+    let raw: Vec<&str> = platform.lines().collect();
+    let trimmed: Vec<&str> = raw.iter().map(|l| l.trim()).collect();
+    const PREFIX: &str = "pub fn notify_new_message(";
+    let start = trimmed
+        .iter()
+        .enumerate()
+        .find(|(i, l)| l.starts_with(PREFIX) && *i > 0 && trimmed[i - 1] == cfg)
+        .map(|(i, _)| i)
+        .unwrap_or_else(|| panic!("`platform.rs` 里找不到挂在 `{cfg}` 上那发 `notify_new_message`——桌面发射面换人了，这两条门该重写而不是恒绿"));
+
+    let end = raw
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, l)| l.starts_with('}'))
+        .map(|(i, _)| i)
+        .expect("桌面那发 `notify_new_message` 没有顶格的收尾 `}`——函数边界读不出来");
+
+    let body: Vec<String> = trimmed[start + 1..end].iter().map(|l| l.to_string()).collect();
+    let mut doc: Vec<String> = Vec::new();
+    let mut i = start;
+    while i > 0 {
+        i -= 1;
+        let l = trimmed[i];
+        if l.starts_with("///") {
+            doc.push(l.to_string());
+        } else if l.is_empty() || l.starts_with("#[") {
+            continue;
+        } else {
+            break;
+        }
+    }
+    doc.reverse();
+    (doc.join("\n"), body)
+}
+
+#[test]
+fn the_desktop_delivery_does_not_take_the_plugins_blocking_spawn() {
+    // 台账 §37.5：插件的 builder `show()` 在 macOS 分支里**自己**又 spawn 了一发
+    // （tauri-plugin-notification-2.7.0/src/desktop.rs:435-438），投递于是以**阻塞**方式跑在
+    // tokio worker 线程上；notify-rust 那层的 `send_blocking` 在非主线程分支里读主线程那一刻的
+    // run-loop 状态（mac-usernotifications-0.3.1/src/lib.rs:232-233 那句 `is_waiting()`），
+    // 读到 false 就直接 `Err(MainThreadNotRunning)`、future 一次都不 poll ⇒ `addRequest` 从未发生。
+    // 载体上现读的 16 发里 12 发死在这一跳（add 面与 `usernoted` 面各 0 行，同毫秒的库写与泵臂都在）。
+    // 外层把它包进 `run_on_main_thread` 修不了——线程由插件那次 spawn 决定（§37.9(a) 已自证不成立）。
+    //
+    // 这一条判的是**macOS 那一支**的发射面换没换：它不得再叫插件的 builder，必须走 notify-rust 的
+    // `show_async`（`un.send().await`，全程不进 `block_on_current`）。判红口径同本档其他静态门。
+    // Linux/Windows 那一支留在插件上（notify-rust 不在它们的依赖图上），不在本条判据范围内。
+    let platform = read("crates/app/src/platform.rs");
+    let (_doc, body) = desktop_notify(&platform, MACOS_CFG);
+    assert!(!body.is_empty(), "桌面那发 `notify_new_message` 函数体是空的——这条门失去判据对象");
+    let code: Vec<&str> = body
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.starts_with("//"))
+        .collect();
+
+    assert!(
+        !code.iter().any(|l| l.contains("NotificationExt") || l.contains(".notification()")),
+        "桌面发射面还在用 tauri-plugin-notification（现读：{code:?}）——插件在 desktop.rs:437 自己 spawn，\
+         投递于是跑在 tokio worker 上，§37 那 12 枚拒发就是这么来的"
+    );
+    assert!(
+        code.iter().any(|l| l.contains("show_async")),
+        "桌面发射面没有 show_async 调用点（现读：{code:?}）——阻塞 `show()` 会读主线程那一刻是否在泵，\
+         异步那条（`un.send().await`）才完全不进 `block_on_current`"
+    );
+    assert!(
+        code.iter().any(|l| l.contains("tracing::warn!") || l.contains("warn!")),
+        "桌面这一发的投递返回值又没人读了（现读：{code:?}）——插件那支是 `let _ =`，绕开它之后\
+         这一发唯一的失败面就是这条 warn"
+    );
+}
+
+#[test]
+fn the_desktop_comment_does_not_claim_the_delivery_is_non_blocking() {
+    // 台账 §37.9 末条（第五处假话注释）：那段 doc 引的是插件 builder `show()` 的 doc
+    // （desktop.rs:115「投递在后台任务上」），那句**引用没错、结论错**——它说的是 builder
+    // 立即返回，不是投递不阻塞；投递在 `:437` 那发 spawn 里以阻塞方式跑在 worker 线程上，
+    // 而那正是 §37 十二枚拒发的现场。留着这句，下一个人会以为换线程无关紧要，从而去动泵臂。
+    let platform = read("crates/app/src/platform.rs");
+    let (doc, _body) = desktop_notify(&platform, MACOS_CFG);
+    assert!(!doc.is_empty(), "桌面那发 `notify_new_message` 上方没有 doc 了——这条门失去判据对象");
+    assert!(
+        !doc.contains("本来就不阻塞"),
+        "那段 doc 还在说插件的 `show()` 本来就不阻塞（现读：{doc}）——:115 那句 doc 说的是 builder 返回，\
+         投递在 :437 的 spawn 里阻塞地跑在 worker 线程上"
+    );
+    assert!(
+        doc.contains("437") && doc.contains("阻塞"),
+        "那段 doc 没把「投递落在插件自己那发 spawn 里」写出来并给出锚点（现读：{doc}）——\
+         更正要能被下一个人查到是哪一行证的"
+    );
 }

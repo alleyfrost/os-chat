@@ -9,8 +9,12 @@
 // ① lib.rs 桌面 builder 链注册了 single-instance / notification / autostart 三条桌面独占插件，
 //    且 **android 那条链里没有**——通知两边都注册等于同一条收件发两次（Android 走 Kotlin 渠道，桌面走
 //    notify_rust），而 single-instance 与 autostart 那两个 crate 在 android 依赖图上根本不存在（Cargo.toml 的 target 段）。
-// ② platform.rs 的桌面 `notify_new_message` 不再是空 stub，正文必须来自 `desktop::notify_copy`
-//    那张文案表（发射点自己拼文案就是第二张表），且不许出现 `run_mobile_plugin`（桌面没有 Kotlin）。
+// ② platform.rs 的 **macOS** `notify_new_message` 不再是空 stub：正文必须来自 `desktop::notify_copy`
+//    那张文案表（发射点自己拼文案就是第二张表），投递必须走 `show_async`，且这一发里不许出现插件的
+//    `notification(`（M4i §37.5：插件在 desktop.rs:437 自己 spawn，投递于是阻塞跑在 worker 线程上，
+//    被 `block_on_current` 那枚「主线程此刻在不在泵」的跨线程瞬时读判掉，16 发里 12 发死在这）。
+//    另外三条 cfg 腿都要在场（android / macOS / 其余桌面少一条就是某平台没有发射面），
+//    且任何桌面腿里都不许出现 `run_mobile_plugin`（桌面没有 Kotlin）。
 // ③ supervisor.rs 的 `spawn_pumps`（圈子面）与 `spawn_lan_pump`（LAN 面）**各自**至少一处发射。
 //    只数总次数不够：两处都写在同一个泵里，总数照样是 2，而另一个平面就是 M4e 那种漏法。
 // ④ platform.rs 的桌面 `autostart_enabled` / `autostart_apply` 必须各自调 `is_enabled(`——
@@ -419,32 +423,37 @@ export function judgeDesktopResidency(input) {
     }
   }
 
-  // —— ② platform.rs：桌面 notify_new_message 是真发射，不是空 stub ——
+  // —— ② platform.rs：macOS 那发 notify_new_message 是真发射、且**不经插件那发阻塞 spawn ——
   const plat = need('platform.rs');
   if (plat) {
     const declsOf = decls(plat, 'notify_new_message');
-    if (declsOf.length < 2) {
-      fails.push(`platform.rs 里 notify_new_message 只有 ${declsOf.length} 个声明：期望 android 与桌面各一条（cfg 两分支）`);
+    // 三条 cfg 腿：android 走 Kotlin、macOS 走 notify_rust 的 async 投递、其余桌面走插件
+    // （notify-rust 只在 macos 目标段里，Cargo.toml 那条纪律由 ⑦ 与 notify_backend.rs 钉）。
+    // 少一条就是某个平台的收件从此没有发射面——而三条腿各自只被自己那条编译链编到，漏了不报错。
+    if (declsOf.length < 3) {
+      fails.push(`platform.rs 里 notify_new_message 只有 ${declsOf.length} 个声明：期望 android / macOS / 其余桌面各一条（三条 cfg 腿）`);
     }
-    const desktop = declsOf.find((x) => x.attrs.includes(DESKTOP_CFG));
+    const desktop = declsOf.find((x) => x.attrs.includes(MACOS_CFG));
     const android = declsOf.find((x) => x.attrs.includes(ANDROID_CFG));
     if (!desktop) {
-      fails.push('platform.rs 里没有带 `#[cfg(not(target_os = "android"))]` 的 notify_new_message——桌面发射点不存在');
+      fails.push('platform.rs 里没有带 `#[cfg(target_os = "macos")]` 的 notify_new_message——macOS 发射点不存在（本仓唯一的桌面产物就是它）');
     } else {
       const line = lineOf(plat.raw, desktop.offset);
       if (!desktop.body.trim()) {
-        fails.push(`platform.rs:${line} 桌面 notify_new_message 还是空 stub：收件发不出通知`);
+        fails.push(`platform.rs:${line} macOS notify_new_message 还是空 stub：收件发不出通知`);
       } else {
         const missing = [];
         if (!desktop.body.includes('notify_copy')) missing.push('`desktop::notify_copy`（文案单源）');
-        if (!desktop.body.includes('notification()')) missing.push('`notification()`（插件 API）');
-        if (!desktop.body.includes('.show()')) missing.push('`.show()`');
-        if (desktop.body.includes('run_mobile_plugin')) {
-          fails.push(`platform.rs:${line} 桌面实现里出现 run_mobile_plugin——桌面没有 Kotlin，这一发永远不回来`);
-        }
-        if (missing.length) fails.push(`platform.rs:${line} 桌面 notify_new_message 缺：${missing.join('、')}`);
-        else readings.push(`platform.rs:${line} 桌面 notify_new_message 走 notify_copy + notification().show()`);
+        if (!desktop.body.includes('show_async')) missing.push('`show_async`（不阻塞的投递）');
+        if (desktop.body.includes('notification(')) missing.push('macOS 这一发不许叫插件的 `notification()`（它在 desktop.rs:437 自己 spawn，投递于是阻塞跑在 worker 线程上，见 M4i §37.5）');
+        if (missing.length) fails.push(`platform.rs:${line} macOS notify_new_message 缺：${missing.join('、')}`);
+        else readings.push(`platform.rs:${line} macOS notify_new_message 走 notify_copy + show_async（不经插件）`);
       }
+    }
+    // Kotlin 只存在于 android 那条链上：任何一条桌面腿里出现 run_mobile_plugin 都是「永远不回来」那一发
+    const mobile = declsOf.filter((x) => !x.attrs.includes(ANDROID_CFG) && x.body.includes('run_mobile_plugin'));
+    if (mobile.length) {
+      fails.push(`platform.rs:${mobile.map((x) => lineOf(plat.raw, x.offset)).join('、')} 的桌面实现里出现 run_mobile_plugin——桌面没有 Kotlin，这一发永远不回来`);
     }
     if (!android) {
       fails.push('platform.rs 里没有带 `#[cfg(target_os = "android")]` 的 notify_new_message：Android 那条通知路被改没了？');

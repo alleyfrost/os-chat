@@ -186,7 +186,12 @@ fn only_the_upstream_off_pins_block_that_warn() {
 }
 
 /// 在真实源码里找那一行发射，返回它用的 `tracing::` 宏名。
-/// 判红口径与本文件其余门一致：**锚点找不到就判红**，读不到文件、一行不匹配、匹配到多行都算红。
+/// 判红口径与本文件其余门一致：**锚点找不到就判红**，读不到文件、一行不匹配都算红。
+///
+/// 命中**多行**时不再直接红，改为判「这些行是不是同一档」——因为一条 marker 可以合法地长在
+/// 几枚 cfg 双胞胎里（`platform.rs` 的桌面通知从 M4i §37.9(b) 起有 macOS 与其余桌面两条腿，
+/// 各自一发，编译期只有一具在场）。本门要的是**档位**这一枚读数，不是发射点唯一性：
+/// 两条腿漂到不同档、或一起漂离 fixture 那一档，这条照样红。
 fn emit_level(rel: &str, marker: &str) -> &'static str {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
     let src = std::fs::read_to_string(&path)
@@ -201,12 +206,24 @@ fn emit_level(rel: &str, marker: &str) -> &'static str {
         })
         .collect();
     assert!(
-        hits.len() == 1,
-        "`{marker}` 在 {} 里匹配到 {} 行带 `tracing::` 宏的发射，本门要的是**一发实发**：{hits:?}",
+        !hits.is_empty(),
+        "`{marker}` 在 {} 里没有一行带 `tracing::` 宏的发射——锚点没了，本门失去判据对象",
+        path.display(),
+    );
+    let uniq: Vec<&'static str> = {
+        let mut v = hits.clone();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    assert!(
+        uniq.len() == 1,
+        "`{marker}` 在 {} 里匹配到 {hits:?} 共 {} 行发射、档位不唯一——cfg 双胞胎各写一档的话，\
+         本门那句「档位」就没有答案了",
         path.display(),
         hits.len(),
     );
-    hits[0]
+    uniq[0]
 }
 
 #[test]
