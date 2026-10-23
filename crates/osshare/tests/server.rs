@@ -893,12 +893,18 @@ use std::sync::atomic::AtomicUsize;
 /// `skip` 放行前 `skip` 帧 Ack：文本臂/握手拒绝只有一帧，取 0；文件臂有两帧（握手 ack1 与末帧），
 /// 取 1——ack1 写不出去就没有传输，能挂住的只有「干完活之后那一帧」。计数在**每个连接**的包装里，
 /// 只在闸开着时才计数（放行第 9 条时闸已关，不受历史影响）。
+///
+/// `reason_tx`：挂起那一瞬把**这帧 Ack 的内容**报回测试体（`None` = 解析不出来，测试体据此判红，
+/// 不当静默）。写半挂住之后字节永远不会到对端，线上进不去日志、也读不出终结原因——没有这条通道，
+/// 「8 笔挂住的写」就只是一句假设，三形各自的 token 无从取证。报告排在 `Poll::Pending` 之前发出：
+/// 那一刻正是**调用方还握着 permit**（修之前）/ **格子已经还回去**（修之后）的分界点。
 struct AckStallSwitch {
     inner: BoxedWrite,
     stall: Arc<AtomicBool>,
     parked: Arc<AtomicUsize>,
     skip: usize,
     forwarded: usize,
+    reason_tx: Arc<tokio::sync::mpsc::UnboundedSender<Option<ShareMsg>>>,
 }
 
 impl tokio::io::AsyncWrite for AckStallSwitch {
@@ -913,7 +919,9 @@ impl tokio::io::AsyncWrite for AckStallSwitch {
                 me.forwarded += 1;
             } else {
                 me.parked.fetch_add(1, Ordering::SeqCst);
-                return Poll::Pending;
+                let parsed = serde_json::from_slice::<ShareMsg>(buf).ok();
+                let _ = me.reason_tx.send(parsed);
+                return Poll::Pending; // 不放开闸就永不完成，send_msg 的超时是唯一出口
             }
         }
         Pin::new(&mut me.inner).poll_write(cx, buf)
@@ -931,6 +939,7 @@ struct SwitchListener {
     stall: Arc<AtomicBool>,
     parked: Arc<AtomicUsize>,
     skip: usize,
+    reason_tx: Arc<tokio::sync::mpsc::UnboundedSender<Option<ShareMsg>>>,
 }
 
 #[async_trait]
@@ -945,6 +954,7 @@ impl Listener for SwitchListener {
                 parked: self.parked.clone(),
                 skip: self.skip,
                 forwarded: 0,
+                reason_tx: self.reason_tx.clone(),
             }),
         ))
     }
@@ -956,6 +966,7 @@ struct SwitchTransport {
     stall: Arc<AtomicBool>,
     parked: Arc<AtomicUsize>,
     skip: usize,
+    reason_tx: Arc<tokio::sync::mpsc::UnboundedSender<Option<ShareMsg>>>,
 }
 
 #[async_trait]
@@ -973,6 +984,7 @@ impl Transport for SwitchTransport {
             stall: self.stall.clone(),
             parked: self.parked.clone(),
             skip: self.skip,
+            reason_tx: self.reason_tx.clone(),
         }))
     }
 }
@@ -983,6 +995,7 @@ struct Switched {
     port: u16,
     stall: Arc<AtomicBool>,
     parked: Arc<AtomicUsize>,
+    reason_rx: tokio::sync::mpsc::UnboundedReceiver<Option<ShareMsg>>,
     dir: std::path::PathBuf,
 }
 
@@ -1003,12 +1016,18 @@ async fn switched_node(tag: &str, skip: usize) -> Switched {
     let port = reserve_port();
     let stall = Arc::new(AtomicBool::new(false));
     let parked = Arc::new(AtomicUsize::new(0));
+    // 挂起帧的内容报告：写半一旦挂住，那帧 Ack 永远不到对端，线上没有任何地方留下它。
+    // 报告在返回 Pending 之前发出——「这一格挂的是哪一笔写、带着哪个终结 token」因此是可读的，
+    // 而不是「8 笔挂住的写」的一句假设。
+    let (reason_tx, reason_rx) = tokio::sync::mpsc::unbounded_channel::<Option<ShareMsg>>();
+    let reason_tx = Arc::new(reason_tx);
     let server = ShareServer::start_with(
         Arc::new(SwitchTransport {
             inner: TcpTransport::new(),
             stall: stall.clone(),
             parked: parked.clone(),
             skip,
+            reason_tx,
         }),
         store.clone(),
         port,
@@ -1018,7 +1037,7 @@ async fn switched_node(tag: &str, skip: usize) -> Switched {
         server.wait_ready(Duration::from_secs(5)).await,
         "分享面没 bind 起来（wait_ready 超时）"
     );
-    Switched { store, server, port, stall, parked, dir }
+    Switched { store, server, port, stall, parked, reason_rx, dir }
 }
 
 /// 有界轮询等第 `want` 格真的挂在 Ack 写里（与 `wait_tmp_len` 同族：等可观测状态成立，不抢时序）。
@@ -1165,9 +1184,109 @@ async fn stalled_file_ack_does_not_hold_a_transfer_permit() {
     drop(hold);
 }
 
+/// 文件臂**失败出口**那三笔 Ack（超声明总长、传输中期错序帧、校验失配）：§40 登记的边界——
+/// 它们写在 `receive_file` 里面，permit 要等函数把 Err 交回 `handle_stream` 才还。于是 §39.5
+/// 那一波（对端不收字节）在协议异常路径上照样成立：8 笔失败 Ack 挂满 `WRITE_TIMEOUT`（生产 10 s）
+/// 就等于分享面对真实传输关门 10 s。本条把三形各造若干、合计占满 CAP，再验第 9 条不被闸一挡。
+///
+/// 闸**全程开着**探第 9 条（与上面两条先关闸再探不同）：`skip=1` 放行的是每条连接自己的第一帧
+/// Ack，历史无关。关闸再探会留一个 race——放行那 8 笔的同时格子自己还回来了，第 9 条可能假绿。
+/// 判据要读的是「失败 Ack 还挂着的时候，格子已经不在了」。
+#[tokio::test]
+async fn stalled_failure_acks_do_not_hold_transfer_permits() {
+    const CAP: usize = osshare::wire::MAX_CONCURRENT_TRANSFERS;
+    let mut n = switched_node("srv-permit-filefail", 1).await;
+    n.stall.store(true, Ordering::SeqCst);
+    let good: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    let mut hold: Vec<(BoxedRead, BoxedWrite)> = Vec::new();
+    for i in 0..CAP {
+        let (mut r, mut w) = dial(n.port).await;
+        let id = format!("ff{i}");
+        match i % 3 {
+            // 形一：字节数超出 share-meta 声明的 total_size（声明 2048、实发 4096）
+            0 => {
+                let small = good[..2048].to_vec();
+                let offset = file_handshake(&mut r, &mut w, &id, &small, "f.bin").await;
+                assert_eq!(offset, 0);
+                stream_from(&mut w, &good, offset).await;
+            }
+            // 形二：传输中期来了一个不该来的帧（期望 Bin/End，来了 Hello）
+            1 => {
+                let offset = file_handshake(&mut r, &mut w, &id, &good, "f.bin").await;
+                assert_eq!(offset, 0);
+                osshare::wire::send_bin(&mut w, FAST, &good[..1024]).await.unwrap();
+                write(&mut w, &hello(PROTO_VERSION)).await;
+            }
+            // 形三：长度对、内容坏 → 全量校验失配
+            _ => {
+                let offset = file_handshake(&mut r, &mut w, &id, &good, "f.bin").await;
+                assert_eq!(offset, 0);
+                let mut bad = good.clone();
+                let i = bad.len() - 1;
+                bad[i] = bad[i].wrapping_add(1);
+                stream_from(&mut w, &bad, offset).await;
+            }
+        }
+        hold.push((r, w)); // 不读那帧失败 Ack：开着闸的时候它永远写不出来
+    }
+    wait_parked(&n.parked, CAP).await;
+    assert_eq!(
+        n.store.inbox_list(None, 50, 0).await.unwrap().len(),
+        0,
+        "三形都是终端失败，一格都不该入库"
+    );
+
+    // 挂起那 8 帧的内容读数：写半一旦挂住，字节永远到不了对端，线上没有第二个地方能留下
+    // 终结原因。这里逐帧核对「挂住的确实是失败 Ack、且 token 对得上那一形」——少了这一步，
+    // 「第 9 条没撞 busy」也可能由 8 笔挂住的**别的**写造成，判据就落不到失败出口本身。
+    // `None`（解析不出 ShareMsg）按判红处理，绝不当静默跳过。
+    let mut tokens: Vec<&'static str> = Vec::new();
+    for i in 0..CAP {
+        let msg = tokio::time::timeout(Duration::from_secs(5), n.reason_rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("第 {} 笔挂起帧没有报回内容（桩没挂住预期的失败 Ack）", i + 1))
+            .unwrap_or_else(|| panic!("第 {} 笔：报告通道已关", i + 1));
+        match msg {
+            Some(ShareMsg::Ack { ok, already_had, error }) => {
+                assert!(
+                    !ok && !already_had,
+                    "挂住的应是终结 Ack，实为 ok={ok} already_had={already_had}"
+                );
+                tokens.push(error.map(|t| t.as_str()).unwrap_or("<无理由格>"));
+            }
+            Some(other) => panic!("挂住的帧不是 Ack，实为 {other:?}"),
+            None => panic!("挂起的 Ack 解析不出 ShareMsg（判据落不到协议理由，判红不当跳过）"),
+        }
+    }
+    tokens.sort_unstable();
+    // 三形各占的连接数：i%3==0 超声明总长（3 笔）、i%3==1 传输中期错序帧（3 笔）、
+    // i%3==2 校验失配（2 笔）；前两形落 checksum 的是 3+2=5 笔，错序帧落 send-closed 3 笔。
+    let mut expected = vec!["checksum"; 5];
+    expected.extend(std::iter::repeat_n("send-closed", 3));
+    expected.sort_unstable();
+    assert_eq!(
+        tokens, expected,
+        "挂住的 8 笔 Ack 的终结理由与三形对不上"
+    );
+
+    let (mut r9, mut w9) = dial(n.port).await;
+    write(&mut w9, &hello(PROTO_VERSION)).await;
+    write(&mut w9, &file_meta("ff-ninth", &good, "f.bin")).await;
+    let (ok, had, err) = ack(&mut r9).await;
+    assert_eq!(
+        err,
+        None,
+        "第 9 条撞了闸一（busy）：8 格的失败 Ack 还卡在闸内，一等就是整个 WRITE_TIMEOUT"
+    );
+    assert!(ok && !had, "闸一放行后第 9 条必须正常握手，实为 ok={ok} already_had={had}");
+    drop((r9, w9));
+    drop(hold);
+}
+
 /// 静态判据：`server.rs` 里凡 `drop(permit);` 紧跟在一条**独立的尾段写**语句之后，就是本条
-/// 缺口的复发点。行为测试覆盖三格（文本臂尾帧、握手层拒绝、文件臂末帧）；文件臂在收字节之前
-/// 的几个提前退出（同 id busy、`inbox_has` 报错、已 delivered、缺 sha）够不着真桩，只能这样钉住。
+/// 缺口的复发点。行为测试覆盖四格（文本臂尾帧、握手层拒绝、文件臂末帧、文件臂失败出口的三笔
+/// 终结 Ack）；文件臂在收字节之前的几个提前退出（同 id busy、`inbox_has` 报错、已 delivered、
+/// 缺 sha）够不着真桩，只能这样钉住。
 /// 判据只认「上一行是 `<写>.await;` 一整句」——写完紧接着就 return 的那种形状。以 `{` 收尾的
 /// 写（文件臂 ack1、续传协商的 Resume）不算命中：那两笔的成败决定**要不要接着干活**，
 /// 成功之后才是真传输，格子在那儿仍属于工作本身（纪律见 server.rs 模块头的「permit 的持有范围」）。

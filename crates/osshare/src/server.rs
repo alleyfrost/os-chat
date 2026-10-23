@@ -24,16 +24,18 @@
 //! 「本机停止接收」：一笔 Ack 写挂起占满 `WRITE_TIMEOUT`（生产 10 s），8 格占满就关门。
 //! 仍然决定「要不要接着干活」的写（文件臂的 ack1、协商的 Resume）留在闸内：它们成功之后
 //! 才是真传输，此刻还属于工作本身。
-//! 已知边界（§40 登记）：`receive_file` 里**失败出口**那三笔 Ack（超声明总长、传输中期错序帧、
-//! 校验失配）仍写在闸内——它们由 `?` 直接上抛，本函数的 Err 就是「这次调用结束」的唯一出口，
-//! 要挪出去得先给 Err 带上「该不该回 Ack」的判据。三笔都在协议异常路径上，不是 §39.5 实测
-//! 那一波（正常收件 + 对端不收字节）会走到的分支。
+//! 失败出口（§40 登记、§42 结掉）：`receive_file` 里那三笔终结 Ack（超声明总长、传输中期错序帧、
+//! 校验失配）原先写在闸内，`Err` 又要负责把结果一路交回上层，所以格子要等 `handle_stream` 收到
+//! Err 才还得掉。现在 `Err` 自带「该不该回 Ack」的判据（`FileFailure`），落笔搬到调用方、
+//! 排在 `drop(permit)` 之后——与文本臂、文件臂末帧同一个次序。三笔都在协议异常路径上，
+//! 不是 §39.5 实测那一波（正常收件 + 对端不收字节）会走到的分支。
 //!
 //! 握手层拒绝（finding 1）：首帧不是 Hello、或 ShareMeta 读不出/形状不对时，流仍可写，
 //! 必须给一个终结回答（`Ack{ok:false,error:<token>}` + `Bye`）——误连方（例如控制面拨到
 //! `SHARE_PORT`，`wire.rs` 点名的形态）不该挂到自己的 idle 超时上才知道走错门。
-//! 「失败本身就是读失败」的路径（传输中期断流/错序）不补写：对端已经不在了，只关流，
-//! 但终端原因一律 warn 起跳，不许按 debug 当常态。
+//! 「失败本身就是读失败」的路径（传输中期断流、`recv_frame` 自己报错）不补写：对端已经不在了，
+//! 只关流——但来了一个**位置不对的帧**是另一回事，那时流仍可写，回一帧终结 Ack。
+//! 终端原因一律 warn 起跳，不许按 debug 当常态。
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -467,7 +469,7 @@ impl ShareServer {
                     }
                 };
                 let out = self
-                    .receive_file(&mut r, &mut w, &id, &name, &hostname, &display, &want, want_size, offset, offset == 0)
+                    .receive_file(&mut r, &id, &name, &hostname, &display, &want, want_size, offset, offset == 0)
                     .await;
                 // §39.5 的文件臂：与文本臂同一个次序——入库即事实，先发布事件、把格子还回去，
                 // 再写那帧尽力而为的末帧 Ack。反过来做等于让「对端不收字节」这个纯网络尾段
@@ -477,9 +479,15 @@ impl ShareServer {
                         self.publish_new(&id, "file", &hostname, &display, size, Some(path));
                         inserted
                     }
-                    Err(e) => {
-                        tracing::warn!("share transfer {id}: {e}: {}", e.detail);
+                    Err(f) => {
+                        tracing::warn!("share transfer {id}: {}: {}", f.err, f.err.detail);
+                        // 失败出口走同一条纪律（§40 登记、本节结掉）：本次调用的结果在 `Err`
+                        // 交回来的那一刻已经定了，剩下那帧终结 Ack 是尽力而为的尾段写——先还格子，
+                        // 再落笔。写失败不再上抛，也不换日志：终端原因永远是那个协议 token。
                         drop(permit);
+                        if let Some(token) = f.ack {
+                            let _ = self.ack(&mut w, false, false, Some(token)).await;
+                        }
                         return;
                     }
                 };
@@ -588,13 +596,13 @@ impl ShareServer {
     /// BIN 流收完 → 全量 sha256 校验 → tmp rename 进 blobs → 入库。
     /// 失配：删 tmp + Ack{checksum}；idle 超时：tmp 原地保留（续传素材）。
     /// 成功返回 `(size, blob 路径, 是不是新入库)`：末帧 Ack **不在这里写**，交回调用方在
-    /// `publish_new` + `drop(permit)` 之后落笔（§39.5 的文件臂那一半）。本函数内部的 Ack
-    /// 只出现在「写完就返回 Err」的失败出口——那几笔仍留在闸内，见模块头的边界说明。
+    /// `publish_new` + `drop(permit)` 之后落笔（§39.5 的文件臂那一半）。失败也一样：`Err` 带的是
+    /// 「该不该补那帧终结 Ack」的判据，落笔同样搬到调用方、排在 `drop(permit)` 之后——本函数
+    /// 一个字节都不往 `w` 上写，签名里因此没有写半。
     #[allow(clippy::too_many_arguments)]
     async fn receive_file(
         &self,
         r: &mut BoxedRead,
-        w: &mut BoxedWrite,
         id: &str,
         name: &str,
         from: &str,
@@ -603,7 +611,7 @@ impl ShareServer {
         want_size: u64,
         offset: u64,
         fresh: bool,
-    ) -> Result<(i64, String, bool), ShareError> {
+    ) -> Result<(i64, String, bool), FileFailure> {
         // finding 6：fresh 分支落盘走 Store::new_tmp——doc 上写明的就是这个「先写 tmp →
         // 全量 hash 通过 → rename 进 blobs」的接缝，它负责 create_dir_all(tmp/) 与 truncate
         // 同 id 残留；原实现手搓 File::create，实际依赖 Store::open 预建过 tmp/。
@@ -641,7 +649,7 @@ impl ShareServer {
             // 取代原 debug_assert_eq!(prefix.len(), offset)（release 下等于不设防）：实际
             // 读到的长度必须等于协商的 offset，短了就报 storage token，绝不拿残缺前缀继续校验。
             if hashed != offset {
-                return Err(ShareError::storage(format!("tmp prefix short: {hashed} < {offset}")));
+                return Err(ShareError::storage(format!("tmp prefix short: {hashed} < {offset}")).into());
             }
         }
         let mut received = offset;
@@ -652,8 +660,10 @@ impl ShareServer {
                     if received > want_size {
                         // 超出声明总长：立刻判失配，绝不写进 tmp（防止磁盘浪费与错位）
                         let _ = std::fs::remove_file(&tmp);
-                        self.ack(w, false, false, Some(ShareToken::Checksum)).await?;
-                        return Err(ShareError::token(ShareToken::Checksum, "stream over total_size"));
+                        return Err(FileFailure {
+                            err: ShareError::token(ShareToken::Checksum, "stream over total_size"),
+                            ack: Some(ShareToken::Checksum),
+                        });
                     }
                     hasher.update(&chunk);
                     std::io::Write::write_all(&mut file, &chunk)
@@ -662,16 +672,21 @@ impl ShareServer {
                 Some(ShareFrame::Msg(ShareMsg::End)) => break,
                 Some(other) => {
                     // 传输中期的协议错是终端原因，不按 debug 当常态记（finding 1 附带要求）；
-                    // 处置不变：删 tmp、尽力回 Ack，写失败就让连接结束。
+                    // 处置不变：删 tmp、回一帧终结 Ack。落笔不在这里（§42）——本函数没有写半，
+                    // token 交给调用方在 `drop(permit)` 之后尽力而为地写。
                     tracing::warn!("share unexpected frame mid-transfer: {}", frame_tag(&other));
                     let _ = std::fs::remove_file(&tmp);
-                    self.ack(w, false, false, Some(ShareToken::SendClosed)).await?;
-                    return Err(ShareError::token(ShareToken::SendClosed, "frame out of order"));
+                    return Err(FileFailure {
+                        err: ShareError::token(ShareToken::SendClosed, "frame out of order"),
+                        ack: Some(ShareToken::SendClosed),
+                    });
                 }
                 None => {
                     // 干净 EOF：本传中断，tmp 保留供续传，不发 Ack（对端已收不到）
                     tracing::warn!("share stream ended mid-transfer, tmp kept for resume");
-                    return Err(ShareError::token(ShareToken::SendClosed, "stream ended mid-transfer"));
+                    return Err(
+                        ShareError::token(ShareToken::SendClosed, "stream ended mid-transfer").into()
+                    );
                 }
             }
         }
@@ -680,11 +695,13 @@ impl ShareServer {
         let got = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
         if got != want_sha || received != want_size {
             let _ = std::fs::remove_file(&tmp);
-            self.ack(w, false, false, Some(ShareToken::Checksum)).await?;
-            return Err(ShareError::token(
-                ShareToken::Checksum,
-                format!("sha {got} != {want_sha} (size {received}/{want_size})"),
-            ));
+            return Err(FileFailure {
+                err: ShareError::token(
+                    ShareToken::Checksum,
+                    format!("sha {got} != {want_sha} (size {received}/{want_size})"),
+                ),
+                ack: Some(ShareToken::Checksum),
+            });
         }
         let blob = self.store.blob_path(id, name)?;
         if let Some(parent) = blob.parent() {
@@ -699,7 +716,7 @@ impl ShareServer {
         // 才是下一轮对账要处理的孤儿。
         if let Err(e) = crate::durability::sync_dir_of(&blob) {
             let _ = std::fs::remove_file(&blob);
-            return Err(ShareError::io(e.kind(), e.to_string()));
+            return Err(ShareError::io(e.kind(), e.to_string()).into());
         }
         let path = blob.to_string_lossy().to_string();
         let inserted = self
@@ -720,6 +737,22 @@ impl ShareServer {
         // 「写 Ack」才返回——那 10 秒同时压住前端显示（F-8 同形）和 8 格 permit 之一。
         // 现在把 `inserted` 交回调用方，由它按同一个次序收尾。
         Ok((received as i64, path, inserted))
+    }
+}
+
+/// `receive_file` 的失败出口。`err` 是要交回上层的错误本身，`ack` 是「该不该给对端补一帧
+/// 终结 Ack、补哪枚 token」的判据——原先这两件事捆在同一个 `Err(ShareError)` 里，写 Ack 又排在
+/// `?` 前面，格子只能等错误穿过 `handle_stream` 才还得掉（§40 登记的那条边界）。
+/// 现在落笔搬到调用方、排在 `drop(permit)` 之后；`None` 表示此刻没有可写的 Ack（对端已收不到、
+/// 或本来就是本机存储错），保持原「不补写」的处置不变。
+struct FileFailure {
+    err: ShareError,
+    ack: Option<ShareToken>,
+}
+
+impl From<ShareError> for FileFailure {
+    fn from(err: ShareError) -> Self {
+        Self { err, ack: None }
     }
 }
 

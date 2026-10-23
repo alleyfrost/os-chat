@@ -4982,7 +4982,7 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 * 十发（CDP ~0.34 s 间隔，全部 `CLICKED`；`/tmp/m5d_burst.mjs` 前缀 `m5d`）：commit **10** 枚落在 06:53:51.566–06:53:54.636（本地 14:53:51–54），**首末跨度 3.071 s**；加控制那一发共 **11** 枚。§39.5 旧读数 = 同一对机器、修法前：**只入库 8 枚**，第 9/10 枚落在 **+30.666 / +32.665 s**（`Busy` 非终态 + `BACKOFF_BASE_SECS=30`）。⇒ 本轮 **10/10 全入库、跨度就是点击跨度**。
 * `already in flight, busy` **0** 命中；活对照 = 该谓词在**跑着的那份二进制**里 `strings -a | grep -c "already in flight, busy"` = **1**（[crates/osshare/src/server.rs:349](../../crates/osshare/src/server.rs) 与 :398 那句 ASCII）。文本臂那行 `drop(permit)` 现在确在 `self.ack` 之前：server.rs:390 之于 :391。
 * `share ack tail` **0** 命中——这一枚**不是**「修好了」的证据，而是「跑不到」：它是**文件臂**末帧 Ack 失败的 WARN（server.rs:493），本轮 11 发**全是 `kind=text`**（`grep -o 'kind=[a-z]*'` = text **11**、file **0**）。⇒ 文件臂那一格本轮**未判**；`strings` 里那句 = **1**（同样的 ASCII 活对照法）。
-* 闸内边界复量（读码，本节不改）：`receive_file` 的**失败出口**那三笔 Ack（超声明总长 :655、中期错序帧 :668、校验失配 :683）仍写在闸内——permit 只在 `receive_file` 返回后的 :482 / :486 才 drop，模块头 [crates/osshare/src/server.rs:27-30](../../crates/osshare/src/server.rs) 已把这条登记在案。⇒ 本格的「还清」只覆盖**正常出口**，不许读成「文件臂所有出口都不占格子」。§39.5 那两处必须尊重的注释形状不变：F-8 那段现在在 :380-382、本轮新加的「第二半」在 :386-389、finding 2 那两道独立闸的注释在 :341 与 :394-395（行号按 68b4d9d 之后现读，落笔前逐条 `grep -n` 复量过——上一档写过的那组已漂）。
+* 闸内边界复量（读码，本节不改）：`receive_file` 的**失败出口**那三笔 Ack（超声明总长 :655、中期错序帧 :668、校验失配 :683）仍写在闸内——permit 只在 `receive_file` 返回后的 :482 / :486 才 drop，模块头 [crates/osshare/src/server.rs:27-30](../../crates/osshare/src/server.rs) 已把这条登记在案。【§42 结掉：这一形后来由**行为测试**判掉——`receive_file` 不再有任何写半，`Err` 自带 `FileFailure{err, ack}`，落笔搬到调用方、排在 `drop(permit)` 之后（server.rs:482-492）。上面那三个行号（:655 / :668 / :683）与「返回后的 :482 / :486」都是 68b4d9d 的旧位，现读见 42.3；原句「仍写在闸内」记的是当时的事实，不改。】⇒ 本格的「还清」只覆盖**正常出口**，不许读成「文件臂所有出口都不占格子」。§39.5 那两处必须尊重的注释形状不变：F-8 那段现在在 :380-382、本轮新加的「第二半」在 :386-389、finding 2 那两道独立闸的注释在 :341 与 :394-395（行号按 68b4d9d 之后现读，落笔前逐条 `grep -n` 复量过——上一档写过的那组已漂）。
 
 ### 40.5 `write-timeout` 那一腿**没结**：同车只省一次重编，没混判据
 
@@ -5082,3 +5082,57 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 **卫生**：档内不写设备序列号、局域网私有 IP（好友表那条只写「昨日值、与今晚不同」，一个字节没抄）、`lan-…` 完整号（只写 `lan-*` 这一族）、`meta_json` / `blob_path` / `device_token` / 匹配码原文、devtools 的 pid；正文只抄**我自己造的哨兵**（`m4i-*`、`m5e-fold-d1`），用户消息一条没读没打印；AX 全程 `AXFrontmost` / `AXPress` / `AXFocused` / 真键注入，**没有** `m4i_click` 那类会 activate 的探针、**没有** System Events；手机侧只用 CDP 读，没有点用户的东西。
 **门**：本档只动台账 ⇒ 不复量门。
 **下一档**：41.7 那两截（换一对只走局域网、不同圈的设备；或给 LAN 面留一个不依赖动作条的出口）；**文件臂那一格**（40.4 只判了文本臂，`share ack tail` 与那三笔闸内 Ack 都要一发**文件**才跑得到）；`write-timeout` 写那一腿（落它 = 又一次重编）；没变的那几条照旧（U105 半截、U137、「有声」、#352 那只眼睛、39.5 节流要不要露到界面）。
+
+## 42. 文件臂**失败出口**那三笔终结 Ack 搬出闸内：40.4 登记的那条边界就地结掉；这一形静态判据结构上看不见，判据只能落成行为测试 · 2026-10-23 18:0x–18:2x
+
+### 42.0 本节判了什么、没判什么
+
+* 判的是**源码 + 测试面**那一格：40.4 结尾登记「`receive_file` 的失败出口那三笔 Ack 仍写在闸内」——这个形状在代码里已不成立，并由一条新行为测试钉住复发点。
+* **没判载体**：五步门的第 ⑤ 步只编译、不重打包 ⇒ 修法**未进产物**。18:2x 现读跑着的仍只有 release 那具 **57599**（`lstart Fri Oct 23 15:24:23`、`pgrep -fl oschat` 只回这一条），里面那三笔还是 68b4d9d 的闸内形状。⇒ `share ack tail` 那一格与「文件臂真机那一格」照旧**未判**，41.8 下一档那句一字不改。
+* **本档的重编额度（按产物类型各一次）还没动用**——这一形要进产物就用它；但载体那一格同时欠一台接上的手机与一次「先问」的换载体，两样都不在本节手里。
+* **没结 40.5**：本轮动的是「格子什么时候还」，不是「那笔写为什么会挂」。40.5 原句（含「本节不许被读成『write-timeout 修了』」）一字未动。
+
+### 42.1 取证面：给桩加一条报告通道——挂起那帧 Ack 的内容原本无处可读
+
+判据要读的是「那 8 笔挂住的写**确实是失败 Ack、且 token 对得上哪一形**」。缺这一步，「第 9 条没撞 busy」也可能由 8 笔挂住的**别的**写造成，判据落不到失败出口本身。而挂起 = `Poll::Pending` 且**不注册 waker**，字节永远出不了本机 ⇒ 线上没有第二个地方留下终结原因（release 载体 `RUST_LOG=` 空、stderr `/dev/null` 那具面帮不上——那是载体，不是这条回环测试）。
+
+* 加一路 `tokio::sync::mpsc::UnboundedSender<Option<ShareMsg>>`：桩在 park **之前**把这帧 `serde_json::from_slice` 后发回测试体。接线：[crates/osshare/tests/server.rs:907](../../crates/osshare/tests/server.rs) 字段、:921-923 park 分支、:942 / :969 / :998（`Switched.reason_rx`）、:1022-1023 建、:1040 出界。**只挂在 accept 侧 writer，产品代码没为测试开过口子。**
+* 判红口径四条，全部 panic，不许当静默跳过：超时没报回 :1247、通道已关 :1248、来的不是 Ack :1257、报回来解析不出 `ShareMsg` :1258（= 那个 `None`）。
+
+### 42.2 RED → GREEN，加两次证伪（判据自己得能红）
+
+* **RED**（落码前那一发，本档内取、mtime 已不可 pin）：新用例在第 9 条握手处判红——`assert_eq!(err, None)` 得 `left: Some(Busy)`，耗时 **0.06 s** 而不是 10 s：格子还卡在闸内，闸一（同 id busy）直接回绝。这正是要治的形状。
+* **GREEN**（18:2x 现读，逐条 `--exact` 单跑）：`stalled_failure_acks_do_not_hold_transfer_permits` **1 passed / 0.05 s**；同组两兄弟 `stalled_file_ack_…` **0.11 s**、`stalled_text_ack_…` **0.04 s**，`stalled_handshake_reject_…` 在整组里绿（`tests/server.rs` 24 项 **0 失败**、0.91 s）。
+* 用例锚点：[crates/osshare/tests/server.rs:1196](../../crates/osshare/tests/server.rs) 函数、:1197 `CAP = MAX_CONCURRENT_TRANSFERS`、:1198 `switched_node("srv-permit-filefail", 1)`、:1202-1231 三形按 `i % 3` 造满 CAP、:1232 `wait_parked`、:1233-1237 入库 **0** 判据、:1243-1270 八帧内容核对 + token 多重集、:1272-1281 第 9 条探针（闸**全程开着**——`skip=1` 放行的是每条连接自己的第一帧、历史无关，先关闸再探会留 race：那 8 笔放行的同时格子自己还回来了，第 9 条可能假绿）。
+* **证伪①**：把 server.rs:680 那枚 ack token 从 `SendClosed` 翻成 `Checksum` ⇒ tests:1267 判红，`left` = **8 枚 `checksum`**、`right` = `checksum`×5 + `send-closed`×3（三形各占 3 / 3 / 2 笔，:1262-1263 写明）。⇒ 多重集那条真在数 token。
+* **证伪②**：把调用方 `Err(f)` 臂的 `drop(permit)`（server.rs:487）搬到那笔 ack 写（:489）之后 ⇒ tests:1276 判红回 `Some(Busy)`。⇒ busy 那条真在测格子什么时候还。
+* 两发的临时改动都已还原；还原后 18:2x 复量：`cargo test -p osshare` **120 passed / 0 failed**、`cargo clippy --workspace --all-targets` warning+error **0** 条。
+
+### 42.3 落码形状：`Err` 自己带「该不该回 Ack」的判据
+
+* [crates/osshare/src/server.rs:748-757](../../crates/osshare/src/server.rs) 新增 `struct FileFailure { err: ShareError, ack: Option<ShareToken> }` + `impl From<ShareError>`（ack 一律 `None`）。**有了这条 `From`，`receive_file` 里原先那些 `.map_err(|e| ShareError::io(…))?` 站点一行没动**——只有六处显式 `return Err(…)` 需要表态：:652（tmp 前缀短 → `None`）、:663-666（超声明总长 → `Some(Checksum)`）、:679-682（中期错序帧 → `Some(SendClosed)`）、:687-689（干净 EOF、对端已收不到 → `None`）、:698-704（全量校验失配 → `Some(Checksum)`）、:719（落盘 IO 错 → `None`）。
+* `receive_file` 签名 :603-614 去掉写半、返回 `Result<(i64, String, bool), FileFailure>`；调用方 `Err(f)` 臂 :482-492 的次序 = **warn（:483）→ `drop(permit)`（:487）→ 尽力而为的 ack（:489）→ `return`（:491）**，与文本臂、文件臂末帧同一条纪律。写失败不再上抛、也不换日志级别：终端原因永远是那个协议 token。
+* 未走的几条（先否后落，不是失败）：park 时丢掉客户端读半 ⇒ 挂起的写会以 BrokenPipe 醒来、原先那个 `.await?` 反而**放掉**格子，判据假绿；`parking_lot` 不在依赖树；信号量没有 `try_acquire` / `available_permits` 这类访问器；为「超声明总长」新增一枚 `ShareToken` 要动 spec §9 + error.rs 文案表 + `outbox::classify_token` + 三处测试清单——本轮判的是格子不是文案，不付这笔代价。
+
+### 42.4 两处就地更正（原句留在 git 里，本节只改注释与台账指针）
+
+* 模块头 [crates/osshare/src/server.rs:27-31](../../crates/osshare/src/server.rs)：§40 登记那条边界改写成「§40 登记、§42 结掉」的过去式，写清原先为什么必须等 `handle_stream` 收到 `Err` 才还格子，并注明这三笔都在协议异常路径上——不是 39.5 实测那一波（正常收件 + 对端不收字节）会走到的分支。
+* 同段 finding 1 的**假话半句**（:36-37）：原句读起来像「所有失败路径都不补写」，但 :679 那一形（来了位置不对的帧）流仍可写、必须回一帧终结 Ack。已就地补成「只关流——但来了一个**位置不对的帧**是另一回事，那时流仍可写，回一帧终结 Ack。」
+* 文档口径复量（不新改）：:596-601 那五行合读不假——:597 说的是**处置结果**（删 tmp + 回 `checksum`），:598-601 紧接着写明落笔位置与「签名里因此没有写半」。
+* 台账侧：40.4 那条边界句句尾插了一段【§42 结掉】，原句一字未动、不加行。
+
+### 42.5 门读数（本节落码 ⇒ 门要复量）
+
+`bash scripts/m5/lan_e2e.sh` **exit 0**、末行「M5 LAN_E2E PASS: 五步全绿」（log :1135），落盘 `/tmp/m5f_lan_e2e.log`（mtime 18:15）：
+
+* ① `cargo test --workspace`：`test result: ok.` 行 **38** 条、passed **加总 373**、failed **0**（本次用 awk 逐行加总复量，没抄上一档的数）。
+* ② `node --test`：`ℹ tests 392` / `ℹ pass 392` / `ℹ fail 0`（log :1036-1039）。③ vite build：`index-*.js 123.85 kB`、`index-*.css 16.19 kB`。④ `GZIP_TOTAL=47315` < 204800 ⇒ `UI BUDGET PASS`（log :1065-1066）。⑤ release 构建（`custom-protocol`）：`Compiling osshare`（log :1131）→ `Finished release profile … in 3m 30s`（:1133）——**⑤ 是编译门，不重打包**，见 42.0 第二条。
+* 门跑完之后只剩一条**纯注释**改动（:27 与 :675 的段号 §41→§42，行为无关）。改后 18:2x 复量：osshare **120 passed / 0 failed**、workspace clippy `--all-targets` **0** 条。
+* 没跑 `cargo fmt --all`：仓里几十个文件本来就不是 rustfmt 形状，`--all` 会重排全仓、把自家门判红（坑单那条）。
+
+### 42.6 此刻 / 卫生 / 门 / 下一档
+
+**此刻（18:2x 现读）**：桌面一具 **57599**（默认 filter、15:24:23 起，`pgrep -fl oschat` 只回这一条）——本节**没起第二具、也没停这一具**（换载体 = 先问那一类，本轮没发生）；`adb devices -l` 的「List of devices attached」下面 **0 行** ⇒ 没有设备接上，载体面读不了；`/Applications/oschat.app`（10-20 旧产物）没起。工作树：`crates/osshare/src/server.rs` **782** 行、`crates/osshare/tests/server.rs` **1351** 行，`git diff --stat` = **182 insertions / 30 deletions**（HEAD `eb0d8b3`）。
+**卫生**：本节没有新的设备/网络读数要挡——桩里的 id 全是测试自造标签（`pf*`、`ff*`、`srv-permit-*`），内容是 `i % 251` 造的 4096 B 伪随机字节；一个真实 share uuid、一枚 IP、一个圈子名、一条正文都没进档，`device_token` / `meta_json` / 匹配码一列没碰；没用 System Events、没有会 activate 的点击探针。落盘：`/tmp/m5f_lan_e2e.log`；证伪两发的临时备份 `/tmp/m5f_server.keep` 已在还原后删除。
+**门**：本节落码 ⇒ 门读数在 42.5，**不是**「只动台账」。
+**下一档**：① 用本档**未动用**的重编额度把这一形带进产物（按产物类型各一次：桌面 `.app` / debug APK / release APK），之后才有 `share ack tail` 与文件臂真机那一格可判；② `write-timeout` 那笔写本身仍未结（40.5 原句不动；候选仍是「Ack 走一条不等完成信号的写」或把 `WRITE_TIMEOUT` 与 keep-alive 语义拆开——落它 = 又一次重编）；③ 41.7 那两截照旧（换一对只走局域网、不同圈的设备；或给 LAN 面留一个不依赖动作条的出口）；④ 没变的那几条照旧（U105 半截、U137、「有声」、#352 那只眼睛、39.5 节流要不要露到界面）。
