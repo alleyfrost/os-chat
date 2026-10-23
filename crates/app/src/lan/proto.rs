@@ -13,10 +13,33 @@ const MAX_FRAME: usize = 64 * 1024;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum LanFrame {
-    Ping { v: u8, host: String, disp: String },
-    Pong { v: u8, host: String, disp: String, ip: String, tcp: u16 },
+    /// M5d：`chost` = 发方在**圈子面**的主机名（`dev-N`），跨平面合并的键。三帧共用同一口径：
+    /// `None`（未入圈 / 旧版本）不上线，`Some` 逐字上线。它是广播腿每轮都要发的字段，
+    /// 所以比 U141 多一条 `skip_serializing_if`——没入圈的机器不该为这个键白占字节。
+    Ping {
+        v: u8,
+        host: String,
+        disp: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chost: Option<String>,
+    },
+    Pong {
+        v: u8,
+        host: String,
+        disp: String,
+        ip: String,
+        tcp: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chost: Option<String>,
+    },
     Bye { v: u8, host: String },
-    Hello { v: u8, host: String, disp: String },
+    Hello {
+        v: u8,
+        host: String,
+        disp: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chost: Option<String>,
+    },
     /// kind: "text"（body 必 Some）| "file"（name/size 必给，body 为 None，字节随后走裸流）
     ///
     /// `sha256`（U141）：文件字节体的**声明摘要**——发送侧读一遍源文件算出来，先于字节到达，
@@ -124,7 +147,7 @@ mod tests {
 
     #[test]
     fn udp_roundtrip_and_bad_frames_none() {
-        let f = LanFrame::Ping { v: PROTO_V1, host: "dev-1".into(), disp: "MBA".into() };
+        let f = LanFrame::Ping { v: PROTO_V1, host: "dev-1".into(), disp: "MBA".into(), chost: None };
         assert_eq!(udp_decode(&udp_encode(&f)), Some(f));
         assert_eq!(udp_decode(b"not json"), None);
         assert_eq!(udp_decode(b"{}"), None, "缺字段");
@@ -268,5 +291,61 @@ mod tests {
             udp_decode(br#"{"t":"ack","v":1,"id":"x4","ok":true}"#),
             Some(LanFrame::Ack { ok: true, why: None, .. })
         ));
+    }
+
+    /// M5d 钉（codec 面）：身份三帧各带一个**可选**的圈子主机名格 `chost`——它是跨平面合并的键。
+    /// 口径与 U141/U145 同一条：字段在末尾 + `#[serde(default)]`，旧对端的 ping/pong/hello
+    /// 没有这一格必须解成 `None`（`None` = 这一发不合并，退回今天那两个节点；判坏则等于把
+    /// 「对面版本旧」变成「对面消失了」，那是回归）。
+    /// 用 `Option<String>` 而不是空串：空串要再解释一次「未入圈」还是「旧版本」，而这两件都不是键。
+    #[test]
+    fn identity_frames_carry_optional_circle_host() {
+        for old in [
+            br#"{"t":"ping","v":1,"host":"lan-a","disp":"A"}"#.as_slice(),
+            br#"{"t":"pong","v":1,"host":"lan-a","disp":"A","ip":"192.0.2.7","tcp":11010}"#.as_slice(),
+            br#"{"t":"hello","v":1,"host":"lan-a","disp":"A"}"#.as_slice(),
+        ] {
+            let f = udp_decode(old).expect("旧形状的三帧照常解得出来");
+            let chost = match f {
+                LanFrame::Ping { chost, .. }
+                | LanFrame::Pong { chost, .. }
+                | LanFrame::Hello { chost, .. } => chost,
+                other => panic!("形状不是三帧之一: {other:?}"),
+            };
+            assert_eq!(chost, None, "旧对端没有 chost 这一格，要解成 None");
+        }
+
+        for f in [
+            LanFrame::Ping { v: PROTO_V1, host: "lan-a".into(), disp: "A".into(), chost: Some("dev-1".into()) },
+            LanFrame::Pong {
+                v: PROTO_V1,
+                host: "lan-a".into(),
+                disp: "A".into(),
+                ip: "192.0.2.7".into(),
+                tcp: 11010,
+                chost: Some("dev-1".into()),
+            },
+            LanFrame::Hello { v: PROTO_V1, host: "lan-a".into(), disp: "A".into(), chost: Some("dev-1".into()) },
+        ] {
+            assert_eq!(udp_decode(&udp_encode(&f)), Some(f.clone()), "{f:?} 要逐字回来");
+        }
+
+        // 线上形状认得出 key（前端与别的取面都按这个字面判存在）
+        let wire = udp_encode(&LanFrame::Ping {
+            v: PROTO_V1,
+            host: "lan-a".into(),
+            disp: "A".into(),
+            chost: Some("dev-1".into()),
+        });
+        let needle = b"\"chost\":\"dev-1\"";
+        assert!(wire.windows(needle.len()).any(|w| w == needle), "线上要带 chost 这个 key");
+        // 未入圈那一发不带键（而不是带 null）：省字节，也让线上形状与旧版本逐字相同
+        let none_wire = udp_encode(&LanFrame::Ping {
+            v: PROTO_V1,
+            host: "lan-a".into(),
+            disp: "A".into(),
+            chost: None,
+        });
+        assert!(!none_wire.windows(5).any(|w| w == b"chost"), "None 不该把这一格写上线");
     }
 }

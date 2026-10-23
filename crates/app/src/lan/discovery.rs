@@ -278,7 +278,7 @@ impl Discovery {
 
     fn ping_frame(&self) -> LanFrame {
         let (host, disp) = lock(&self.identity).clone();
-        LanFrame::Ping { v: PROTO_V1, host, disp }
+        LanFrame::Ping { v: PROTO_V1, host, disp, chost: None }
     }
 
     fn emit_devices(&self, devs: Vec<Device>) {
@@ -329,7 +329,7 @@ async fn listen(this: Arc<Discovery>) {
         };
         let Some(frame) = proto::udp_decode(&buf[..n]) else { continue };
         match frame {
-            LanFrame::Ping { v, host, disp } => {
+            LanFrame::Ping { v, host, disp, chost: _ } => {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
                     continue;
                 }
@@ -355,6 +355,7 @@ async fn listen(this: Arc<Discovery>) {
                     disp: me_disp.clone(),
                     ip,
                     tcp: this.tcp_port,
+                    chost: None,
                 });
                 if let Err(e) = this.udp.send_to(&pong, src).await {
                     tracing::debug!("局域网 pong 应答未成: {e}");
@@ -364,6 +365,7 @@ async fn listen(this: Arc<Discovery>) {
                         v: PROTO_V1,
                         host: me_host,
                         disp: me_disp,
+                        chost: None,
                     });
                     if let Err(e) = this.udp.send_to(&ping, src).await {
                         tracing::debug!("局域网回探 ping 未成: {e}");
@@ -464,6 +466,7 @@ mod tests {
             v: proto::PROTO_V1,
             host: "lan-b".into(),
             disp: "B".into(),
+            chost: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
 
@@ -518,6 +521,7 @@ mod tests {
             v: proto::PROTO_V1,
             host: "x".repeat(KEY_MAX + 1),
             disp: "灌表".into(),
+            chost: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -537,6 +541,7 @@ mod tests {
             v: proto::PROTO_V1,
             host: "lan-a".into(),
             disp: "A".into(),
+            chost: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -560,6 +565,7 @@ mod tests {
             disp: "A".into(),
             ip: "127.0.0.1".into(),
             tcp: 7445,
+            chost: None,
         });
         raw.send_to(&pong, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -588,6 +594,7 @@ mod tests {
             v: proto::PROTO_V1,
             host: "lan-b".into(),
             disp: "B".into(),
+            chost: None,
         });
         raw.send_to(&ping, disc.local_addr()).await.unwrap();
         // 排干 ping 触发的两帧回包（pong + 回探），事件则收 Device(online) 一条
