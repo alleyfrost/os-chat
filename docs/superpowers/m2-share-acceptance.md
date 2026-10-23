@@ -59,17 +59,18 @@ grep -hE '^GATE |^GATES:|^INTEGRATION ' "$CAP"/m2-local-run*.txt
   契约行是 `BLOB <id> <绝对路径>`——第 2 列是 id、**第 3 列才是路径**
   （`crates/osctl/src/share.rs:334-335` 的 `format!("BLOB {id} {}", …)`，模块头 `:17` 与单测 `:531` 钉死该形状）。
   Task 13 的 harness 初版按第 2 列取值，于是 `[ -f "$BLOB_PATH" ]` 拿 id 当路径、恒假，G2/G2rev/G3/G4 的 blob
-  断言从写下起就做不到（`scripts/m2/integration_local.sh:65-69` 订正⑨）。
+  断言从写下起就做不到（`scripts/m2/integration_local.sh:66-70` 订正⑨）。
   ⇒ 本文档 §4 与 §5 里 `shasum -a 256 "$BLOB_PATH"` 的路径必须由 `inbox --path <id>` 的 BLOB 行取第 3 列
   （`awk '{print $3}'`，命令块里已经这么写），不得手填、也不得「看到文件在盘上」就算断言通过。
   手填、或验了「产品面文件确实在盘」就以为断言成立，都会在复跑时造出「产品绿、harness 红」的假阴性。
 - **② `RECV` 行不得在 send 终态之后即时判定。**
-  接收端**先写末帧 Ack 再 `publish_new`**（`scripts/m2/integration_local.sh:55-63` 订正⑧ 记的就是这条竞态；
-  代码面：文本臂 `crates/osshare/src/server.rs:369` ack → `:371` publish_new，
-  文件臂 `:665-669` 成功 ack → 调用方 `:456` 才 publish_new），
+  接收端**当时先写末帧 Ack 再 `publish_new`**（`scripts/m2/integration_local.sh:55-64` 订正⑧ 记的就是这条竞态；
+  代码面文本臂 ack → publish_new、文件臂在 `receive_file` 里写成功 ack 后调用方才 publish_new。
+  F-8 与 §39.5 已把两臂都改成「入库 → 发布 → 还格子 → 尽力而为写 Ack」——顺序翻了，本条判据不变：
+  RECV 落在接收端进程的 stdout 上，与由 Ack 触发的 delivered 之间没有可依赖的序），
   而发送端的 `RESULT/OUT … delivered` 由 Ack 触发 ⇒ **delivered 必然可能早于接收端的 `RECV` 契约行**。
   Task 13 的探针第一版据此误得「RECV 总数=0」，差点把设计内竞态报成第二个缺陷（ledger 记为反向确认）。
-  ⇒ 真脚本用有界等待 `wait_recv_landed`（`integration_local.sh:234`，≤20s 内读到、再留 2s 落定期复核恰 1 行）；
+  ⇒ 真脚本用有界等待 `wait_recv_landed`（`integration_local.sh:239`，≤20s 内读到、再留 2s 落定期复核恰 1 行）；
   手工复跑 §4/§5 时同样要在有界窗内轮询 B 侧 serve 日志直到该 id 的 `RECV` 出现，
   或直接登记「delivered 早于 RECV 是设计内竞态」——不得以一次瞬时读断言它不存在。
 

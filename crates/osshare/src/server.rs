@@ -18,6 +18,17 @@
 //!    outbox 在写超时后重拨时，上一条 server 任务可能还 park 在 `recv_frame` 里等满
 //!    `IDLE_TIMEOUT`，没有这道闸两条连接会互相截断对方的 tmp 槽。
 //!
+//! permit 的持有范围（§39.5）：它买的是**本连接的工作**（该 id 的 store 读、tmp/blob 落盘、
+//! 分片缓冲、入库），不是这条连接的结束。凡「结果已定、后面只剩尽力而为的尾帧写」的退出点，
+//! 一律先 `drop(permit)` 再落笔——反过来等于把「对端不收字节」这个纯网络故障放大成
+//! 「本机停止接收」：一笔 Ack 写挂起占满 `WRITE_TIMEOUT`（生产 10 s），8 格占满就关门。
+//! 仍然决定「要不要接着干活」的写（文件臂的 ack1、协商的 Resume）留在闸内：它们成功之后
+//! 才是真传输，此刻还属于工作本身。
+//! 已知边界（§40 登记）：`receive_file` 里**失败出口**那三笔 Ack（超声明总长、传输中期错序帧、
+//! 校验失配）仍写在闸内——它们由 `?` 直接上抛，本函数的 Err 就是「这次调用结束」的唯一出口，
+//! 要挪出去得先给 Err 带上「该不该回 Ack」的判据。三笔都在协议异常路径上，不是 §39.5 实测
+//! 那一波（正常收件 + 对端不收字节）会走到的分支。
+//!
 //! 握手层拒绝（finding 1）：首帧不是 Hello、或 ShareMeta 读不出/形状不对时，流仍可写，
 //! 必须给一个终结回答（`Ack{ok:false,error:<token>}` + `Bye`）——误连方（例如控制面拨到
 //! `SHARE_PORT`，`wire.rs` 点名的形态）不该挂到自己的 idle 超时上才知道走错门。
@@ -248,8 +259,8 @@ impl ShareServer {
                 };
                 if let Some(token) = reject_token {
                     tracing::warn!("share hello rejected: {}", token.as_str());
-                    self.reject(&mut w, token).await;
                     drop(permit);
+                    self.reject(&mut w, token).await;
                     return;
                 }
                 hostname = h;
@@ -264,21 +275,21 @@ impl ShareServer {
                     "share handshake: first frame is {}, not hello",
                     frame_tag(&other)
                 );
-                self.reject(&mut w, ShareToken::ProtoMismatch).await;
                 drop(permit);
+                self.reject(&mut w, ShareToken::ProtoMismatch).await;
                 return;
             }
             // 干净 EOF：对端多半已经走了，best-effort 写完自然失败（reject 内只记日志）。
             Ok(None) => {
                 tracing::debug!("share handshake: eof before hello");
-                self.reject(&mut w, ShareToken::SendClosed).await;
                 drop(permit);
+                self.reject(&mut w, ShareToken::SendClosed).await;
                 return;
             }
             Err(e) => {
                 tracing::warn!("share handshake: {e}: {}", e.detail);
-                self.reject(&mut w, e.token).await;
                 drop(permit);
+                self.reject(&mut w, e.token).await;
                 return;
             }
         }
@@ -289,20 +300,20 @@ impl ShareServer {
             }
             Ok(Some(other)) => {
                 tracing::warn!("share meta: expected share-meta, got {}", frame_tag(&other));
-                self.reject(&mut w, ShareToken::ProtoMismatch).await;
                 drop(permit);
+                self.reject(&mut w, ShareToken::ProtoMismatch).await;
                 return;
             }
             Ok(None) => {
                 tracing::debug!("share meta: eof before share-meta");
-                self.reject(&mut w, ShareToken::SendClosed).await;
                 drop(permit);
+                self.reject(&mut w, ShareToken::SendClosed).await;
                 return;
             }
             Err(e) => {
                 tracing::warn!("share meta: {e}: {}", e.detail);
-                self.reject(&mut w, e.token).await;
                 drop(permit);
+                self.reject(&mut w, e.token).await;
                 return;
             }
         };
@@ -314,8 +325,8 @@ impl ShareServer {
         // 不入库、不碰任何文件系统路径、不崩。原始 id 只进 tracing（P4）。
         if let Err(e) = Store::check_id(&id) {
             tracing::warn!("share meta id rejected: {e:?}");
-            let _ = self.ack(&mut w, false, false, Some(e.token)).await;
             drop(permit);
+            let _ = self.ack(&mut w, false, false, Some(e.token)).await;
             return;
         }
 
@@ -336,8 +347,8 @@ impl ShareServer {
                 let ack_params = {
                     let Some(_claim) = self.try_claim_id(&id) else {
                         tracing::debug!("share {}: already in flight, busy", id);
-                        let _ = self.ack(&mut w, false, false, Some(ShareToken::Busy)).await;
                         drop(permit);
+                        let _ = self.ack(&mut w, false, false, Some(ShareToken::Busy)).await;
                         return;
                     };
                     // 文本/未知 kind：等 End（协议规定 ShareMeta 后即结束帧）。读失败/错序
@@ -372,8 +383,12 @@ impl ShareServer {
                 if ok && !already_had {
                     self.publish_new(&id, &kind, &hostname, &display, body_len, None);
                 }
-                let _ = self.ack(&mut w, ok, already_had, error).await;
+                // §39.5 同一格的第二半：F-8 治的是「前端等 10s 才见事件」，事件腿不再等 ack；
+                // 但 ack 那笔写原先还**占着 permit**——对端不收字节时一格卡满 `WRITE_TIMEOUT`，
+                // 一波十发的读数就是 8 枚入库、第 9/10 枚撞闸一回 `busy`（非终态）→ +30s 退避重发。
+                // 此刻本连接的工作已经做完（入库即事实），先把格子还回去，再写那帧尽力而为的 Ack。
                 drop(permit);
+                let _ = self.ack(&mut w, ok, already_had, error).await;
             }
             ShareItem::Known(KnownShareItem::File { name, .. }) => {
                 // 闸二（finding 2，与 permit 相互独立的第二道闸）：同一个 id 只许一条连接
@@ -381,8 +396,8 @@ impl ShareServer {
                 // （含 panic 与 stop() 的 abort-drop）。
                 let Some(_claim) = self.try_claim_id(&id) else {
                     tracing::debug!("share {}: already in flight, busy", id);
-                    let _ = self.ack(&mut w, false, false, Some(ShareToken::Busy)).await;
                     drop(permit);
+                    let _ = self.ack(&mut w, false, false, Some(ShareToken::Busy)).await;
                     return;
                 };
                 // finding 5：store 读失败回真实 token（旧 `.unwrap_or(false)` 会把一次
@@ -391,19 +406,19 @@ impl ShareServer {
                     Ok(v) => v,
                     Err(e) => {
                         tracing::warn!("share inbox_has {id}: {e}: {}", e.detail);
-                        let _ = self.ack(&mut w, false, false, Some(e.token)).await;
                         drop(permit);
+                        let _ = self.ack(&mut w, false, false, Some(e.token)).await;
                         return;
                     }
                 };
                 if already {
-                    let _ = self.ack(&mut w, true, true, None).await;
                     drop(permit);
+                    let _ = self.ack(&mut w, true, true, None).await;
                     return; // 已 delivered：不再收字节（spec §4.4）
                 }
                 if sha256.is_none() {
-                    let _ = self.ack(&mut w, false, false, Some(ShareToken::Checksum)).await;
                     drop(permit);
+                    let _ = self.ack(&mut w, false, false, Some(ShareToken::Checksum)).await;
                     return;
                 }
                 let want = sha256.clone().unwrap();
@@ -454,11 +469,29 @@ impl ShareServer {
                 let out = self
                     .receive_file(&mut r, &mut w, &id, &name, &hostname, &display, &want, want_size, offset, offset == 0)
                     .await;
-                match out {
-                    Ok((size, path)) => self.publish_new(&id, "file", &hostname, &display, size, Some(path)),
-                    Err(e) => tracing::warn!("share transfer {id}: {e}: {}", e.detail),
-                }
+                // §39.5 的文件臂：与文本臂同一个次序——入库即事实，先发布事件、把格子还回去，
+                // 再写那帧尽力而为的末帧 Ack。反过来做等于让「对端不收字节」这个纯网络尾段
+                // 同时压住前端显示（F-8 同形）和 8 格 permit 之一整个 `WRITE_TIMEOUT`。
+                let inserted = match out {
+                    Ok((size, path, inserted)) => {
+                        self.publish_new(&id, "file", &hostname, &display, size, Some(path));
+                        inserted
+                    }
+                    Err(e) => {
+                        tracing::warn!("share transfer {id}: {e}: {}", e.detail);
+                        drop(permit);
+                        return;
+                    }
+                };
                 drop(permit);
+                let acked = if inserted {
+                    self.ack(&mut w, true, false, None).await
+                } else {
+                    self.ack(&mut w, true, true, None).await
+                };
+                if let Err(e) = acked {
+                    tracing::warn!("share ack tail {id}: {e}: {}", e.detail);
+                }
             }
         }
     }
@@ -552,8 +585,11 @@ impl ShareServer {
         });
     }
 
-    /// BIN 流收完 → 全量 sha256 校验 → tmp rename 进 blobs → 入库 → Ack。
+    /// BIN 流收完 → 全量 sha256 校验 → tmp rename 进 blobs → 入库。
     /// 失配：删 tmp + Ack{checksum}；idle 超时：tmp 原地保留（续传素材）。
+    /// 成功返回 `(size, blob 路径, 是不是新入库)`：末帧 Ack **不在这里写**，交回调用方在
+    /// `publish_new` + `drop(permit)` 之后落笔（§39.5 的文件臂那一半）。本函数内部的 Ack
+    /// 只出现在「写完就返回 Err」的失败出口——那几笔仍留在闸内，见模块头的边界说明。
     #[allow(clippy::too_many_arguments)]
     async fn receive_file(
         &self,
@@ -567,7 +603,7 @@ impl ShareServer {
         want_size: u64,
         offset: u64,
         fresh: bool,
-    ) -> Result<(i64, String), ShareError> {
+    ) -> Result<(i64, String, bool), ShareError> {
         // finding 6：fresh 分支落盘走 Store::new_tmp——doc 上写明的就是这个「先写 tmp →
         // 全量 hash 通过 → rename 进 blobs」的接缝，它负责 create_dir_all(tmp/) 与 truncate
         // 同 id 残留；原实现手搓 File::create，实际依赖 Store::open 预建过 tmp/。
@@ -680,15 +716,10 @@ impl ShareServer {
         // 已原子成立（校验通过 + rename 入库 + inbox_insert 成功），Ack 写超时/断连是
         // 网络尾段故障，不得反向吞掉收件事件（RECV 契约行的唯一来源）。发送端读不到
         // Ack 时按 spec §4.4 走幂等重传拿 already_had 补确认，这条恢复路径与发布无关。
-        let acked = if inserted {
-            self.ack(w, true, false, None).await
-        } else {
-            self.ack(w, true, true, None).await
-        };
-        if let Err(e) = acked {
-            tracing::warn!("share ack tail {id}: {e}: {}", e.detail);
-        }
-        Ok((received as i64, path))
+        // §39.5 把「同构」补全：文本臂是「发布 → 还格子 → 写 Ack」，这里原先只走到
+        // 「写 Ack」才返回——那 10 秒同时压住前端显示（F-8 同形）和 8 格 permit 之一。
+        // 现在把 `inserted` 交回调用方，由它按同一个次序收尾。
+        Ok((received as i64, path, inserted))
     }
 }
 

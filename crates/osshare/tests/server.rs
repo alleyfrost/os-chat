@@ -153,6 +153,20 @@ async fn unknown_item_kind_is_stored_as_unknown_not_dropped() {
 
 // 本地 sha_hex 已上移 common::sha（Task 9 Step 1：与 client.rs/ShareClient 审计口径同源）
 
+fn file_meta(id: &str, content: &[u8], name: &str) -> ShareMsg {
+    ShareMsg::ShareMeta {
+        id: id.into(),
+        item: ShareItem::Known(osshare_proto::KnownShareItem::File {
+            name: name.into(),
+            size: content.len() as u64,
+            sha256: sha(content),
+        }),
+        total_size: content.len() as u64,
+        sha256: Some(sha(content)),
+        created_at: 1,
+    }
+}
+
 async fn file_handshake(
     r: &mut BoxedRead,
     w: &mut BoxedWrite,
@@ -161,21 +175,7 @@ async fn file_handshake(
     name: &str,
 ) -> u64 {
     write(w, &hello(PROTO_VERSION)).await;
-    write(
-        w,
-        &ShareMsg::ShareMeta {
-            id: id.into(),
-            item: ShareItem::Known(osshare_proto::KnownShareItem::File {
-                name: name.into(),
-                size: content.len() as u64,
-                sha256: sha(content),
-            }),
-            total_size: content.len() as u64,
-            sha256: Some(sha(content)),
-            created_at: 1,
-        },
-    )
-    .await;
+    write(w, &file_meta(id, content, name)).await;
     assert_eq!(ack(r).await, (true, false, None));
     write(w, &ShareMsg::ResumeFor { id: id.into() }).await;
     match read(r).await {
@@ -696,6 +696,10 @@ async fn file_receive_publishes_event_when_final_ack_write_stalls() {
     let port = reserve_port();
     // M-3：桩与测试体共享的自证旗标——末帧 Ack 到底有没有被挂起，由桩自己报告。
     let stalled = Arc::new(AtomicBool::new(false));
+    // #357 复量升级：这里换成**生产级** write timeout（10 s）。原用例跑 `fast_timeouts()`
+    //（400 ms），无论 publish_new 排在末帧 Ack 之前还是之后，3 s 窗口都收得到事件——
+    // 它只钉得住 Task 13 那条「Ack 写失败不得吞掉事件」，钉不住 F-8 那条「事件不得**等**
+    // Ack 写完」。文本臂（见下面 F-8 一节）早就是生产超时；文件臂补齐到同一口径。
     let server = ShareServer::start_with(
         Arc::new(StallTransport {
             inner: TcpTransport::new(),
@@ -703,7 +707,7 @@ async fn file_receive_publishes_event_when_final_ack_write_stalls() {
         }),
         store.clone(),
         port,
-        fast_timeouts(),
+        osshare::wire::Timeouts::default(),
     );
     common::wait_listening(port).await;
     let mut ev = server.subscribe();
@@ -730,10 +734,12 @@ async fn file_receive_publishes_event_when_final_ack_write_stalls() {
     }
     // M-3 的自证：事件收到 ⇒ 桩**必须**真的把末帧 Ack 挂起过。没挂起就是两帧照常写出、
     // 本测试什么都没测（前缀匹配认不出 Ack、或写半被拆段时的 0 成本假绿）。
-    assert!(
-        stalled.load(Ordering::SeqCst),
-        "桩没挂起末帧 Ack——测试没测到东西"
-    );
+    // 修好之后事件**先于**那笔 Ack 写发生（这正是要钉的顺序），所以这里是有界轮询而不是当场断言。
+    wait_flag(
+        &stalled,
+        "桩没挂起末帧 Ack——测试没测到东西",
+    )
+    .await;
     // 入库事实同样必须成立（与事件同源，不该靠重传再走一遍）。
     let row = store.inbox_get("ack-stall-1").await.unwrap().unwrap();
     assert_eq!(row.kind, "file");
@@ -869,4 +875,358 @@ async fn text_receive_publishes_event_when_ack_write_stalls() {
     drop((r, w));
     server.stop();
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// ---- #357（§39.5 的 permit 腿）：尾段那一笔尽力而为的写不许占着传输格子 ----
+//
+// §39.4/39.5 实测到的形态：文本臂在 `publish_new` 之后仍是 `ack().await` 写完才 `drop(permit)`，
+// 于是「对端不收字节」这个纯网络尾段把 8 格 permit 之一占满整个 `WRITE_TIMEOUT`（生产 10 s）。
+// 一波十发的读数正是它：入库 8 枚，第 9/10 枚撞闸一回 `busy`（非终态）→ +30 s 退避重发。
+// 下面两发用同一具**可开关**的写桩把这条腿变成确定性判据；judge 那条钉住桩够不着的其余退出点。
+
+use std::sync::atomic::AtomicUsize;
+
+/// 写半包装：`stall` 为真时，Ack 帧的写永远挂起（不注册唤醒）——唯一出口是写超时。
+/// `parked` 数的是**真的**走进 `Poll::Pending` 的 Ack 帧数：既是测试的同步点（等 8 格全挂住
+/// 再放行第 9 条），也是桩的自证旗标（Task 13 评审 M-3 同族——前缀匹配认不出 Ack 就是 0 成本假绿）。
+/// `stall` 关掉后已挂住的写**不会复活**：它们不再被 poll，到点由写超时收口。
+/// `skip` 放行前 `skip` 帧 Ack：文本臂/握手拒绝只有一帧，取 0；文件臂有两帧（握手 ack1 与末帧），
+/// 取 1——ack1 写不出去就没有传输，能挂住的只有「干完活之后那一帧」。计数在**每个连接**的包装里，
+/// 只在闸开着时才计数（放行第 9 条时闸已关，不受历史影响）。
+struct AckStallSwitch {
+    inner: BoxedWrite,
+    stall: Arc<AtomicBool>,
+    parked: Arc<AtomicUsize>,
+    skip: usize,
+    forwarded: usize,
+}
+
+impl tokio::io::AsyncWrite for AckStallSwitch {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        if me.stall.load(Ordering::SeqCst) && buf.starts_with(b"{\"type\":\"ack\"") {
+            if me.forwarded < me.skip {
+                me.forwarded += 1;
+            } else {
+                me.parked.fetch_add(1, Ordering::SeqCst);
+                return Poll::Pending;
+            }
+        }
+        Pin::new(&mut me.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+struct SwitchListener {
+    inner: BoxedListener,
+    stall: Arc<AtomicBool>,
+    parked: Arc<AtomicUsize>,
+    skip: usize,
+}
+
+#[async_trait]
+impl Listener for SwitchListener {
+    async fn accept(&mut self) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        let (r, w) = self.inner.accept().await?;
+        Ok((
+            r,
+            Box::new(AckStallSwitch {
+                inner: w,
+                stall: self.stall.clone(),
+                parked: self.parked.clone(),
+                skip: self.skip,
+                forwarded: 0,
+            }),
+        ))
+    }
+}
+
+/// 真回环 TCP（握手与字节流都是实的），只把 accept 出来的写半包一层可开关的 Ack 挂起。
+struct SwitchTransport {
+    inner: TcpTransport,
+    stall: Arc<AtomicBool>,
+    parked: Arc<AtomicUsize>,
+    skip: usize,
+}
+
+#[async_trait]
+impl Transport for SwitchTransport {
+    async fn dial(
+        &self,
+        dst: std::net::SocketAddr,
+        timeout: Duration,
+    ) -> Result<(BoxedRead, BoxedWrite), OsnetError> {
+        self.inner.dial(dst, timeout).await
+    }
+    async fn bind(&self, port: u16, timeout: Duration) -> Result<BoxedListener, OsnetError> {
+        Ok(Box::new(SwitchListener {
+            inner: self.inner.bind(port, timeout).await?,
+            stall: self.stall.clone(),
+            parked: self.parked.clone(),
+            skip: self.skip,
+        }))
+    }
+}
+
+struct Switched {
+    store: Arc<Store>,
+    server: Arc<ShareServer>,
+    port: u16,
+    stall: Arc<AtomicBool>,
+    parked: Arc<AtomicUsize>,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Switched {
+    fn drop(&mut self) {
+        self.server.stop();
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+/// 生产默认超时（write 10 s）——真机复现条件。这里**不用** `common::wait_listening` 探 bind：
+/// 那枚探针连上就断，会让服务端走一条 EOF 拒绝路、写一帧 Ack；探针与开闸之间没有可观测的
+/// 收口点，那一帧就可能被算进 `parked`（实测把同步点提前满足，8 格只入库 7 条）。
+/// `wait_ready` 读的是 bind 标志本身，一条连接都不造。
+async fn switched_node(tag: &str, skip: usize) -> Switched {
+    let dir = common::temp_dir(tag);
+    let store = Arc::new(Store::open(&dir).await.unwrap().store);
+    let port = reserve_port();
+    let stall = Arc::new(AtomicBool::new(false));
+    let parked = Arc::new(AtomicUsize::new(0));
+    let server = ShareServer::start_with(
+        Arc::new(SwitchTransport {
+            inner: TcpTransport::new(),
+            stall: stall.clone(),
+            parked: parked.clone(),
+            skip,
+        }),
+        store.clone(),
+        port,
+        osshare::wire::Timeouts::default(),
+    );
+    assert!(
+        server.wait_ready(Duration::from_secs(5)).await,
+        "分享面没 bind 起来（wait_ready 超时）"
+    );
+    Switched { store, server, port, stall, parked, dir }
+}
+
+/// 有界轮询等第 `want` 格真的挂在 Ack 写里（与 `wait_tmp_len` 同族：等可观测状态成立，不抢时序）。
+async fn wait_parked(parked: &AtomicUsize, want: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let n = parked.load(Ordering::SeqCst);
+        if n >= want {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("只有 {n}/{want} 格挂在了 Ack 写里——桩没生效，后面的断言什么都没测");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// 有界轮询等桩的自证旗标置位。修好之后「事件先于那笔 Ack 写」，当场断言必然读到 false。
+async fn wait_flag(flag: &AtomicBool, why: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("{why}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// 文本臂尾帧：8 格的 Ack 写全挂住 ⇒ 第 9 条照常收，不得撞闸一。
+#[tokio::test]
+async fn stalled_text_ack_does_not_hold_a_transfer_permit() {
+    const CAP: usize = osshare::wire::MAX_CONCURRENT_TRANSFERS;
+    let n = switched_node("srv-permit-text", 0).await;
+    n.stall.store(true, Ordering::SeqCst);
+    let mut hold: Vec<(BoxedRead, BoxedWrite)> = Vec::new();
+    for i in 0..CAP {
+        let (r, mut w) = dial(n.port).await;
+        write(&mut w, &hello(PROTO_VERSION)).await;
+        write(&mut w, &meta_text(&format!("pv{i}"), "hello share")).await;
+        write(&mut w, &ShareMsg::End).await;
+        hold.push((r, w)); // 不读那帧 Ack：开着闸的时候它永远写不出来
+    }
+    wait_parked(&n.parked, CAP).await;
+    assert_eq!(
+        n.store.inbox_list(None, 50, 0).await.unwrap().len(),
+        CAP,
+        "8 格必须都已入库——占着格子的只是尾段那一笔写，不是「还在传」"
+    );
+
+    // 放开闸，第 9 条的 Ack 才读得到（Busy 与正常收讫都写在这一帧上）。
+    n.stall.store(false, Ordering::SeqCst);
+    let (mut r9, mut w9) = dial(n.port).await;
+    write(&mut w9, &hello(PROTO_VERSION)).await;
+    write(&mut w9, &meta_text("pv-ninth", "hello share")).await;
+    write(&mut w9, &ShareMsg::End).await;
+    let (ok, had, err) = ack(&mut r9).await;
+    assert_eq!(
+        err,
+        None,
+        "第 9 条撞了闸一（busy）：前 8 格的 permit 还卡在 Ack 写里，一等就是整个 WRITE_TIMEOUT"
+    );
+    assert!(ok && !had, "闸一放行后第 9 条必须正常入库，实为 ok={ok} already_had={had}");
+    drop((r9, w9));
+    drop(hold);
+}
+
+/// 握手层拒绝同一条腿：拒绝那两帧（Ack + Bye）也是尽力而为的写，占的却是**一笔工作都没做过**
+/// 的连接的格子。8 条首帧错位的连接（控制面误拨到 SHARE_PORT 正是这一形态）就能让分享面
+/// 对真实传输关门 10 s。
+#[tokio::test]
+async fn stalled_handshake_reject_does_not_hold_a_transfer_permit() {
+    const CAP: usize = osshare::wire::MAX_CONCURRENT_TRANSFERS;
+    let n = switched_node("srv-permit-reject", 0).await;
+    n.stall.store(true, Ordering::SeqCst);
+    let mut hold: Vec<(BoxedRead, BoxedWrite)> = Vec::new();
+    for _ in 0..CAP {
+        let (r, mut w) = dial(n.port).await;
+        write(&mut w, &ShareMsg::End).await; // 合法帧、错的位置：首帧必须是 Hello
+        hold.push((r, w));
+    }
+    wait_parked(&n.parked, CAP).await;
+
+    n.stall.store(false, Ordering::SeqCst);
+    let (mut r9, mut w9) = dial(n.port).await;
+    write(&mut w9, &hello(PROTO_VERSION)).await;
+    write(&mut w9, &meta_text("after-rejects", "hello share")).await;
+    write(&mut w9, &ShareMsg::End).await;
+    let (ok, had, err) = ack(&mut r9).await;
+    assert_eq!(err, None, "8 条被拒的连接把 permit 占满了——拒绝的尾帧写同样该先还格子");
+    assert!(ok && !had, "实为 ok={ok} already_had={had}");
+    drop((r9, w9));
+    drop(hold);
+}
+
+/// 文件臂的末帧同一条腿：`receive_file` 在校验通过 + rename + 入库**之后**仍要先写完
+/// 那帧尽力而为的 Ack 才返回，`handle_stream` 才 publish、才 `drop(permit)`。于是同一笔
+/// 网络尾段故障同时压着两样东西：收件事件（F-8 同形，上面那条用例已升级成生产超时）和
+/// permit（§39.5 同形，本条）。`skip=1` 放行握手那帧 ack1——它写不出去就没有传输，
+/// 能挂住的只有「活干完之后那一帧」。
+#[tokio::test]
+async fn stalled_file_ack_does_not_hold_a_transfer_permit() {
+    const CAP: usize = osshare::wire::MAX_CONCURRENT_TRANSFERS;
+    let n = switched_node("srv-permit-file", 1).await;
+    n.stall.store(true, Ordering::SeqCst);
+    let content: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    let mut hold: Vec<(BoxedRead, BoxedWrite)> = Vec::new();
+    for i in 0..CAP {
+        let (mut r, mut w) = dial(n.port).await;
+        let offset = file_handshake(&mut r, &mut w, &format!("pf{i}"), &content, "p.bin").await;
+        assert_eq!(offset, 0, "无 tmp 时 offset 必须 0");
+        stream_from(&mut w, &content, offset).await;
+        hold.push((r, w)); // 不读末帧 Ack：开着闸的时候它永远写不出来
+    }
+    wait_parked(&n.parked, CAP).await;
+    assert_eq!(
+        n.store.inbox_list(None, 50, 0).await.unwrap().len(),
+        CAP,
+        "8 格必须都已入库——占着格子的只是尾段那一笔写，不是「还在传」"
+    );
+
+    // 放开闸，第 9 条的 Ack 才读得到（Busy 与正常握手都写在这一帧上）。
+    n.stall.store(false, Ordering::SeqCst);
+    let (mut r9, mut w9) = dial(n.port).await;
+    write(&mut w9, &hello(PROTO_VERSION)).await;
+    write(&mut w9, &file_meta("pf-ninth", &content, "p.bin")).await;
+    let (ok, had, err) = ack(&mut r9).await;
+    assert_eq!(
+        err,
+        None,
+        "第 9 条撞了闸一（busy）：前 8 格的 permit 还卡在末帧 Ack 写里，一等就是整个 WRITE_TIMEOUT"
+    );
+    assert!(ok && !had, "闸一放行后第 9 条必须正常握手，实为 ok={ok} already_had={had}");
+    write(&mut w9, &ShareMsg::ResumeFor { id: "pf-ninth".into() }).await;
+    match read(&mut r9).await {
+        ShareMsg::Resume { offset } => assert_eq!(offset, 0),
+        m => panic!("期望 Resume，实为 {m:?}"),
+    }
+    stream_from(&mut w9, &content, 0).await;
+    assert_eq!(ack(&mut r9).await, (true, false, None), "第 9 条必须完整收到");
+    drop((r9, w9));
+    drop(hold);
+}
+
+/// 静态判据：`server.rs` 里凡 `drop(permit);` 紧跟在一条**独立的尾段写**语句之后，就是本条
+/// 缺口的复发点。行为测试覆盖三格（文本臂尾帧、握手层拒绝、文件臂末帧）；文件臂在收字节之前
+/// 的几个提前退出（同 id busy、`inbox_has` 报错、已 delivered、缺 sha）够不着真桩，只能这样钉住。
+/// 判据只认「上一行是 `<写>.await;` 一整句」——写完紧接着就 return 的那种形状。以 `{` 收尾的
+/// 写（文件臂 ack1、续传协商的 Resume）不算命中：那两笔的成败决定**要不要接着干活**，
+/// 成功之后才是真传输，格子在那儿仍属于工作本身（纪律见 server.rs 模块头的「permit 的持有范围」）。
+fn tail_writes_holding_permit(src: &str) -> Vec<usize> {
+    let mut hits = Vec::new();
+    let lines: Vec<&str> = src.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim_start() != "drop(permit);" {
+            continue;
+        }
+        // 往上找最近一条真代码（跳空行与注释）
+        let prev = lines[..i].iter().rev().find(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with("//")
+        });
+        let Some(p) = prev else { continue };
+        let t = p.trim();
+        if t.ends_with(".await;")
+            && (t.contains("self.ack(") || t.contains("self.reject(") || t.contains("send_msg("))
+        {
+            hits.push(i + 1);
+        }
+    }
+    hits
+}
+
+fn server_src() -> String {
+    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs");
+    std::fs::read_to_string(p).unwrap_or_else(|e| panic!("读不到 {p}: {e}（锚点读不到一律判红，不当跳过）"))
+}
+
+#[test]
+fn permit_discipline_judge_can_go_red() {
+    // 改之前的形状必须判红，否则这条判据是空转。
+    let before = "async fn handle_stream() {\n    let _ = self.ack(&mut w, ok, had, error).await;\n    drop(permit);\n}\n";
+    assert_eq!(tail_writes_holding_permit(before), vec![3]);
+    let reject = "async fn handle_stream() {\n    self.reject(&mut w, token).await;\n    drop(permit);\n    return;\n}\n";
+    assert_eq!(tail_writes_holding_permit(reject), vec![3]);
+    // 写已经完成的分支不算命中（这是判据的边界，不是漏判）：上一行以 `{` 收尾。
+    let done = "async fn handle_stream() {\n    if send_msg(&mut w, t, &msg).await.is_err() {\n        drop(permit);\n        return;\n    }\n}\n";
+    assert!(tail_writes_holding_permit(done).is_empty());
+}
+
+#[test]
+fn server_tail_writes_never_hold_the_transfer_permit() {
+    let src = server_src();
+    assert!(
+        src.contains("async fn handle_stream"),
+        "server.rs 里 handle_stream 锚点找不到（判据的形状变了，先看这里）"
+    );
+    let hits = tail_writes_holding_permit(&src);
+    assert!(
+        hits.is_empty(),
+        "server.rs:{} 的 drop(permit) 紧跟在尾段写之后——permit 被一笔尽力而为的写占满 WRITE_TIMEOUT，\
+         §39.5 实测的正是这个：8 格卡死 ⇒ 第 9 条 busy ⇒ 非终态退避 30 s",
+        hits
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
 }

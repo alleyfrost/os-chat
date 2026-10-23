@@ -52,10 +52,11 @@
 #      现象是「脚本自己没了」而不是「哪条门红」——正是 brief 注意 3 要避免的形态。纯诊断加固，
 #      不改变任何判据；三条命令的 stdout 重定向与契约行断言逐字保留。
 #
-# 竞态订正（⑧，第一遍实跑 G1 红的真因，不是缺陷）：接收端**先写 Ack 再 publish_new**——
-#   文本路径 server.rs:369 ack → :371 publish_new；文件路径 receive_file 在 :662 成功 ack、
-#   调用方 :456 才 publish_new。于是发送端的 `RESULT/OUT delivered`（由 Ack 触发）**必然可能早于**
-#   接收端 serve 的 `RECV` 契约行。brief 把 RECV 写成即刻 grep 的断言 = 拿一次瞬时读去断一个
+# 竞态订正（⑧，第一遍实跑 G1 红的真因，不是缺陷）：接收端**当时**先写 Ack 再 publish_new——
+#   文本臂 ack → publish_new；文件臂在 receive_file 里写成功 ack、调用方才 publish_new（两臂现均已
+#   改成「入库 → 发布 → 还格子 → 尽力而为写 Ack」，见 server.rs 模块头 §39.5）。于是发送端的
+#   `RESULT/OUT delivered`（由 Ack 触发）**仍可能早于**接收端 serve 的 `RECV` 契约行。
+#   brief 把 RECV 写成即刻 grep 的断言 = 拿一次瞬时读去断一个
 #   跨进程的异步行，实跑必红（第二遍复跑同样红）。修法是把 brief 自己已有的有界等待
 #   （wait_for/wait_out，本来就用在同一份脚本的 OUT 行上）用到 RECV 行上：
 #   判据、列格式、正则、门序一字不改，只把「瞬时读」换成「≤20s 内读到」。
@@ -227,7 +228,8 @@ g5_window_clean() { # g5_window_clean <距 T_Q 的秒读数>
 }
 
 # 订正⑧：RECV 行是**接收端 serve** 的 stdout，而发送端的 delivered 由 Ack 触发，
-# Ack 先于 publish_new 写出（server.rs:369→371 / :662→:456），所以 RECV 只可能晚于 delivered。
+# 当时两臂都是 Ack 先于 publish_new（§39.5 已改成「发布 → 还格子 → 尽力而为写 Ack」），
+# 而 RECV 行落在另一个进程的 stdout 上 ⇒ delivered 与 RECV 不作序判，只用有界等待读。
 # 用与本脚本 OUT 行同一套有界等待读它；20s 相对真实的亚毫秒级竞态是 4 个数量级的余量。
 RECV_WAIT=20
 wait_recv() { # wait_recv <serve日志> <ERE> <描述>
