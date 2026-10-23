@@ -11,7 +11,7 @@
 // 悬停任一节点时全场停转方便点选：M3g 起这是**绑出来的类**（.stage.is-paused），不是 `:has()`——
 // :has() 要 Chrome 105+，下限机（Chrome/78）实测整条规则不进 CSSOM，写在那里等于没写。
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover, escapeTarget, offersAutostart, POPOVER_DELAY_MS } from './state.js'
+import { orbitDriftSeconds, rttSubtitle, cycleIndex, nodePopover, escapeTarget, offersAutostart, POPOVER_DELAY_MS, mergedLan, mergedUnread, unreadTotal } from './state.js'
 
 const store = inject('store')
 const host = inject('host')
@@ -138,6 +138,11 @@ function onKeydown(e) {
 // LAN 动作（互联/邀请）只对圈外设备有意义，去重不丢任何出口。
 // M4c-T2：PeerDto 带 rttMs，带进节点供副标题显示。LanPeerDto 不带（undefined → rttSubtitle 退回空串）。
 // M4c-T4：LanPeerDto 带 ip 字段，带进节点供悬停浮层显示；圈子设备共享同一个虚 IP（不进节点对象）。
+// M5d：上面那句「同 hostname」的去重从来一次都没命中过——圈子面是 `dev-N`、局域网面是 `lan-…`，
+// 两个名字不可能相等。合并的键换成对面在 ping/pong 里自己报上来的 `circleHost`（判据与两条「不并」
+// 都在 state.js 的 lanToCircle），被并掉的那一格不画，它的未读加进圈子这一格（同库同表按 hostname 分挂，
+// 不加就等于消息还在、屏幕上看不见）。代价记台账：合并后的机器点不到 LAN 动作条（互联/取消互联/邀请入圈），
+// 与上面「LAN 动作只对圈外设备有意义」是同一条口径。
 const nodes = computed(() => {
   const seen = new Set()
   const list = []
@@ -145,12 +150,12 @@ const nodes = computed(() => {
     seen.add(p.hostname)
     list.push({
       key: p.hostname, source: 'circle', hostname: p.hostname,
-      label: p.displayName || p.hostname, online: p.online, unread: p.unread || 0, friend: false,
+      label: p.displayName || p.hostname, online: p.online, unread: (p.unread || 0) + mergedUnread(state, p.hostname), friend: false,
       rttMs: p.rttMs,
     })
   }
   for (const d of state.lan.devices) {
-    if (seen.has(d.hostname)) continue
+    if (seen.has(d.hostname) || mergedLan(state, d)) continue
     list.push({
       key: d.hostname, source: 'lan', hostname: d.hostname,
       label: d.displayName || d.hostname, online: d.online, unread: d.unread || 0, friend: d.friend,
@@ -233,7 +238,9 @@ const selfLabel = computed(() => {
   return state.onboardName.trim() || 'oschat'
 })
 const online = computed(() => state.peers.filter((p) => p.online).length)
-const unreadTotal = computed(() => state.peers.reduce((n, p) => n + (p.unread || 0), 0))
+// M5d：这一格不再自己拼一遍求和——顶栏总数与环上角标是同一条口径（含并进来的局域网未读），
+// 两处各写一遍必然漂移（节点 3、顶栏 1 那种自相矛盾的数字就是同一屏两个真相）。
+const totalUnread = computed(() => unreadTotal(state))
 // 波纹只在「扫描中」或「刚按了直发」时存在；scanning 的 infinite 动画永远不会发 animationend，
 // 所以扫描位一清、动画自然收——不需要任何定时器来补刀。
 const rippleOn = computed(() => state.lan.scanning || state.fx.__self?.kind === 'ripple')
@@ -386,7 +393,7 @@ watch(nodes, (list) => {
           <span class="dot" :class="{ on: state.circle.ready }"></span>
           <span>{{ state.circle.networkName }}</span>
           <span>在线 {{ online }}/{{ state.peers.length }}</span>
-          <span v-if="unreadTotal > 0" class="badge">{{ unreadTotal }}</span>
+          <span v-if="totalUnread > 0" class="badge">{{ totalUnread }}</span>
           <span v-if="state.circle.currentCode" class="code">{{ state.circle.currentCode }}</span>
         </span>
       </template>

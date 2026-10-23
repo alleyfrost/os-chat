@@ -75,6 +75,7 @@ export function applyCircle(s, dto) {
 
 export function applyPeers(s, list) {
   s.peers = list // 全量快照。排序与未读计数都在 Rust 侧算（Task 4 的 peers_snapshot）。
+  retargetActive(s) // M5d：名单里出现对面报上来的那个名字 ⇒ 这一台机器开始合并，选中位跟着搬。
 }
 
 export function upsertInbox(s, row) {
@@ -181,7 +182,9 @@ export function peerUnread(s, host) {
 }
 
 export function unreadTotal(s) {
-  return s.peers.reduce((n, p) => n + (p.unread || 0), 0)
+  // M5d：被并进圈子那一格的局域网未读也要进这个总数（同一台机器在环上只剩一格，
+  // 顶栏那颗角标不许比环上的角标之和少）。没并上的局域网设备从来不算圈子总数，这里也不捞进来。
+  return s.peers.reduce((n, p) => n + (p.unread || 0) + mergedUnread(s, p.hostname), 0)
 }
 
 export function applyRecovered(s) {
@@ -225,6 +228,7 @@ export function setActive(s, peer) {
 // 快照整体换 devices——`scanning` 位不动：清位是 scan promise 落定（store 侧 finally）的职责。
 export function setLanSnapshot(s, list) {
   s.lan = { devices: list, scanning: s.lan.scanning }
+  retargetActive(s) // M5d：设备表换完要重问一次合并表（名单可能早就到了，chost 才到）。
 }
 
 export function setLanScanning(s, b) {
@@ -236,6 +240,7 @@ export function upsertLanDevice(s, d) {
   const i = s.lan.devices.findIndex((x) => x.hostname === d.hostname)
   if (i >= 0) s.lan.devices[i] = d
   else s.lan.devices.push(d)
+  retargetActive(s) // M5d：ping/pong 里第一次带上 chost 就是这一台机器「入圈了」的最早信号。
 }
 
 // fx 是纯视觉脉冲：同键重放 seq 自增（Vue 按 :key 重挂才重播动画）。
@@ -330,23 +335,96 @@ export function applyKicked(s, networkName) {
   setActive(s, null)
 }
 
+// —— M5d：跨平面合并（同一台手机在圈子面与局域网面只画一个节点）
+// 一台机器两个名字：圈子面是 `dev-N`（intro-svc 发的序号），局域网面是 `lan-…`（每安装唯一，M5c-A）。
+// 这两串永不相等，所以组件里那句 `seen.has(d.hostname)` 一次也没命中过：一台手机占两格、
+// 会话流分两段、未读角标分两处。唯一的键是对面自己在 ping/pong 里报上来的 `circleHost`
+//（Rust 侧 discovery 落进 Device、dto.rs 出界）；前端**不猜**——虚 IP 由同一个序号派生、显示名用户可以撞。
+// 两条「不并」都要保住：报不上来（对面未入圈或版本旧）不并，报上来一个**不在本机名单里**的名字也不并
+//（并过去等于把发送路由到一个 outbox 解析不出目标的名字——命令直接失败）。不并 beats 并错。
+
+// 全篇唯一的键：局域网主机名 → 它自己报上来、且确实在本机名单里的那个圈子主机名。
+export function lanToCircle(s) {
+  const inRoster = new Set(s.peers.map((p) => p.hostname))
+  const m = new Map()
+  for (const d of s.lan.devices) {
+    if (d.circleHost && inRoster.has(d.circleHost)) m.set(d.hostname, d.circleHost)
+  }
+  return m
+}
+
+// 组件里那条 LAN 去重循环的唯一问法：这一格已经被圈子面认领，别再画第二个节点。
+export function mergedLan(s, d) {
+  return lanToCircle(s).has(d.hostname)
+}
+
+// 「这一台机器的所有名字」：会话流与自动标读都按这一组过滤。
+// 两个方向都要——从圈子那格点进来要看得见局域网那一面的往来，反过来也一样：
+// 同一台机器不该因为「从哪面打开」而看到不同的历史。
+export function peerGroup(s, peer) {
+  const m = lanToCircle(s)
+  const names = new Set([peer])
+  const own = m.get(peer)
+  if (own) names.add(own)
+  for (const [lanHost, chost] of m) if (chost === peer) names.add(lanHost)
+  return names
+}
+
+// fx 的键：局域网那一格来的消息要闪在环上真实存在的那一格上。没并上的键就是它自己（那一格自己占着节点）；
+// 换了没并上的名字，动画就打在一个不存在的 key 上，画面什么都不闪。
+export function nodeKey(s, host) {
+  return lanToCircle(s).get(host) ?? host
+}
+
+// 选中位跟着合并表搬：合并可以发生在「已经点开那一格」之后（先点局域网那一格、随后邀请入圈成功），
+// 那一格此刻从环上消失，而 `active` 还指着它的旧名字——抽屉头的 select 会掉到别的设备上
+//（`:value` 在 options 里找不到），Composer 也会继续走局域网直连。
+// 在这里一次性搬（名单与设备表的三条 mutator 各调一次），比让每个读取点各自问一遍合并表少一摞漂移。
+// 来源面连带改 'circle'：合并后的那一格就是圈子那一格，裁决「并历史，发送走圈子面」落在这一位上。
+function retargetActive(s) {
+  const key = nodeKey(s, s.active)
+  if (key === s.active) return
+  s.active = key
+  s.activeSource = 'circle'
+}
+
+// 合并后那一格的角标 = 被并进来的局域网未读之和。圈子那一格自己的计数由调用方加（Rust 快照给的权威值）。
+// 同库同表、按 hostname 分挂（commands.rs 的 unread 一份口径两家共用），所以局域网那一面的计数
+// 不挂上来就会随被隐掉的那一格一起消失——消息还在，屏幕上却看不见。
+export function mergedUnread(s, circleHost) {
+  const m = lanToCircle(s)
+  let n = 0
+  for (const d of s.lan.devices) if (m.get(d.hostname) === circleHost) n += d.unread || 0
+  return n
+}
+
+// ALL 视图里同一台机器只该有一个名字：局域网那一行的名字先换成圈子名单里的那位，
+// 换不到才交回调用方自己的兜底（行自带的 fromDisplay / 裸 hostname）——前端不发明名字。
+export function displayOf(s, host, fallback) {
+  const name = lanToCircle(s).get(host) ?? host
+  const p = s.peers.find((x) => x.hostname === name)
+  return p ? p.displayName || p.hostname : fallback
+}
+
 // 会话流：收件 + 发件按时间升序合成。没 sentAt 的发件项一律排到最后——
 // 队列里的东西没有可信时间戳，把它按「0」插进历史是最错的画法。
 // `sort` 在 V8 里稳定（ES2019 起是规范），所以同 MAX_TS 的发件项维持 outbox 自身顺序。
+// M5d：合并节点的会话流按「这一台机器的所有名字」过滤（peerGroup）——两个面的往来排成一条。
 export function timeline(s, peer = s.active) {
+  const names = peer === ALL ? null : peerGroup(s, peer)
   const items = []
   for (const r of s.inbox) {
-    if (peer !== ALL && r.fromHostname !== peer) continue
+    if (names && !names.has(r.fromHostname)) continue
     items.push({ key: `in:${r.id}`, dir: 'in', ts: r.receivedAt, row: r })
   }
   for (const r of s.outbox) {
-    if (peer !== ALL && r.target !== peer) continue
+    if (names && !names.has(r.target)) continue
     items.push({ key: `out:${r.id}:${r.target}`, dir: 'out', ts: r.sentAt ?? MAX_TS, row: r })
   }
   // M5：一次性直发也进会话流（右栏语义「你和这台设备的往来」不分面）。
   // ts 是本地发送时刻——直发没有服务端送达回执的时间戳可给。
   for (const r of s.directs) {
-    if (peer !== ALL && r.target !== peer) continue
+    if (names && !names.has(r.target)) continue
     items.push({ key: `direct:${r.id}`, dir: 'direct', ts: r.ts ?? MAX_TS, row: r })
   }
   items.sort((a, b) => a.ts - b.ts)

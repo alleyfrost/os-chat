@@ -21,7 +21,9 @@ export function createStore(ipc) {
     [EV_INBOX, (p) => {
       // M5：只有**新行**闪一下来源节点（U39 的「落收件箱 + 闪烁」）。
       // upsertInbox 返回 false 就是重播——角标不跳、动画也不许重播，同一个「是不是一条新消息」的口径。
-      if (S.upsertInbox(state, p)) S.setFx(state, p.fromHostname, 'flash')
+      // M5d：键先过合并表——局域网那一格来的行属于一台已在圈里的机器时，环上没有那一格，
+      // 不换过来就是打在一个不存在的 key 上（画面什么都不闪，U39 断在这里）。
+      if (S.upsertInbox(state, p)) S.setFx(state, S.nodeKey(state, p.fromHostname), 'flash')
     }],
     [EV_OUTBOX, (p) => {
       S.applyOutEvent(state, p)
@@ -184,11 +186,13 @@ export function createStore(ipc) {
   // spec §7 的未读角标要能自己收掉：进入某个会话 = 读完它。
   // 四条口径：
   // 1. 面板关着（active=null，M5 起态）不翻已读——角标是「哪个会话有新鲜事」的汇总，自动清零等于抹掉它。
-  //    ALL 视图已随径向场景废除：null 不等于任何 hostname，条件天然把「关着」筛掉。
+  //    ALL 视图已随径向场景废除：peerGroup(null) 就是 {null}，不等于任何 hostname，条件天然把「关着」筛掉。
   // 2. 后台动作，失败静默（用户什么都没做，红字是噪音）。
-  // 3. M4l：一台设备**一次** IPC。marked 只记「这一行已经请求过」，同一 tick 里几行未读合成一发；
+  // 3. M4l：一个 hostname **一次** IPC。marked 只记「这一行已经请求过」，同一 tick 里几行未读合成一发；
   //    失败不退回 marked——退回后 M4-1 的 select→pull→setInbox 会在同一个 tick 里再触发一次 watch，
   //    等于立刻重试，不是设计意图。重试的出口是 select：切走再切回清掉 marked，给它们第二次机会。
+  //    M5d 换了个量词：一台**合并到圈里**的机器有两个名字，Rust 那条 UPDATE 只按一个 hostname 认行，
+  //    所以「一台一次」落在码上是「按名字各一次、只发给真有未读行的那个名字」（未合并的机器照旧一发）。
   // 4. M2 Task 8 注意 4 说「行的 read 永远以库的回包为准，前端不许自己置 true」——合批之后那条换了形：
   //    一条 UPDATE 翻 N 行，库不可能再回 N 个 DTO，所以权威换成**那一发 IPC 的成功回执**：
   //    resolve 之后才翻，reject 一行都不翻。它禁的是「没有确认就谎报已读」，不是「必须拿到行」。
@@ -205,13 +209,18 @@ export function createStore(ipc) {
   // watch 建在组件作用域之外，所以不会自动停——但它只引用本 store 自己的 state，
   // store 不可达时整张图一起回收，测试里反复 createStore 不会攒下全局监听。
   watch(
-    () => state.inbox.filter((r) => !r.read && r.fromHostname === state.active),
+    () => {
+      // M5d：会话流既然并历史，标读也必须按「这一台机器的所有名字」捞——
+      // 只按 active 那一个名字过滤，局域网那一面的行会永远停在未读，抽屉里的红点收不掉。
+      const names = S.peerGroup(state, state.active)
+      return state.inbox.filter((r) => !r.read && names.has(r.fromHostname))
+    },
     (rows) => {
       const fresh = rows.filter((r) => !marked.has(r.id))
       if (fresh.length === 0) return
       for (const r of fresh) marked.add(r.id)
       // rows 非空本身就意味着 active 是那台设备（null 匹配不到任何 hostname）。
-      void markPeer(state.active)
+      for (const host of new Set(fresh.map((r) => r.fromHostname))) void markPeer(host)
     },
   )
 
@@ -243,7 +252,9 @@ export function createStore(ipc) {
         else S.updateDirect(state, id, { state: 'sent' })
       } else {
         S.updateDirect(state, id, { state: 'failed', errorCopy: r.error })
-        S.setFx(state, base.target, 'fail') // U40：对方拒绝/超时，发送方看目标节点红脉冲
+        // U40：对方拒绝/超时，发送方看目标节点红脉冲。M5d：直发的目标是局域网名字，
+        // 那台机器若已并圈，环上没有独立的那一格——键不换过来，脉冲就打空。
+        S.setFx(state, S.nodeKey(state, base.target), 'fail')
       }
       return r.ok
     })

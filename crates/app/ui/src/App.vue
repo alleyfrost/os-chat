@@ -1,7 +1,7 @@
 <script setup>
 // M5 骨架：径向场景是主视图，会话是滑入抽屉。顶栏搬进了 Scene（中心浮层 + 底部工具条）。
 import { computed, inject, watch } from 'vue'
-import { drawerTitleWithRtt, topBanner } from './state.js'
+import { drawerTitleWithRtt, topBanner, mergedLan } from './state.js'
 import Scene from './Scene.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
@@ -30,6 +30,8 @@ const drawerTitle = computed(() => {
 // 去重口径与 Scene 一致（同 hostname 以圈子面为准）；当前设备即使离线也留在列表里，
 // 否则 select 的显示值会掉到别的设备上。
 // M4c-T1：下拉里就把每台设备的 RTT 拼到 label——用户切之前能看见谁活着。
+// M5d：一台手机的两个名字（`dev-N` 与 `lan-…`）由 state.js 的合并表收成一行——那一格不画节点，
+// 下拉里也不该出现第二行；`state.active` 已经由 reducer 搬到圈子那具名字，所以这里不必再换算。
 const switchOptions = computed(() => {
   const seen = new Set()
   const list = []
@@ -40,7 +42,7 @@ const switchOptions = computed(() => {
     }
   }
   for (const d of state.lan.devices) {
-    if (seen.has(d.hostname)) continue
+    if (seen.has(d.hostname) || mergedLan(state, d)) continue
     if (d.online || d.hostname === state.active) {
       list.push({ hostname: d.hostname, source: 'lan', label: d.displayName || d.hostname })
     }

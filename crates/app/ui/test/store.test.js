@@ -953,3 +953,71 @@ test('setAutostart 没落账：开关保持原样，红的是 Rust 那句人话�
   assert.equal(s.state.autostart, false, '没落账就不许把开关点亮——这是「读回真值」的界面那一半')
   assert.match(s.state.notice, /没有落账/, '人话单源在 Rust 表里，前端原样上屏')
 })
+
+// —— M5d：跨平面合并在 store 里的两条接线。
+// 判据本体在 planar-merge.test.js（纯函数），这里钉的是 store **真的用了它**：
+// ① fx 的键要换成环上真实存在的那一格，② 自动标读要按「一台机器的所有名字」各发一发。
+
+const pairedLan = () => [LANPEER('lan-2', { circleHost: 'dev-2' })]
+
+test('M5d：局域网那一格来的新消息闪在合并后的圈子节点上', async () => {
+  const { ipc, handlers } = fakeIpc({ lanPeers: () => Promise.resolve(pairedLan()) })
+  const s = createStore(ipc)
+  await s.start() // 名单里有 dev-2，lan-2 又自己报了 dev-2 → 环上只有一格 dev-2
+  handlers[EV_INBOX](IN('n1', 'lan-2', 900))
+  assert.equal(s.state.fx['dev-2'].kind, 'flash', '键不换过来就是打在一格不存在的节点上，画面什么都不闪')
+  assert.equal(s.state.fx['lan-2'], undefined)
+})
+
+test('M5d：没并上的机器（旧版本没报 chost）照旧闪在自己那一格', async () => {
+  const { ipc, handlers } = fakeIpc({ lanPeers: () => Promise.resolve([LANPEER('lan-x')]) })
+  const s = createStore(ipc)
+  await s.start()
+  handlers[EV_INBOX](IN('n1', 'lan-x', 900))
+  assert.equal(s.state.fx['lan-x'].kind, 'flash')
+})
+
+test('M5d：进合并会话标读按名字各一发——局域网那一行的 read 圈子那一发标不到', async () => {
+  const seen = []
+  const { ipc, handlers } = fakeIpc({
+    inboxMarkReadByPeer: (p) => { seen.push(p); return Promise.resolve(1) },
+    lanPeers: () => Promise.resolve(pairedLan()),
+  })
+  const s = createStore(ipc)
+  await s.start() // inbox 一条未读来自 dev-2（fakeIpc 默认）
+  handlers[EV_INBOX](IN('n1', 'lan-2', 500))
+  await tick()
+  assert.deepEqual(seen, [], '面板关着时两面都不标（M4l 规则 1 不因为合并而放宽）')
+  s.selectPeer('dev-2', 'circle')
+  await tick()
+  assert.deepEqual([...seen].sort(), ['dev-2', 'lan-2'], '一台机器两个名字 = 两发：Rust 侧按 hostname 标，少一发就留一行未读')
+  assert.deepEqual(s.state.inbox.map((r) => r.read), [true, true], '两面都就地翻，不等下一次 pull')
+})
+
+test('M5d：只有局域网一面有未读时，圈子那个名字不发空标读', async () => {
+  const seen = []
+  const { ipc } = fakeIpc({
+    inboxMarkReadByPeer: (p) => { seen.push(p); return Promise.resolve(1) },
+    lanPeers: () => Promise.resolve(pairedLan()),
+    inboxList: () => Promise.resolve([IN('i1', 'lan-2', 100)]),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  s.selectPeer('dev-2', 'circle')
+  await tick()
+  assert.deepEqual(seen, ['lan-2'], '只发给真有未读行的那个名字')
+  assert.equal(s.state.inbox[0].read, true)
+})
+
+test('M5d：直发失败的红脉冲落在合并后的那一格（发送走局域网，画面只有一格）', async () => {
+  const { ipc } = fakeIpc({
+    lanSendText: () => Promise.reject('对方拒绝接收'),
+    lanPeers: () => Promise.resolve(pairedLan()),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  const ok = await s.lanSendText('lan-2', 'hi')
+  assert.equal(ok, false)
+  assert.equal(s.state.fx['dev-2'].kind, 'fail')
+  assert.equal(s.state.fx['lan-2'], undefined, '环上没有 lan-2 那一格，脉冲打在那里就是打空（U40 的画面会断）')
+})

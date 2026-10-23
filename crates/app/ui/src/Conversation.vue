@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject } from 'vue'
-import { ALL, timeline, progressOf, needsUpgrade } from './state.js'
+import { ALL, timeline, progressOf, needsUpgrade, displayOf } from './state.js'
 import { formatSize, formatStamp, formatProgress } from './format.js'
 
 const store = inject('store')
@@ -8,7 +8,6 @@ const host = inject('host')
 const state = store.state
 
 const items = computed(() => timeline(state))
-const names = computed(() => new Map(state.peers.map((p) => [p.hostname, p.displayName || p.hostname])))
 
 // 状态词是**界面标签**（spec §9 的三态），不是 ShareToken 那张错误文案表；
 // 失败那半句的人话只来自 Rust 下发的 errorCopy（裁决 3），这里不翻译 token。
@@ -27,10 +26,12 @@ const sizeOf = (it) => (it.dir === 'in' ? it.row.size : it.row.totalSize)
 // 百分比串只住 format.js：这里要的是 CSS 宽度，所以直接取它的产物（同一个单源）。
 const barWidth = (row) => formatProgress(progressOf(row) ?? 0)
 
+// 同一台机器有两个名字（圈子那具与局域网那具），ALL 视图里要显成同一个：先过 state.js 的合并表
+// 换成圈子名单里的那位，换不到才交回行自己带的名字——前端不发明名字。
 function who(it) {
   const r = it.row
-  if (it.dir === 'in') return names.value.get(r.fromHostname) || r.fromDisplay
-  return names.value.get(r.target) || r.target
+  if (it.dir === 'in') return displayOf(state, r.fromHostname, r.fromDisplay)
+  return displayOf(state, r.target, r.target)
 }
 
 // 队列里的发件项没有 sentAt（Task 6 的 timeline 把它排到最后），所以「待发送」而不是时间。

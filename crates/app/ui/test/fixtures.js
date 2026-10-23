@@ -79,6 +79,8 @@ export const LANPEER = (hostname, extra = {}) => ({
   online: true,
   friend: false,
   unread: 0,
+  // M5d：LanPeerDto.circle_host 的出界形态（dto.rs 逐字对齐）。null = 对面未入圈或版本旧 → 不并。
+  circleHost: null,
   ...extra,
 })
 
