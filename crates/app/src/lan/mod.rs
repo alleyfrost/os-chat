@@ -153,12 +153,20 @@ impl LanService {
     ) -> Result<Arc<Self>, String> {
         let friends = FriendStore::open(dir);
         let identity = Arc::new(Mutex::new(friends.identity()));
+        let circle_host = Arc::new(Mutex::new(None));
         let (tx, _) = tokio::sync::broadcast::channel(64);
         let (direct, tcp_port) =
             DirectServer::start(store, tx.clone(), tcp_bind, confirm_wait()).await?;
-        let disc =
-            Discovery::start_for(friends.clone(), udp_bind, tcp_port, wait, identity.clone(), tx.clone())
-                .await?;
+        let disc = Discovery::start_for(
+            friends.clone(),
+            udp_bind,
+            tcp_port,
+            wait,
+            identity.clone(),
+            circle_host,
+            tx.clone(),
+        )
+        .await?;
         Ok(Arc::new(Self { disc, direct, friends, tx, identity }))
     }
 
@@ -179,6 +187,13 @@ impl LanService {
     /// 只写 Discovery 侧——内部同时落好友表持久化与共享 Arc。host 段不在参数里：**它不可变**。
     pub fn set_display_name(&self, disp: &str) {
         self.disc.set_display_name(disp);
+    }
+
+    /// M5d：同步本机**圈子面**主机名（`dev-N`），随 ping/pong 播给局域网对端做跨平面合并的键。
+    /// `None` = 当前不在圈里 → 不播 → 对端撤回合并。调用方是 supervisor 的三处身份同步点
+    /// （launch 读配置 / bootstrap 成功尾 / relaunch_lan）与退圈拆除——见 `supervisor.rs`。
+    pub fn set_circle_host(&self, chost: Option<String>) {
+        self.disc.set_circle_host(chost);
     }
 
     fn ident(&self) -> (String, String) {

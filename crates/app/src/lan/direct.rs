@@ -184,7 +184,7 @@ async fn handle(srv: Arc<DirectServer>, stream: TcpStream) {
     let (mut r, mut w) = stream.into_split();
     // 1. hello 必须是首帧；不符就一枚全假 ack 送走（发送侧把「读不到 ack 帧」归到协议不拢）
     let hello = match timeout(FRAME_IO, proto::read_frame(&mut r)).await {
-        Ok(Ok(Some(LanFrame::Hello { v, host, disp, chost: _ }))) if v == PROTO_V1 && !host.is_empty() => {
+        Ok(Ok(Some(LanFrame::Hello { v, host, disp }))) if v == PROTO_V1 && !host.is_empty() => {
             (host, disp)
         }
         _ => {
@@ -455,7 +455,7 @@ async fn client_send(
     };
     let (mut r, mut w) = stream.into_split();
     let (host, disp) = ident;
-    let hello = LanFrame::Hello { v: PROTO_V1, host, disp, chost: None };
+    let hello = LanFrame::Hello { v: PROTO_V1, host, disp };
     for f in [hello, msg] {
         let wr = timeout(FRAME_IO, proto::write_frame(&mut w, &f)).await;
         match wr {
@@ -839,7 +839,7 @@ mod tests {
             .await
             .unwrap()
             .into_split();
-        super::proto::write_frame(&mut w, &LanFrame::Hello { v: PROTO_V1, host: "cli".into(), disp: "C".into(), chost: None })
+        super::proto::write_frame(&mut w, &LanFrame::Hello { v: PROTO_V1, host: "cli".into(), disp: "C".into() })
             .await
             .unwrap();
         super::proto::write_frame(
@@ -904,7 +904,7 @@ mod tests {
             .await
             .unwrap()
             .into_split();
-        super::proto::write_frame(&mut w, &LanFrame::Hello { v: PROTO_V1, host: "cli".into(), disp: "C".into(), chost: None })
+        super::proto::write_frame(&mut w, &LanFrame::Hello { v: PROTO_V1, host: "cli".into(), disp: "C".into() })
             .await
             .unwrap();
         super::proto::write_frame(

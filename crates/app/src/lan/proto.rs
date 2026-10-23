@@ -13,8 +13,10 @@ const MAX_FRAME: usize = 64 * 1024;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum LanFrame {
-    /// M5d：`chost` = 发方在**圈子面**的主机名（`dev-N`），跨平面合并的键。三帧共用同一口径：
-    /// `None`（未入圈 / 旧版本）不上线，`Some` 逐字上线。它是广播腿每轮都要发的字段，
+    /// M5d：`chost` = 发方在**圈子面**的主机名（`dev-N`），跨平面合并的键。
+    /// 只上 ping/pong 两帧，不上 hello：这一格的读者是「**还不认识我**的那台设备」，而它只在
+    /// UDP 发现腿上第一次见到我（直连 hello 到达时，发送方早已在收方的登记表里——拨不上号就发不了直连）。
+    /// `None`（未入圈 / 版本旧）不上线，`Some` 逐字上线。它是广播腿每轮都要发的字段，
     /// 所以比 U141 多一条 `skip_serializing_if`——没入圈的机器不该为这个键白占字节。
     Ping {
         v: u8,
@@ -33,13 +35,7 @@ pub enum LanFrame {
         chost: Option<String>,
     },
     Bye { v: u8, host: String },
-    Hello {
-        v: u8,
-        host: String,
-        disp: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        chost: Option<String>,
-    },
+    Hello { v: u8, host: String, disp: String },
     /// kind: "text"（body 必 Some）| "file"（name/size 必给，body 为 None，字节随后走裸流）
     ///
     /// `sha256`（U141）：文件字节体的**声明摘要**——发送侧读一遍源文件算出来，先于字节到达，
@@ -293,24 +289,22 @@ mod tests {
         ));
     }
 
-    /// M5d 钉（codec 面）：身份三帧各带一个**可选**的圈子主机名格 `chost`——它是跨平面合并的键。
-    /// 口径与 U141/U145 同一条：字段在末尾 + `#[serde(default)]`，旧对端的 ping/pong/hello
+    /// M5d 钉（codec 面）：发现两帧各带一个**可选**的圈子主机名格 `chost`——它是跨平面合并的键。
+    /// 口径与 U141/U145 同一条：字段在末尾 + `#[serde(default)]`，旧对端的 ping/pong
     /// 没有这一格必须解成 `None`（`None` = 这一发不合并，退回今天那两个节点；判坏则等于把
     /// 「对面版本旧」变成「对面消失了」，那是回归）。
     /// 用 `Option<String>` 而不是空串：空串要再解释一次「未入圈」还是「旧版本」，而这两件都不是键。
+    /// hello 不在这张名单上——合并键的读者是还没认识你的设备，直连腿到达时那一读早已过去。
     #[test]
     fn identity_frames_carry_optional_circle_host() {
         for old in [
             br#"{"t":"ping","v":1,"host":"lan-a","disp":"A"}"#.as_slice(),
             br#"{"t":"pong","v":1,"host":"lan-a","disp":"A","ip":"192.0.2.7","tcp":11010}"#.as_slice(),
-            br#"{"t":"hello","v":1,"host":"lan-a","disp":"A"}"#.as_slice(),
         ] {
-            let f = udp_decode(old).expect("旧形状的三帧照常解得出来");
+            let f = udp_decode(old).expect("旧形状的两帧照常解得出来");
             let chost = match f {
-                LanFrame::Ping { chost, .. }
-                | LanFrame::Pong { chost, .. }
-                | LanFrame::Hello { chost, .. } => chost,
-                other => panic!("形状不是三帧之一: {other:?}"),
+                LanFrame::Ping { chost, .. } | LanFrame::Pong { chost, .. } => chost,
+                other => panic!("形状不是两帧之一: {other:?}"),
             };
             assert_eq!(chost, None, "旧对端没有 chost 这一格，要解成 None");
         }
@@ -325,7 +319,6 @@ mod tests {
                 tcp: 11010,
                 chost: Some("dev-1".into()),
             },
-            LanFrame::Hello { v: PROTO_V1, host: "lan-a".into(), disp: "A".into(), chost: Some("dev-1".into()) },
         ] {
             assert_eq!(udp_decode(&udp_encode(&f)), Some(f.clone()), "{f:?} 要逐字回来");
         }

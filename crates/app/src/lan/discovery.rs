@@ -26,6 +26,9 @@ pub const KEY_MAX: usize = 120;
 
 /// 一台局域网设备。`tcp` 是对端 pong 播报的**实际**直连口（双实例降级时那是 ephemeral 口，
 /// 不是常量）；只由 Ping 登记时以公认端口猜（`lan_tcp_port`），首个 pong 到达即修正。
+/// `circle_host` = 对端在**圈子面**的主机名（`dev-N`），跨平面合并的键。它只有 UDP 发现腿能给：
+/// 直连 hello 到达时对面早已在我表里了。`None` = 对面未入圈或版本旧——前端据此**不并**，
+/// 退回今天那两个节点（并错的代价比不并大得多）。
 #[derive(Clone, Debug)]
 pub struct Device {
     pub hostname: String,
@@ -35,6 +38,7 @@ pub struct Device {
     pub online: bool,
     pub friend: bool,
     pub last_seen_round: u64,
+    pub circle_host: Option<String>,
 }
 
 /// hostname → Device 的登记表。所有写路径都返回「是否有对外可见的变化」：
@@ -70,7 +74,17 @@ impl Registry {
 
     /// 插入或刷成在线，轮次由本写入在临界区内自取。`tcp=None` 表示「这条帧没播报端口」
     /// ——保留已有值，缺省用公认口。
-    pub fn upsert(&self, host: &str, disp: &str, ip: &str, tcp: Option<u16>, friend: bool) -> Option<Device> {
+    /// `chost` **按最新一帧覆盖**（不像 tcp 那样保留旧值）：这一格是「对面此刻在不在圈里」的观测，
+    /// 不再申报就是它退圈了/降级了，留着旧值会把两个本来该分开的节点并在一起。
+    pub fn upsert(
+        &self,
+        host: &str,
+        disp: &str,
+        ip: &str,
+        tcp: Option<u16>,
+        friend: bool,
+        chost: Option<String>,
+    ) -> Option<Device> {
         self.with(|m| match m.devices.get_mut(host) {
             None => {
                 let d = Device {
@@ -81,6 +95,7 @@ impl Registry {
                     online: true,
                     friend,
                     last_seen_round: m.round,
+                    circle_host: chost,
                 };
                 m.devices.insert(host.to_string(), d.clone());
                 Some(d)
@@ -95,6 +110,7 @@ impl Registry {
                 }
                 d.display_name = disp.to_string();
                 d.friend = friend;
+                d.circle_host = chost;
                 flip.then(|| d.clone())
             }
         })
@@ -157,6 +173,9 @@ impl Registry {
                     online: false,
                     friend: true,
                     last_seen_round: 0,
+                    // 好友表里没有这一格（它是持久化的联系人名册，不是观测）：
+                    // 补进来的行先不并，等它自己的 ping/pong 到达再落键。
+                    circle_host: None,
                 });
             }
             for (h, d) in m.devices.iter_mut() {
@@ -172,6 +191,10 @@ pub struct Discovery {
     friends: Arc<FriendStore>,
     /// 与 DirectServer 共享的同一份 Arc（LanService 创建，T6）：身份只有一个真源。
     identity: Arc<Mutex<(String, String)>>,
+    /// 本机在**圈子面**的主机名（`dev-N`）。单独一颗 Cell，不并进上面那个 `(host, disp)` 元组：
+    /// 那一颗由 `FriendStore::identity()` 持久化，而这一个是**运行时事实**——入圈才有、退圈即无，
+    /// 落进好友表就变成「重启后还顶着个已作废的圈子主机名」。
+    circle_host: Arc<Mutex<Option<String>>>,
     /// pong 里播报的直连服务口（本实例实际绑定的那个）。
     tcp_port: u16,
     scan_wait: Duration,
@@ -185,6 +208,7 @@ impl Discovery {
         tcp_port: u16,
         scan_wait: Duration,
         identity: Arc<Mutex<(String, String)>>,
+        circle_host: Arc<Mutex<Option<String>>>,
         tx: broadcast::Sender<LanEvent>,
     ) -> Result<Arc<Self>, String> {
         let udp = Arc::new(UdpSocket::bind(bind).await.map_err(|e| e.to_string())?);
@@ -197,6 +221,7 @@ impl Discovery {
             registry: Arc::default(),
             friends,
             identity,
+            circle_host,
             tcp_port,
             scan_wait,
             tx,
@@ -254,6 +279,16 @@ impl Discovery {
         self.friends.set_display_name(disp);
     }
 
+    /// M5d：入圈/退圈后同步圈子主机名（supervisor 三处与 `set_display_name` 同批调用）。
+    /// `None` = 退圈/未入圈——此后发出的每一帧都不带键，对面的合并随之撤掉（不并比并错安全）。
+    pub fn set_circle_host(&self, chost: Option<String>) {
+        *lock(&self.circle_host) = chost;
+    }
+
+    fn own_circle_host(&self) -> Option<String> {
+        lock(&self.circle_host).clone()
+    }
+
     async fn ping_all(&self) {
         let ping = proto::udp_encode(&self.ping_frame());
         // 逐接口定向广播 + 一条全局广播：只发 255.255.255.255 在默认路由是 VPN/TUN 的机器上
@@ -278,7 +313,8 @@ impl Discovery {
 
     fn ping_frame(&self) -> LanFrame {
         let (host, disp) = lock(&self.identity).clone();
-        LanFrame::Ping { v: PROTO_V1, host, disp, chost: None }
+        let chost = self.own_circle_host();
+        LanFrame::Ping { v: PROTO_V1, host, disp, chost }
     }
 
     fn emit_devices(&self, devs: Vec<Device>) {
@@ -309,10 +345,11 @@ impl Discovery {
     }
 
     /// 测试缝：按 pong 视角预置一台设备（disp/ip/tcp 全给定）——聚合层测试借此构造对端。
+    /// 圈子主机名不带：那一格只有真帧才给（`chost` 是观测，不是构造参数）。
     #[cfg(test)]
     pub fn upsert_test(&self, host: &str, disp: &str, ip: &str, tcp: u16) {
         let friend = self.friends.is_friend(host);
-        self.registry.upsert(host, disp, ip, Some(tcp), friend);
+        self.registry.upsert(host, disp, ip, Some(tcp), friend, None);
     }
 }
 
@@ -329,11 +366,12 @@ async fn listen(this: Arc<Discovery>) {
         };
         let Some(frame) = proto::udp_decode(&buf[..n]) else { continue };
         match frame {
-            LanFrame::Ping { v, host, disp, chost: _ } => {
+            LanFrame::Ping { v, host, disp, chost } => {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
                     continue;
                 }
                 let (me_host, me_disp) = lock(&this.identity).clone();
+                let me_chost = this.own_circle_host();
                 // 发现帧走 255.255.255.255 广播，本机 socket 会收到自己发出的那一帧——不剔掉就是把自己登记成 peer
                 // （M3a 真机上那枚永不掉线的「环外自己」）。判据只能按 host 不能按源 IP：
                 // M2 的同机双实例验收拓扑里两台设备共用 127.0.0.1，按 IP 过滤会把对端当成自己。
@@ -345,7 +383,7 @@ async fn listen(this: Arc<Discovery>) {
                 let friend = this.friends.is_friend(&host);
                 // 先登记再决定回探：回探只发给「此前不认识」的 host，登记在前保证即使
                 // 对端的 pong 与我们的回探交错在路上，也不会形成二次回探。
-                let d = this.registry.upsert(&host, &disp, &ip, None, friend);
+                let d = this.registry.upsert(&host, &disp, &ip, None, friend, chost);
                 if let Some(d) = d {
                     this.emit_devices(vec![d]);
                 }
@@ -355,7 +393,7 @@ async fn listen(this: Arc<Discovery>) {
                     disp: me_disp.clone(),
                     ip,
                     tcp: this.tcp_port,
-                    chost: None,
+                    chost: me_chost.clone(),
                 });
                 if let Err(e) = this.udp.send_to(&pong, src).await {
                     tracing::debug!("局域网 pong 应答未成: {e}");
@@ -365,14 +403,14 @@ async fn listen(this: Arc<Discovery>) {
                         v: PROTO_V1,
                         host: me_host,
                         disp: me_disp,
-                        chost: None,
+                        chost: me_chost,
                     });
                     if let Err(e) = this.udp.send_to(&ping, src).await {
                         tracing::debug!("局域网回探 ping 未成: {e}");
                     }
                 }
             }
-            LanFrame::Pong { v, host, disp, tcp, .. } => {
+            LanFrame::Pong { v, host, disp, tcp, ip: _, chost } => {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
                     continue;
                 }
@@ -384,7 +422,7 @@ async fn listen(this: Arc<Discovery>) {
                 // ip 一律以观测源为准：自报字段在 NAT/多网卡下会说谎，源地址不会（spec 已知风险 3）。
                 let ip = src.ip().to_string();
                 let friend = this.friends.is_friend(&host);
-                if let Some(d) = this.registry.upsert(&host, &disp, &ip, Some(tcp), friend) {
+                if let Some(d) = this.registry.upsert(&host, &disp, &ip, Some(tcp), friend, chost) {
                     this.emit_devices(vec![d]);
                 }
             }
@@ -420,6 +458,11 @@ mod tests {
         Arc::new(Mutex::new(("lan-a".into(), "A".into())))
     }
 
+    /// 未入圈那颗：裸启动的发现面没有圈子主机名，要能单独验它「什么都不带」的那一腿。
+    fn test_chost() -> Arc<Mutex<Option<String>>> {
+        Arc::new(Mutex::new(None))
+    }
+
     async fn start_disc(dir: &std::path::Path, wait: Duration) -> Arc<Discovery> {
         let (tx, _rx) = tokio::sync::broadcast::channel(16);
         Discovery::start_for(
@@ -428,6 +471,7 @@ mod tests {
             7445,
             wait,
             test_ident(),
+            test_chost(),
             tx,
         )
         .await
@@ -442,13 +486,13 @@ mod tests {
         let reg = Registry::default();
         assert_eq!(reg.begin_round(), 1, "扫描轮从 1 起开");
         let d = reg
-            .upsert("h", "H", "1.2.3.4", None, false)
+            .upsert("h", "H", "1.2.3.4", None, false, None)
             .expect("首次得见=可见变化");
         assert_eq!(d.last_seen_round, 1, "本轮开闸后写入的帧带本轮");
         assert_eq!(reg.begin_round(), 2);
         reg.mark_offline("h");
         let d = reg
-            .upsert("h", "H", "1.2.3.4", None, false)
+            .upsert("h", "H", "1.2.3.4", None, false, None)
             .expect("翻在线=可见变化");
         assert_eq!(d.last_seen_round, 2, "轮次在读锁临界区里取——外面递不进旧值");
         assert!(
@@ -498,6 +542,101 @@ mod tests {
         // A 的 registry 里 B 已上线（收 Ping 即登记，不等它的 pong）
         let devs = a.registry_snapshot();
         assert!(devs.iter().any(|x| x.hostname == "lan-b" && x.online && x.ip == "127.0.0.1"));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// M5d 钉（发现腿·出向）：入圈之后本机发的 pong 与回探 ping 都带上圈子主机名——
+    /// 那是对面把「同一台手机的两个节点」并成一个的唯一键，只有 UDP 腿能把它送给还不认识我的设备。
+    /// 两帧都要带：pong 是「我答了你」，回探 ping 是「我也第一次看见你」，收到哪一帧都该立刻有键。
+    #[tokio::test]
+    async fn joined_discovery_announces_its_circle_host_in_both_replies() {
+        let d = tmp_dir("chost-out");
+        let a = start_disc(&d, Duration::from_millis(50)).await;
+        a.set_circle_host(Some("dev-7".into()));
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        let ping = proto::udp_encode(&proto::LanFrame::Ping {
+            v: proto::PROTO_V1,
+            host: "lan-b".into(),
+            disp: "B".into(),
+            chost: None,
+        });
+        raw.send_to(&ping, a.local_addr()).await.unwrap();
+        let mut buf = [0u8; 2048];
+        let mut seen = vec![];
+        for _ in 0..2 {
+            let (n, _) = tokio::time::timeout(Duration::from_secs(1), raw.recv_from(&mut buf))
+                .await
+                .expect("pong 与回探 ping 应在 1s 内到齐")
+                .unwrap();
+            seen.push(proto::udp_decode(&buf[..n]).expect("回帧解得出来"));
+        }
+        for f in &seen {
+            let chost = match f {
+                proto::LanFrame::Pong { chost, .. } | proto::LanFrame::Ping { chost, .. } => chost,
+                other => panic!("不该收到其它帧: {other:?}"),
+            };
+            assert_eq!(chost.as_deref(), Some("dev-7"), "入圈后两帧都带圈子主机名: {f:?}");
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// M5d 钉（发现腿·未入圈）：没进圈的那台不该为这个键白占字节，也不该让对面猜出一个假主机名。
+    /// 这一条在接线前就成立（那时恒 None），它是**回归钉**不是 RED：接线后 None 那一腿必须还在。
+    #[tokio::test]
+    async fn bare_discovery_announces_no_circle_host() {
+        let d = tmp_dir("chost-bare");
+        let a = start_disc(&d, Duration::from_millis(50)).await;
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        let ping = proto::udp_encode(&proto::LanFrame::Ping {
+            v: proto::PROTO_V1,
+            host: "lan-b".into(),
+            disp: "B".into(),
+            chost: None,
+        });
+        raw.send_to(&ping, a.local_addr()).await.unwrap();
+        let mut buf = [0u8; 2048];
+        for _ in 0..2 {
+            let (n, _) = tokio::time::timeout(Duration::from_secs(1), raw.recv_from(&mut buf))
+                .await
+                .expect("两帧应在 1s 内到齐")
+                .unwrap();
+            let f = proto::udp_decode(&buf[..n]).expect("回帧解得出来");
+            let chost = match &f {
+                proto::LanFrame::Pong { chost, .. } | proto::LanFrame::Ping { chost, .. } => chost,
+                other => panic!("不该收到其它帧: {other:?}"),
+            };
+            assert_eq!(chost.as_deref(), None, "未入圈那一发不许带键（线上形状与旧版本逐字相同）: {f:?}");
+        }
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// M5d 钉（发现腿·入向）：对端申报的圈子主机名要落到登记表那一行并随 Device 出界——
+    /// 前端认「这就是我已在圈子里看见的那台设备」只有这个键能做（局域网 host 每安装唯一，
+    /// 显示名用户可以撞、`ip` 会变、`virtual_ipv4` 与 `dev-N` 同出一个序数不是独立信息）。
+    /// 旧对端不申报 → 行上是 `None` → 前端不并（退回今天那两个节点，而不是并错）。
+    #[tokio::test]
+    async fn observed_circle_host_lands_on_the_device_row() {
+        let d = tmp_dir("chost-in");
+        let a = start_disc(&d, Duration::from_millis(50)).await;
+        let raw = UdpSocket::bind("127.0.0.1:0".parse::<SocketAddr>().unwrap()).await.unwrap();
+        let ping = proto::udp_encode(&proto::LanFrame::Ping {
+            v: proto::PROTO_V1,
+            host: "lan-b".into(),
+            disp: "B".into(),
+            chost: Some("dev-3".into()),
+        });
+        raw.send_to(&ping, a.local_addr()).await.unwrap();
+        let got = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Some(x) = a.registry_snapshot().iter().find(|x| x.hostname == "lan-b") {
+                    return x.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("lan-b 应随 ping 入表");
+        assert_eq!(got.circle_host.as_deref(), Some("dev-3"), "申报进来的键要挂在设备行上");
         std::fs::remove_dir_all(&d).ok();
     }
 
@@ -585,6 +724,7 @@ mod tests {
             7445,
             Duration::from_millis(50),
             test_ident(),
+            test_chost(),
             tx,
         )
         .await

@@ -96,6 +96,16 @@ pub fn circle_joined(loaded: &LoadOutcome) -> bool {
     matches!(loaded, LoadOutcome::Ok(c) if !c.revoked)
 }
 
+/// M5d：本机该不该向局域网面播报自己的**圈子主机名**（`dev-N`）——`chost` 的唯一读法。
+/// 与 `circle_joined` 同一条判据（那张表钉着二者不分叉）：已撤销的凭证还在盘上，但它对应的
+/// `dev-N` 已经不属于这台机器了，继续播会让对端把它并到一个空位上。
+pub fn circle_host_of(loaded: &LoadOutcome) -> Option<String> {
+    match loaded {
+        LoadOutcome::Ok(c) if !c.revoked => Some(c.hostname.clone()),
+        _ => None,
+    }
+}
+
 /// PC-3：LAN 重试判据（纯函数，表见下方测试）。`launch` 只跑一次，`LanService::start` 失败后
 /// `lan_error` 永远不会被清——圈子装配重试环不碰 LAN。一个端口被占、另一个 app 释放掉它，
 /// 那条降级人话就成了假情报，唯一出路是重启程序。重试环每轮再判一次：只在「还没装上」且
@@ -123,9 +133,13 @@ pub async fn launch(state: AppState, handle: AppHandle) {
                     // F-2：泵持有 store——Device 事件的 unread 与快照命令同一份读法（spec §7 一处口径）。
                     spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
                     // 已入圈的设备重启即以自己的身份进局域网面（未入圈时配置缺席，静默跳过）。
-                    if let LoadOutcome::Ok(c) = load_config(&dir).await {
+                    let loaded = load_config(&dir).await;
+                    if let LoadOutcome::Ok(c) = &loaded {
                         lan.set_display_name(&c.display_name);
                     }
+                    // M5d：冷启时那一格也要同步（不只在 bootstrap 成功尾）——LAN 先于圈子装配起来，
+                    // 盘上有未撤销的凭证就该立刻播，别让对端在 bootstrap 完成前少一个键。
+                    lan.set_circle_host(circle_host_of(&loaded));
                 }
                 // LAN 起不来只降级局域网面：圈子照装（spec §9）。上游原文（e）只进日志；
                 // F-4：降级人话落 state.lan_error，随 circle_status/circle:changed 出界（表驱动一句）。
@@ -240,6 +254,9 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     // M5：装配成功即把圈子身份同步给局域网面（cfg 下面要 move 进 Hub，先读）。LAN 降级态 no-op。
     if let Some(lan) = state.lan() {
         lan.set_display_name(&cfg.display_name);
+        // M5d：走到这里 = 盘上那份凭证未撤销（`revoked` 在装配开头就 return 了），
+        // 所以 `dev-N` 此刻确实归本机，可以播给局域网对端当合并键。
+        lan.set_circle_host(Some(cfg.hostname.clone()));
     }
     // M4d：被踢感知的订阅句柄必须在 cfg/osnet move 进 Hub **之前**取（I2：watch 任务只持这条
     // `watch::Receiver<bool>`，绝不持 `Arc<RosterSync>`——多捏一份 sender 就永不落、changed() 不可 Err、
@@ -465,9 +482,13 @@ async fn relaunch_lan(state: AppState, handle: AppHandle) {
         Ok(lan) => {
             state.install_lan(lan.clone());
             spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
-            if let LoadOutcome::Ok(c) = load_config(&dir).await {
+            let loaded = load_config(&dir).await;
+            if let LoadOutcome::Ok(c) = &loaded {
                 lan.set_display_name(&c.display_name);
             }
+            // M5d：这一份 LanService 是新建的，circle_host 槽默认空——不补这一格，
+            // 端口空出来之前入的圈会在局域网面上「有名字但没有合并键」。
+            lan.set_circle_host(circle_host_of(&loaded));
             // 清 lan_error 必须在 install_lan 之后：has_lan 现在才翻成 true，下一次环的判据
             // 走「已装上就不动」分支；不清就每 15s 白起一份 LanService（旧的还被 Arc 持着，会撞端口）。
             state.set_lan_error(None);
@@ -520,6 +541,11 @@ async fn stop_plane_and_osnet(state: &AppState) {
 /// 与 `shutdown` 的唯一区别：这里**不**置 shutting_down——退圈/被踢后用户可重新入网，装配门必须留着。
 pub async fn teardown_plane_and_osnet(state: &AppState, handle: &AppHandle) {
     stop_plane_and_osnet(state).await;
+    // M5d：退圈/被踢必须撤回那一格——凭证留在盘上（`mark_revoked` 只标记不删），
+    // 若 LAN 面继续播旧 `dev-N`，对端会把这台已出圈的机器并到一个它不再占用的序号上。
+    if let Some(lan) = state.lan() {
+        lan.set_circle_host(None);
+    }
     state.set_error(None);
     crate::platform::set_keep_alive(handle, false);
     emit_event(handle, EV_CIRCLE, crate::commands::circle_status_of(state).await);
@@ -690,6 +716,33 @@ mod tests {
         assert!(retry_needed(false, &Some("x".into())), "入网了但装配失败：到点重试");
     }
 
+    /// M5d：`chost` 的读法表。给局域网面播的那一格必须和 `joined` **同一个口径**：
+    /// 盘上有文件不等于「还在圈里」——已撤销的凭证一旦播出去，对端会把这台机器合并到一个
+    /// 它早已不再占用的 `dev-N` 上（服务端重建库后序号还能复用），并错的代价比不并大。
+    #[test]
+    fn circle_host_of_table() {
+        assert_eq!(circle_host_of(&LoadOutcome::Missing), None);
+        assert_eq!(circle_host_of(&LoadOutcome::Broken), None);
+        assert_eq!(
+            circle_host_of(&LoadOutcome::Ok(cfg(None))),
+            Some("dev-1".to_string()),
+            "在圈里才播自己的圈子主机名"
+        );
+        assert_eq!(
+            circle_host_of(&LoadOutcome::Ok(SavedConfig {
+                revoked: true,
+                ..cfg(None)
+            })),
+            None,
+            "已撤销的凭证不许播——口径必须与 circle_joined 一致"
+        );
+        assert_eq!(
+            circle_joined(&LoadOutcome::Ok(cfg(None))),
+            circle_host_of(&LoadOutcome::Ok(cfg(None))).is_some(),
+            "joined 与 chost 两个口径不许分叉"
+        );
+    }
+
     /// M4d N2：`joined` 的读法表。盘上有文件 ≠ 入网——被踢后那份凭证是**故意留着**的
     /// （mark_revoked 只标记不删），它必须读成未入网，否则顶栏卡在「已入圈 + 连接中…」。
     #[test]
@@ -772,6 +825,7 @@ mod tests {
             online: true,
             friend: false,
             last_seen_round: 0,
+            circle_host: None,
         };
         assert_eq!(lan_device_dto(&store, &dev("lan-1")).await.unread, 1, "有未读行即带真值");
         assert_eq!(lan_device_dto(&store, &dev("lan-2")).await.unread, 0, "挂不到就是 0");

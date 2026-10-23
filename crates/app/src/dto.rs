@@ -296,6 +296,9 @@ pub struct LanPeerDto {
     /// lan_interconnect）与泵的 Device 事件都现读同一 store 的 `inbox_unread_counts`——
     /// 事件帧绝不带空表合成的假 0（那会把真相快照刚挂上的角标清零）。
     pub unread: i64,
+    /// M5d：这台局域网设备在**圈子面**的主机名（`dev-N`），由它自己发的 ping/pong 带来。
+    /// `null` = 对面未入圈或版本旧 → 前端**不并**，退回两个节点（并错比不并贵）。
+    pub circle_host: Option<String>,
 }
 
 /// 映射口径与 `peers_dto` 同源：unread 按 hostname 挂、挂不到就是 0。
@@ -306,6 +309,7 @@ pub fn lan_peer_dto(d: &crate::lan::discovery::Device, unread: &[(String, i64)])
         ip: d.ip.clone(),
         online: d.online,
         friend: d.friend,
+        circle_host: d.circle_host.clone(),
         unread: unread
             .iter()
             .find(|(h, _)| h == &d.hostname)
@@ -741,7 +745,28 @@ mod tests {
             online,
             friend,
             last_seen_round: 0,
+            circle_host: None,
         }
+    }
+
+    /// M5d：`circleHost` 要出界——前端合并两平面节点靠的就是这一格，缺席（`null`）即不并。
+    /// `ip` 出界而 `tcp` 不出界的旧口径不变。
+    #[test]
+    fn lan_peer_dto_carries_circle_host() {
+        let d = lan_peer_dto(
+            &crate::lan::discovery::Device {
+                circle_host: Some("dev-3".into()),
+                ..lan_dev("lan-1", "One", "10.0.0.5", true, false)
+            },
+            &[],
+        );
+        assert_eq!(d.circle_host.as_deref(), Some("dev-3"));
+        let ser = serde_json::to_string(&d).unwrap();
+        assert!(ser.contains("\"circleHost\":\"dev-3\""), "{ser}");
+        // 未入圈的观测不许合成一个空串：前端要能拿 null 判「不并」。
+        let none = lan_peer_dto(&lan_dev("lan-2", "Two", "10.0.0.6", true, false), &[]);
+        assert_eq!(none.circle_host, None);
+        assert!(serde_json::to_string(&none).unwrap().contains("\"circleHost\":null"));
     }
 
     /// M5 T7 门：unread 按 hostname 挂（口径与 `peers_dto` 同源）；`ip` **要**出界（前端不显示但要可查），
