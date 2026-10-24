@@ -5135,11 +5135,83 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 **此刻（18:2x 现读）**：桌面一具 **57599**（默认 filter、15:24:23 起，`pgrep -fl oschat` 只回这一条）——本节**没起第二具、也没停这一具**（换载体 = 先问那一类，本轮没发生）；`adb devices -l` 的「List of devices attached」下面 **0 行** ⇒ 没有设备接上，载体面读不了；`/Applications/oschat.app`（10-20 旧产物）没起。工作树：`crates/osshare/src/server.rs` **782** 行、`crates/osshare/tests/server.rs` **1351** 行，`git diff --stat` = **182 insertions / 30 deletions**（HEAD `eb0d8b3`）。
 **卫生**：本节没有新的设备/网络读数要挡——桩里的 id 全是测试自造标签（`pf*`、`ff*`、`srv-permit-*`），内容是 `i % 251` 造的 4096 B 伪随机字节；一个真实 share uuid、一枚 IP、一个圈子名、一条正文都没进档，`device_token` / `meta_json` / 匹配码一列没碰；没用 System Events、没有会 activate 的点击探针。落盘：`/tmp/m5f_lan_e2e.log`；证伪两发的临时备份 `/tmp/m5f_server.keep` 已在还原后删除。
 **门**：本节落码 ⇒ 门读数在 42.5，**不是**「只动台账」。
-**下一档**：① 用本档**未动用**的重编额度把这一形带进产物（按产物类型各一次：桌面 `.app` / debug APK / release APK），之后才有 `share ack tail` 与文件臂真机那一格可判；② `write-timeout` 那笔写本身仍未结（40.5 原句不动；候选仍是「Ack 走一条不等完成信号的写」或把 `WRITE_TIMEOUT` 与 keep-alive 语义拆开——落它 = 又一次重编）【收口后又探了一腿：根因今天取不到，登记不修，见 42.7】；③ 41.7 那两截照旧（换一对只走局域网、不同圈的设备；或给 LAN 面留一个不依赖动作条的出口）；④ 没变的那几条照旧（U105 半截、U137、「有声」、#352 那只眼睛、39.5 节流要不要露到界面）。
+**下一档**：① 用本档**未动用**的重编额度把这一形带进产物（按产物类型各一次：桌面 `.app` / debug APK / release APK），之后才有 `share ack tail` 与文件臂真机那一格可判【§43 结掉这一格。两半成因要记正：`share ack tail` 是 WARN、旧产物里就有这枚串，挡住它的是本小节「此刻」那具载体的 stderr=`/dev/null` ⇒ **进产物靠重编、有面靠 stderr**，见 43.0/43.1】；② `write-timeout` 那笔写本身仍未结（40.5 原句不动；候选仍是「Ack 走一条不等完成信号的写」或把 `WRITE_TIMEOUT` 与 keep-alive 语义拆开——落它 = 又一次重编）【收口后又探了一腿：根因今天取不到，登记不修，见 42.7】；③ 41.7 那两截照旧（换一对只走局域网、不同圈的设备；或给 LAN 面留一个不依赖动作条的出口）；④ 没变的那几条照旧（U105 半截、U137、「有声」、#352 那只眼睛、39.5 节流要不要露到界面）。
 
 ### 42.7 收口后又探了一腿：`write-timeout` 那笔写的根因今天**取不到**，登记不修（本节不改任何代码）
 
 * **来源面先收窄一格**：那 11 枚 `share error write-timeout` 出自 [crates/osshare/src/error.rs:24](../../crates/osshare/src/error.rs) 的 `ShareError::token` 构造点，而 token 为 `WriteTimeout` 只有两条生产来源——`send_msg` 的超时臂（[crates/osshare/src/wire.rs:57-59](../../crates/osshare/src/wire.rs)，detail `frame write timed out`）与 `ShareError::osnet` 的 `Timeout` 臂（error.rs:35）；后者全仓生产调用点**唯一** = 客户端 dial 的 `map_err`（[crates/osshare/src/client.rs:197](../../crates/osshare/src/client.rs)，`grep -rn "ShareError::osnet" crates --include=*.rs | grep -v tests` 只回这两处）。⇒ 40.5 那批与 commit 1:1 的偏移只能是**收件侧那帧 Ack 的写**，不是发端拨号。
 * **「对端根本不收」在协议读码面不成立**：客户端两条臂都 await 那帧 Ack（client.rs:224 / :229 / :253，`read_ack` 定义 :299-300、走 `to.idle` = `IDLE_TIMEOUT` 30 s，wire.rs:9）。⇒ 桌面那笔小写挂满 10 s 的期间，对面是有一个**活着且在等的读**的。挂点在协议之下，三种可能分不开：Android 把套接字冻住 / 覆盖网背压 / 发端那个读比这 10 s 更晚才被调度。
 * **代价口径复量，别把它读成「防丢信」**：`is_terminal` 只圈三枚（[crates/osshare/src/outbox.rs:108-110](../../crates/osshare/src/outbox.rs)）⇒ `WriteTimeout` / `SendClosed` 都走 `Exec::Retry`、退避 `BACKOFF_BASE_SECS = 30`（outbox.rs:27）⇒ 收件已落库、发端仍绕一圈重发（靠 `already_had` 去重）。39.4 那批 +30.666 / +32.665 s 就是同一条腿。⇒ 修它的收益 = 发端那一格少等约 40 s，不是「消息会丢」。
-* **分开三种可能要的是同帧对齐**：发送侧 `read_ack` 的**返回时刻** + 桌面那笔 Ack 写的结果 + 当时手机的前台/冻结态。今天 `adb devices -l` **0 台**（42.6 现读）⇒ 取不到。⇒ **登记不修**（不是 PASS、不是 FAIL），也不拿猜测去换一次重编；40.5 与 42.6 那两条原句一字不动。
+* **分开三种可能要的是同帧对齐**：发送侧 `read_ack` 的**返回时刻** + 桌面那笔 Ack 写的结果 + 当时手机的前台/冻结态。今天 `adb devices -l` **0 台**（42.6 现读）⇒ 取不到。⇒ **登记不修**（不是 PASS、不是 FAIL），也不拿猜测去换一次重编；40.5 与 42.6 那两条原句一字不动。**【§43 取到了：手机接回 USB、换载体当场授权，那三件在同两发上凑齐 ⇒ 上面三种可能里「Android 冻住套接字」与「发端那个读比这 10 s 更晚才被调度」两条被读数排除，第三条换了形状（不是字节挤不出去，是那笔 flush 等不到让自己出队的 ACK 处理，落点在上游 `poll_flush`）；「登记不修」这句照旧成立，见 §43.3–43.5。】**
+
+## 43. M5g：§42 那一形**进了产物**、载体第一次带 stderr 出口 ⇒ **文件臂真机那一格判成立**（`share ack tail` 首次现读、库 80→82 / file 9→10）；42.7 要的**同帧取证三件全取到**，那三种可能里两条被读数排除、落点钉到上游 `poll_flush` 的「等对端 ACK 把自己出队」语义——**登记不修** · 2026-10-24 08:39–09:0x
+
+### 43.0 本节判了什么、没判什么
+
+* **判成立 = 文件臂那一格**：手机→桌面一发文件把成功尾整条走完（commit → publish → 还格子 → 那帧末 Ack → :501 那枚 WARN），库里有行，发端 chip 已送达。
+* **判成立 = 42.7 那三件取证**：手机接回 USB、换载体当场授权 ⇒ 发送侧 `read_ack` 的返回时刻（上界）、桌面那笔 Ack 写的结果、当时手机的前台态在同一发上凑齐（43.3）。
+* **没判 §42 那一形**（最要紧的一条限界，别把本节读成「§42 在真机上复验过」）：§42 动的是文件臂**失败出口**那三笔终结 Ack 的位置（超声明总长 / 位置不对的帧 / 全量校验失配）。本轮三条形**一条都没走到**——载体 stderr 16 行里 `share transfer`（[crates/osshare/src/server.rs:483](../../crates/osshare/src/server.rs)）**0 枚**；同谓词的活对照 = 同一份 stderr、同一级别档、成功尾 :501 那枚 **1 命中** ⇒ 那枚 0 是「没走到那三支」，不是「面坏了」。那一形的判据仍旧只有 §42.2 那条行为测试。
+* **`share ack tail` 首次现读的成因要记正**：它是 **WARN**，旧产物（上一节现读那具 57599）里这枚串就在。挡住它的从来不是产物形状，是 42.6 现读那具载体的 **stderr=`/dev/null`**。⇒ 42.6① 那句「…之后才有 `share ack tail` 与文件臂真机那一格可判」两半成因不同：**进产物靠重编，有面靠 stderr**（指针已插在 42.6① 那一句里）。
+* **不修**：本节把 42.7 那三种可能收窄成一种落点，`write-timeout` 这一腿仍未结；40.5 / 42.6② / 42.7 原句一字不动。再往下分要**又一次重编**（43.5 末段），而本档桌面那一型唯一一次合法重编已经花在 §42 那一形上。
+* 两套钟要分清：`fmt` 那串是 **UTC**（带 µs）、`ps`/`open` 那侧是**本地 CST=UTC+8**。下面 43.1–43.4 的时间戳一律按原始面写，不做换算；只有 43.3 那一处跨钟换算显式写出偏移。
+
+### 43.1 重编那一发与载体两替（读数）
+
+* **门自带的产物读数**：`bash scripts/m4/desktop_bundle.sh` → `/tmp/m5g_bundle.log`（379 行）末行「**M4g DESKTOP BUNDLE GATE PASS: 六步全绿**」。链路：`Compiling easytier v2.7.0 (…tag=v2.7.0#8b7f1f01)` → `Compiling osnet` → `Compiling osshare v0.2.0` → `Compiling app v0.2.0` ⇒ §42 那批源码在这发里**真进了编译单元**（不是只过 ⑤ 的编译门）→ `Finished release profile [optimized] in 4m 37s` → `Bundling oschat.app` → `Signing with identity "-"`（两处 `replacing existing signature`）→ `Finished 1 bundle … (30.83 MiB)`。
+* 产物结构⑤/⑥各一行「载体指纹：锚点「对方拒绝接收」=1 本批「文件在传输途中损坏」=1」、`Info.plist entries=18`、`flags=0x2(adhoc)`、`Format=app bundle with Mach-O thin (arm64)`；dmg 那一腿 13M。二进制 `target/release/bundle/macos/oschat.app/Contents/MacOS/oschat` **32,150,112 B**、mtime `Oct 24 08:39:43 2026`、`shasum -a 256` 前缀 **c189a524829dbea5**。
+* **这一发不带 §42 的新字符串**（§42 改的是 `drop(permit)` 与 Ack 的**先后**，不是文案）⇒ ⑤/⑥ 那枚载体指纹**帮不上这一形的忙**；证明它进产物的只有上面那行 `Compiling osshare` 加下面「跑着的就是这一发」那一段。
+* **换载体（两替，都是当场授权那一类）**：旧 **57599**（默认 filter、stderr 无出口，上一节现读的那具）→ 新 **7332**（`lstart Sat Oct 24 08:43:15 2026`）。身份 = 同一枚 sha 前缀 c189a524829dbea5 加同一体积（产物 ↔ 跑着的那枚对得上，不是 10-20 那具 `/Applications/oschat.app` 旧产物）；env 现读带 `RUST_LOG=warn,osnet=debug,osshare=debug,app=debug,easytier=off,easytier_core=off,easytier_proto=off`（= §35.2 那枚 `capture_spec()` 串整串，不是裸 `debug`）；stderr→`/tmp/m5g-app.err`。
+* **DEBUG 面非空转**（这具载体值不值得起，由这条判）：同一份 stderr 里两枚 `share inbox commit`（:585，**只在 debug 档出**）都在 ⇒ 级别钉对了；`事件出界 inbox:new` 两枚、`roster changed → v8`、`链路建立 dev-1` 各成一行。
+
+### 43.2 文件臂那一格（手机→桌面，圈子面；`/tmp/m5g-app.err` 全文 16 行）
+
+| 发 | commit（:585，DEBUG） | 那笔 Ack 写的结果（error.rs:24，DEBUG） | 偏移 | 成功尾 WARN（:501） |
+| --- | --- | --- | --- | --- |
+| 文本 | 00:44:26.730997Z `kind=text from=dev-1 size=9` | 00:44:36.731892Z `share error write-timeout: frame write timed out` | **+10.000895 s** | **无**（0 枚） |
+| 文件 | 00:45:06.072636Z `kind=file from=dev-1 size=21` | 00:45:16.075400Z 同一串 | **+10.002764 s** | 00:45:16.075467Z `share ack tail`，比超时行**晚 67 µs** |
+
+* **文本那行为什么没有 WARN = 代码面读数，不是缺面**：文本臂把 ack 错误**丢弃**（[crates/osshare/src/server.rs:393](../../crates/osshare/src/server.rs) `let _ = self.ack(…)`），文件臂成功尾 match 了它并 warn（同文件 :499-501）。⇒ 同一谓词两行结果不同、且不同之处源码解释得起来——这就是「一枚 0 命中要配同谓词活对照」那条口径在本节的用法。
+* **入库复量**（只读 SQL，两枚快照 `/tmp/m5g_base` → `/tmp/m5g_after`）：`inbox` **80 → 82**（+2 = 上面那两发）、`kind='file'` **9 → 10**（+1 = 文件那一发）。
+* **手机侧那一枚 chip**：`/tmp/m5g_poll1.log` **441 行**、页内 200 ms 步长；前三枚 `{"none":true}`（那张卡片还不存在），第四枚起 `chipClass="chip delivered"` / `chipText="已送达"` 一直到样本尾——**438 枚连续、跨 94.159 s（手机自己那枚钟）、无回退**；441 枚里 `vis:"hidden"` **1 枚**，其余全 `visible`。
+* **为什么 chip 就是一个网络读数**（不是文案面）：`delivered` 只可能来自 `classify_report` 的 `rep.ok`（[crates/osshare/src/outbox.rs:568-574](../../crates/osshare/src/outbox.rs)，`rep.ok` 在 :569、调用点 :465），而 `Report` **只有一个构造器** `acked`，它的 `ok` 直接取自那帧 Ack（[crates/osshare/src/client.rs:141-150](../../crates/osshare/src/client.rs)，`ok: a.ok` 在 :144）；三处调用（:226 / :231 / :254，文件臂那一枚 = :254）各自都紧跟一帧 `read_ack`（文件臂 :253，定义 :299）。⇒ 「手机画了已送达」= 「那帧末 Ack 到发端了、且被解析成 ok」。
+* **判**：文件臂那一格**成立**。`Err(f)` 臂那三步（warn :483 → `drop(permit)` :487 → 尽力而为的 ack :489 → `return` :491）本轮**没有一发走到**（见 43.0 第三条）。
+
+### 43.3 42.7 要的「同帧对齐」：三件都在，两条可能当场被排除
+
+42.7 写明要分开那三种可能需要：**发送侧 `read_ack` 的返回时刻** + **桌面那笔 Ack 写的结果** + **当时手机的前台/冻结态**。三件读数：
+
+* **钟差**（跨钟换算唯一依赖它）：手机页面钟 vs mac 钟，测量窗三枚 **−1406 / −1408 / −1408 ms**；收口复量 `node /tmp/m5g_offset.mjs 6` 六枚 **−1429 … −1436 ms**；09:1x 第三次跑六枚 **−1411 … −1415 ms**（RTT 3–7 ms，同一次 CDP 往返前后各取一枚 mac 读数）。⇒ 三次跑横跨 −1406 … −1436，这枚会漂，所以下面只用它定数量级，**结论不靠它定**。
+* **`read_ack` 返回时刻（上界）**：chip 第一次被读到 = 手机钟 00:45:04.741 ⇒ 折 mac 钟 ≈ 00:45:06.15，即桌面 commit 之后 **约 +0.08 s**（取三次跑的极端钟差：−1406 ⇒ +74 ms、−1436 ⇒ +104 ms）。且这一枚是**上界**：卡片第一次出现就已经是已送达（前面只有 `{"none":true}` 三枚，复量核对 idx 0/1/2），采样步长 200 ms ⇒ 真值落在 [commit, commit+约 0.1 s]。
+* **手机前台态**：同一枚 poll 每行都带 `document.visibilityState`，441 枚里 **440 枚 visible**、1 枚 hidden；那 1 枚 hidden 复量落在 idx 1 = 卡片出现**之前**的 `none` 行 ⇒ **delivered 那 438 枚全 visible**，这一发不是冻在后台。
+
+⇒ 42.7 那三种可能的下场：
+
+1. **Android 把套接字冻住**：字节在 +0.1 s 内就到了发端手里、并被应用读走，手机这一发又在前台 ⇒ 它**不是必要成因**；43.4 又在两台 mac 之间复现同一形状 ⇒ 与 Android 无关。**作为唯一成因：排除。**
+2. **发端那个读比这 10 s 更晚才被调度**：与上面那个 +0.1 s 上界直接矛盾（差约 99 倍）。**排除。**
+3. **覆盖网背压**：还剩它，但**形状要改写**——不是「字节挤不出去」（字节 100% 出去了、还被对面读走了），是**那笔写的完成信号永远等不到**（43.5）。
+4. 顺带结掉 42.7 那条代价口径的一处**过强**：它写「代价 = 发端 `Exec::Retry` + 30 s 退避、不是丢信」。这只适用于**发端自己那条写腿**超时的那些发（39.4 那批 +30.666 / +32.665 s）。本轮这三条读数是**收件侧**那帧 Ack 的写超时，而发端在 +0.1 s 就读到了 Ack ⇒ chip 已送达、**没有 Retry 痕迹**。⇒ 这条腿的实际代价是：**每收一发挂住一个 handler 任务整个 `WRITE_TIMEOUT`** + **成功路径上一枚看起来像失败的 WARN**；格子不受影响（那正是 §39.5/§42 买到的东西）。42.7 原句一字不动，收窄记在这里。
+
+### 43.4 判别实验：把对端换成 mac（`/tmp/m5g_diff.sh`，一次性）
+
+同一张 easytier 叠加网、同一份 osshare 代码、两具 `osctl serve`（A=dev-1 发、B=dev-2 收）。**两个刻意的口径**：① 写超时用**生产默认 10 s**（不注 `OSSHARE_WRITE_TIMEOUT_MS`）⇒ 与 m2 harness 那对 `2000/2000`（[scripts/m2/integration_local.sh:116](../../scripts/m2/integration_local.sh) `SERVE_ENV`）分开，那条门从来照不到 10 s 这一形；② `RUST_LOG` = 35.2 那枚串 ⇒ 两枚 DEBUG 与那枚 WARN 都读得到。
+
+* 发送端（`/tmp/m5g_diff/send.out`）：`RESULT … dev-2 delivered 0 - 4096` ⇒ **那帧 Ack 到发端了**（与手机侧同一判据）。
+* 接收端 B（`serve_b.err` 第 3–5 行）：commit 00:53:31.712564Z `kind=file from=dev-1 size=4096` → write-timeout 00:53:41.714389Z（**+10.001825 s**）→ `share ack tail` WARN 再 **+41 µs**。
+* ⇒ **对端类型不是变量**：手机文本 +10.000895 s、手机文件 +10.002764 s、mac↔mac +10.001825 s 三条独立采样，加上 39.4 那批 14 枚全落 10.0008–10.0022 s 带内 ⇒ 「定长 = `WRITE_TIMEOUT`（[crates/osshare/src/wire.rs:8](../../crates/osshare/src/wire.rs)）」这一条在本档又被钉了三次。
+* 42.7 的假设①（Android 特有）在这里被同一份代码、不同对端复现直接否掉；`osctl serve` 与桌面载体不撞端口这件事也有读数：叠加网把分享端口隧道掉了，本机 `lsof -iTCP:7443/7442 -sTCP:LISTEN` 空。
+
+### 43.5 落点钉到上游两行（读码，不是猜）
+
+`send_msg` 那 10 s 包的是整条 `encode_frame`（[crates/osshare/src/wire.rs:47-59](../../crates/osshare/src/wire.rs)，超时臂 detail `frame write timed out`）；`encode_frame` = 写 5 B 头（[crates/osshare-proto/src/lib.rs:203](../../crates/osshare-proto/src/lib.rs)）→ 写 payload（:204）→ **`w.flush().await`（:205）**。写半在叠加网上是 `tokio::io::split` 出来的（[crates/osnet/src/transport.rs:44-46](../../crates/osnet/src/transport.rs)，**没有 BufWriter**），底下就是 tokio_smoltcp 那枚 `TcpStream`。上游两行（钉版 = Cargo.lock 里 `tag=v2.7.0#8b7f1f0196…`，checkout 现读 `~/.cargo/git/checkouts/easytier-af9fb4bbe1f7758c/8b7f1f0`）：
+
+* `easytier-core/src/gateway/smoltcp/tokio_smoltcp/socket.rs:188` 的 `poll_flush`：`send_queue()==0`（:193-194）才 `Poll::Ready(Ok(()))`，否则 `register_send_waker` + `Pending`（:196-197）；同文件 `poll_write`（:171-187）里 `reactor.notify()` 只有 :182 一处、且紧跟在 `send_slice`（:181）之后，队列满时走 :185-186 注册 waker 后 `Pending`。⇒ 我们的 `flush()` 等的**不是**「字节交给网卡」，是**这一帧被对端 ACK、tx_buffer 因此出队到 0**。
+* smoltcp 0.14（workspace lock 里 `name = "smoltcp"` **1 枚**、0.14.0、两处引用）`src/socket/tcp.rs`：常规唤醒点是收到 ACK 后 `self.tx_buffer.dequeue_allocated(ack_len)`（:2084）紧跟的那枚 `self.tx_waker.wake()`（:2088）；另三处（:933 状态重置、:1430 `set_state`、:2852 `Closed`）都是**状态改变**顺带叫醒，不是「队列空了」。
+* ⇒ **机制表述（有读数支持的最小版本）**：那帧 Ack 的字节出去了、也被对端应用读走了，但**本端那笔 flush 没等到能让自己出队的那次 ACK 处理**，于是 `tokio::time::timeout` 把整条 `WRITE_TIMEOUT` 烧完、走 `ShareToken::WriteTimeout` 的构造点（error.rs:24，DEBUG）打那行。这解释了三件事同时成立：字节到得了、chip 已送达、那行超时照样在 +10.00 s。
+* **还分不开的一格（本节不下结论）**：那一枚 ACK 是**没回到本端 smoltcp**（叠加网丢了？被对端在 close 之前压住？），还是**回来了但没被 dispatch 到这条 socket**。要分开就得在超时那一刻把 `send_queue()` 与 socket state 打到 stderr ⇒ 那是**又一次重编**。⇒ 按「一档一次合法重编（按产物类型）」与「不拿猜测换重编」两条：**登记不修**，把这一格连同上面那句「再往下分的唯一配方」留给下一档。
+
+### 43.6 此刻 / 卫生 / 门 / 下一档
+
+**此刻（09:0x 现读、09:12 逐项复量）**：桌面跑的是**默认 filter 那一具**——pid **27937**、`lstart Sat Oct 24 08:59:53 2026`、同一枚产物字节（32,150,112 B / c189a524829dbea5）；`ps eww` 现读 `RUST_LOG=` 键 **0 条**、stderr 无出口；`m5e_ax wins 27937` = `windows=1`、`title=oschat` `role=AXWindow`；网络面：UDP `:7444` + TCP `:7445`、`:50856` 两枚 LISTEN + 两枚到 `:443` 的 ESTABLISHED（**地址与端口号背后的 IP 一律不入档**）。09:0x 那趟还读到一枚到 `:11010` 的 ESTABLISHED、09:1x 复量时它已不在，两枚 `:443` 的本地临时端口也换了——**这格只作「载体活着、叠加网在连」的旁证，不据它下任何判**；本节全部判定都不依赖这一行。⇒ 上一节欠的那件（35/36 系列口径里的「换回默认 filter 载体」）在这里结掉：测量窗用完就换回，沿用「允许换桌面载体」那一句同类授权、同一档内。**没做**的：`/Applications/oschat.app`（10-20 旧产物）没起、换装位置没动（38.9 那类「先问」项）。手机仍接在 USB 上、CDP 面在（`/json` 回 1 枚 page，09:12 复量）；差分实验起的那几具进程（hub / intro-svc / 两具 `osctl serve`）由脚本的 EXIT 腿收掉，09:12 现读 `pgrep -fl "osctl|intro-svc|hub"` 回 **0 条**（这枚 0 的活对照 = 同一批进程确实起过——43.4 引的 `serve_b.err` 第 3–5 行与 `send.out` 就是它们 00:53 那趟写出来的）。
+**卫生**：本节入档的只有**形状与时刻**。没入档：设备序列号与型号、圈子名（那三枚 `roster poll failed(1)` DEBUG 行的 URL 里带圈子路径，`/tmp/m5g-app.err` 与 `/tmp/m5g_diff/` 原文都不进仓）、share uuid 原文（43.2/43.4 只说「同一枚」）、局域网与公网 IP、消息正文与 `meta_json`、匹配码、`device_token`、devtools pid；广播腿启动那行 `No route to host (os error 65)` 只登记「有这一行」，地址不抄。没用 System Events；点击只有页面内 `click()` 与 AX `AXPress`，没有会 `activate` 的探针。落盘全在 /tmp（非仓内）：`m5g-app.out|err`、`m5g_poll1.log`、`m5g_base/`、`m5g_after/`、`m5g_diff/`、`m5g_diff.sh`、`m5g_*.mjs`、`m5g_bundle.log`、`m5g_ax_final.txt`。
+**门**：本节**只动台账**（没有一行代码改动）⇒ 按口径不复量门；43.1 那串读数是 `desktop_bundle.sh` 自带的产物门，不是本节的门复量。
+**下一档**：① `write-timeout` 这一腿按 §43.5 收口成「**flush 等对端 ACK 把自己出队，本端没等到**」；要再往下分就那一发——超时时刻把 `send_queue()`/socket state 打到 stderr（判据 = 一具载体、一次重编、分两形）。修法候选照旧两条（Ack 走一条不等完成信号的写 / 把 `WRITE_TIMEOUT` 与 keep-alive 语义拆开），但**先拿到那一形再动**，别拿第二次猜测换第二次重编。② §42 那三笔**失败出口**在真机上仍一条形状没被走到 ⇒ 要么造一发夹具（截断声明长度 / 改 sha / 塞错序帧），要么承认它只能由 §42.2 那条行为测试钉住并就此登记。③ **LAN 面的判别（叠加网 vs 直连）结构性取不到**：M5d 合并后手机的动作条只发圈子面（40.3 那句裁决），没有独立的 LAN 发送出口 ⇒ 与 41.7 那两截同一个拦路，本节不另开配方。④ 没变的那几条照旧（U105 半截、U137、「有声」那一格、#352 那只眼睛、39.5 节要不要露到界面）。
