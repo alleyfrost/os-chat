@@ -5207,11 +5207,46 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 * `easytier-core/src/gateway/smoltcp/tokio_smoltcp/socket.rs:188` 的 `poll_flush`：`send_queue()==0`（:193-194）才 `Poll::Ready(Ok(()))`，否则 `register_send_waker` + `Pending`（:196-197）；同文件 `poll_write`（:171-187）里 `reactor.notify()` 只有 :182 一处、且紧跟在 `send_slice`（:181）之后，队列满时走 :185-186 注册 waker 后 `Pending`。⇒ 我们的 `flush()` 等的**不是**「字节交给网卡」，是**这一帧被对端 ACK、tx_buffer 因此出队到 0**。
 * smoltcp 0.14（workspace lock 里 `name = "smoltcp"` **1 枚**、0.14.0、两处引用）`src/socket/tcp.rs`：常规唤醒点是收到 ACK 后 `self.tx_buffer.dequeue_allocated(ack_len)`（:2084）紧跟的那枚 `self.tx_waker.wake()`（:2088）；另三处（:933 状态重置、:1430 `set_state`、:2852 `Closed`）都是**状态改变**顺带叫醒，不是「队列空了」。
 * ⇒ **机制表述（有读数支持的最小版本）**：那帧 Ack 的字节出去了、也被对端应用读走了，但**本端那笔 flush 没等到能让自己出队的那次 ACK 处理**，于是 `tokio::time::timeout` 把整条 `WRITE_TIMEOUT` 烧完、走 `ShareToken::WriteTimeout` 的构造点（error.rs:24，DEBUG）打那行。这解释了三件事同时成立：字节到得了、chip 已送达、那行超时照样在 +10.00 s。
-* **还分不开的一格（本节不下结论）**：那一枚 ACK 是**没回到本端 smoltcp**（叠加网丢了？被对端在 close 之前压住？），还是**回来了但没被 dispatch 到这条 socket**。要分开就得在超时那一刻把 `send_queue()` 与 socket state 打到 stderr ⇒ 那是**又一次重编**。⇒ 按「一档一次合法重编（按产物类型）」与「不拿猜测换重编」两条：**登记不修**，把这一格连同上面那句「再往下分的唯一配方」留给下一档。
+* **还分不开的一格（本节不下结论）**：那一枚 ACK 是**没回到本端 smoltcp**（叠加网丢了？被对端在 close 之前压住？），还是**回来了但没被 dispatch 到这条 socket**。要分开就得在超时那一刻把 `send_queue()` 与 socket state 打到 stderr ⇒ 那是**又一次重编**。【§44 记正：代价不止一次重编，那枚数我们这侧取不到、要上游 fork；同处指针已插在 43.6①。另：§44.2 用纯读码排掉了「flush 永远醒不过来是接线错」这一族——`register_send_waker` 存的正是 ACK 出队时唤醒的那枚 `tx_waker`。】⇒ 按「一档一次合法重编（按产物类型）」与「不拿猜测换重编」两条：**登记不修**，把这一格连同上面那句「再往下分的唯一配方」留给下一档。
 
 ### 43.6 此刻 / 卫生 / 门 / 下一档
 
 **此刻（09:0x 现读、09:12 逐项复量）**：桌面跑的是**默认 filter 那一具**——pid **27937**、`lstart Sat Oct 24 08:59:53 2026`、同一枚产物字节（32,150,112 B / c189a524829dbea5）；`ps eww` 现读 `RUST_LOG=` 键 **0 条**、stderr 无出口；`m5e_ax wins 27937` = `windows=1`、`title=oschat` `role=AXWindow`；网络面：UDP `:7444` + TCP `:7445`、`:50856` 两枚 LISTEN + 两枚到 `:443` 的 ESTABLISHED（**地址与端口号背后的 IP 一律不入档**）。09:0x 那趟还读到一枚到 `:11010` 的 ESTABLISHED、09:1x 复量时它已不在，两枚 `:443` 的本地临时端口也换了——**这格只作「载体活着、叠加网在连」的旁证，不据它下任何判**；本节全部判定都不依赖这一行。⇒ 上一节欠的那件（35/36 系列口径里的「换回默认 filter 载体」）在这里结掉：测量窗用完就换回，沿用「允许换桌面载体」那一句同类授权、同一档内。**没做**的：`/Applications/oschat.app`（10-20 旧产物）没起、换装位置没动（38.9 那类「先问」项）。手机仍接在 USB 上、CDP 面在（`/json` 回 1 枚 page，09:12 复量）；差分实验起的那几具进程（hub / intro-svc / 两具 `osctl serve`）由脚本的 EXIT 腿收掉，09:12 现读 `pgrep -fl "osctl|intro-svc|hub"` 回 **0 条**（这枚 0 的活对照 = 同一批进程确实起过——43.4 引的 `serve_b.err` 第 3–5 行与 `send.out` 就是它们 00:53 那趟写出来的）。
 **卫生**：本节入档的只有**形状与时刻**。没入档：设备序列号与型号、圈子名（那三枚 `roster poll failed(1)` DEBUG 行的 URL 里带圈子路径，`/tmp/m5g-app.err` 与 `/tmp/m5g_diff/` 原文都不进仓）、share uuid 原文（43.2/43.4 只说「同一枚」）、局域网与公网 IP、消息正文与 `meta_json`、匹配码、`device_token`、devtools pid；广播腿启动那行 `No route to host (os error 65)` 只登记「有这一行」，地址不抄。没用 System Events；点击只有页面内 `click()` 与 AX `AXPress`，没有会 `activate` 的探针。落盘全在 /tmp（非仓内）：`m5g-app.out|err`、`m5g_poll1.log`、`m5g_base/`、`m5g_after/`、`m5g_diff/`、`m5g_diff.sh`、`m5g_*.mjs`、`m5g_bundle.log`、`m5g_ax_final.txt`。
 **门**：本节**只动台账**（没有一行代码改动）⇒ 按口径不复量门；43.1 那串读数是 `desktop_bundle.sh` 自带的产物门，不是本节的门复量。
-**下一档**：① `write-timeout` 这一腿按 §43.5 收口成「**flush 等对端 ACK 把自己出队，本端没等到**」；要再往下分就那一发——超时时刻把 `send_queue()`/socket state 打到 stderr（判据 = 一具载体、一次重编、分两形）。修法候选照旧两条（Ack 走一条不等完成信号的写 / 把 `WRITE_TIMEOUT` 与 keep-alive 语义拆开），但**先拿到那一形再动**，别拿第二次猜测换第二次重编。② §42 那三笔**失败出口**在真机上仍一条形状没被走到 ⇒ 要么造一发夹具（截断声明长度 / 改 sha / 塞错序帧），要么承认它只能由 §42.2 那条行为测试钉住并就此登记。③ **LAN 面的判别（叠加网 vs 直连）结构性取不到**：M5d 合并后手机的动作条只发圈子面（40.3 那句裁决），没有独立的 LAN 发送出口 ⇒ 与 41.7 那两截同一个拦路，本节不另开配方。④ 没变的那几条照旧（U105 半截、U137、「有声」那一格、#352 那只眼睛、39.5 节要不要露到界面）。
+**下一档**：① `write-timeout` 这一腿按 §43.5 收口成「**flush 等对端 ACK 把自己出队，本端没等到**」；要再往下分就那一发——超时时刻把 `send_queue()`/socket state 打到 stderr（判据 = 一具载体、一次重编、分两形）【**§44 否掉这一句的代价口径**：`send_queue()` 在我们这一侧**根本取不到**——vendored tokio_smoltcp 的 `TcpStream` 零状态访问器（同文件 `send_queue` 全文 **1** 枚 = :193 那处判据本身），`DataPlaneTcpStream.stream` 是 `pub(super)`，交到我们手里只剩 `Box<dyn AsyncWrite>` ⇒ 要那一枚数 = **上游 fork + 换 tag pin**（`crates/osnet/Cargo.toml:7` 是 `tag = "v2.7.0"` 的 git 依赖，还有 M4s-A 那枚漂移门），不是「一具载体、一次重编」。⇒ 后半句「**先拿到那一形再动**」在代价上不再成立：那一形等不起；下一档的真实候选见 §44.3】。修法候选照旧两条（Ack 走一条不等完成信号的写 / 把 `WRITE_TIMEOUT` 与 keep-alive 语义拆开），但**先拿到那一形再动**，别拿第二次猜测换第二次重编。② §42 那三笔**失败出口**在真机上仍一条形状没被走到 ⇒ 要么造一发夹具（截断声明长度 / 改 sha / 塞错序帧），要么承认它只能由 §42.2 那条行为测试钉住并就此登记。③ **LAN 面的判别（叠加网 vs 直连）结构性取不到**：M5d 合并后手机的动作条只发圈子面（40.3 那句裁决），没有独立的 LAN 发送出口 ⇒ 与 41.7 那两截同一个拦路，本节不另开配方。④ 没变的那几条照旧（U105 半截、U137、「有声」那一格、#352 那只眼睛、39.5 节要不要露到界面）。
+
+## 44. M5h：下一档那枚探针的**可达性预检**——`send_queue()` 在我们这侧取不到（那一形要的是上游 fork，不是一次重编）；waker 接线由读码排掉一族可能；于是便宜候选换成「末帧 Ack 不等 flush」，它的安全边界正对着 A9 那枚 60.46 s · 2026-10-24 09:2x（纯读码，不碰载体）
+
+### 44.0 本节判了什么、没判什么
+
+* **判（改代价，不改判）**：43.6① 与 43.5 末段把「超时那一刻打出 `send_queue()`/socket state」记成「一具载体、一次重编」——**记错了一档**：这枚数从 osnet/osshare 一点都够不着，要它得改上游。指针就地插在两句原句里，两句一字未删。
+* **判（排除一族）**：那笔 flush 挂在 Pending **不是**「注册的和被唤醒的不是同一枚 waker」这种接线错（44.2）⇒ 剩下的解释只有「`send_queue()` 真的持续非零」。
+* **没判**：`write-timeout` 那两形（ACK 没回到本端 smoltcp / 回来了没被 dispatch 到这条 socket）谁胜——本节只钉「分开它们要花什么」，**不改判、不落码、不重编**。42.7 / 43.5 那两句原句照旧。
+* **本节全程读码**：没起停进程、没碰手机、没换载体 ⇒ 43.6 那串「此刻」（27937、默认 filter、stderr 无出口、CDP 1 枚 page）不被本节改变，也不在这里复量（复量归下一档开档那一发）。
+
+### 44.1 `send_queue()` 的可达性：三道墙，一格都够不着（钉版 = `Cargo.lock` 里 `tag=v2.7.0#8b7f1f01` 那枚 checkout）
+
+* **vendored tokio_smoltcp 的 `TcpStream` 零状态访问器**：`gateway/smoltcp/tokio_smoltcp/socket.rs` 全文 `send_queue` **1** 枚，就是 `poll_flush` 里 :193 那处判据本身；同文件 `pub fn` 只有 `poll_accept`(:48)、`local_addr`(:65/:134/:327)、`poll_connected`(:137)、`poll_send_to`(:245)、`poll_recv_from`(:272)、`poll_recv_from_limited`(:297)。`socket.send_queue()` 是拿 `reactor.get_socket::<tcp::Socket>(*self.handle)`（:189）在函数体内部取的，`reactor`/`handle` 两个字段都不出界。
+* **墙①**：`DataPlaneTcpStream.stream` 是 `pub(super)`（`gateway/dataplane/tcp.rs:27-28`）⇒ easytier 的 gateway 模块之外连那个 box 都摸不到。
+* **墙②**：`type DataPlaneTcpIo = Box<dyn TcpProxyStream>`（`gateway/dataplane/mod.rs:177`）。
+* **墙③**：`pub trait TcpProxyStream: AsyncRead + AsyncWrite + Unpin + Send {}` 是**空标记 trait**、靠 blanket impl 兑现（`gateway/proxy/traits.rs:74-76`）⇒ 这层除了读写没有任何可问的面。
+* 我们这侧收下的就是 `BoxedWrite = Box<dyn tokio::io::AsyncWrite + Unpin + Send>`（[crates/osnet/src/transport.rs:11-12](../../crates/osnet/src/transport.rs)、:44-47 `split_stream`）⇒ **要 `send_queue()` 只能改上游**：依赖是 tag 钉死的 git dep（[crates/osnet/Cargo.toml:7](../../crates/osnet/Cargo.toml)），换 fork 还得过 M4s-A 的漂移门（`crates/osnet/tests/dep_pin.rs`）。
+* 顺带把 43.5 那条链的另一头由推论升成读数：`connect_smoltcp_tcp`（`gateway/dataplane/mod.rs:647`）把 `smoltcp_net.tcp_connect(...)` 的结果**裸** `Box::new(stream)`（:690）装进 `DataPlaneTcpStream`，`DataPlaneTcpStream::poll_flush`（`gateway/dataplane/tcp.rs:140-147`）在委托前只做两道 generation 检查（`ensure_open` + `write_closed.poll`，都不制造 Ready）⇒ 我们的 `flush()` 底下确实就是 tokio_smoltcp 那枚 `poll_flush`（socket.rs:188-198）。同目录 `BufWriter` **0 枚**、活对照 = 同一 grep 形状在同目录找得到 `Box::new` **23** 枚 ⇒ 「写路上没有缓冲层」不是 grep 瞎了。
+
+### 44.2 排掉一族：flush 醒不过来不是 waker 接错线
+
+* tokio_smoltcp 在 `poll_flush` 走 :196 `socket.register_send_waker(cx.waker())` 后返回 Pending（:197）；上游 smoltcp 0.14（workspace lock `name = "smoltcp"` **1** 枚、0.14.0）里 `pub fn register_send_waker` 存进的是 `self.tx_waker`（`src/socket/tcp.rs:725-726`），而收到 ACK 出队后叫醒的正是同一枚 `tx_waker`（:2084 `dequeue_allocated` → :2088 `tx_waker.wake()`，两处都在 `TcpSocket::process`（:1585 起）里 `ack_len > 0` 那一段 :2076-2088）。字段面只有两枚 registration：`rx_waker` :549、`tx_waker` :551 ⇒ **注册点与唤醒点同一枚**，没有「写侧等 recv waker」这类错位。
+* ⇒ 于是 43.5 那条机制表述又被顶实一格：那笔 flush 会挂满 `WRITE_TIMEOUT`，只可能是 `send_queue()` 在那 10 s 里**真的没回到 0**；「软件接线漏了一记唤醒」这一族不用再去买探针了。这一条是纯读码排除，不依赖载体。
+
+### 44.3 下一档的真实候选（便宜那一条）与它的安全边界
+
+* 探针那一形等不起（44.1）⇒ 候选里只要**我们这侧一次重编**的那条上位：**末帧 Ack 不等 flush**。机制上 44.1/44.2 已经把「flush 等的不是交给网卡」钉死：`poll_write` 在 `send_slice`（socket.rs:181）之后 :182 `reactor.notify()` 就把这条 socket 交给了 reactor（`reactor.rs:460-465` 那枚 `notify_one`，注释明写「keep one permit… `notify_waiters()` would lose that edge」）；:205 那次 `flush()` 只是**等回执把自己出队**，字节早在 tx_buffer 里。
+* 「不 flush 就可能没发出去」这一担心被 A9 那枚实测反向挡住：[crates/osnet/tests/dataplane.rs:55-66](../../crates/osnet/tests/dataplane.rs) 记的是两半全释放后上游 **无 Drop close** ⇒ 对端 FIN 无人应答、`poll_shutdown` 卡满内部重传超时、**实测 60.46 s**。同一件事本节在类型面复量：vendored `tokio_smoltcp` 目录 `impl.*Drop` 只命中 **4** 枚（`socket_allocator.rs:118 SocketHandle`、`reactor.rs:471 Reactor`、`mod.rs:186 Net`、`socket.rs:70 TcpListener`），**没有 `TcpStream`** ⇒ 我们把手松开后那条 smoltcp socket 自己还会跑几十秒，不是立刻蒸发。
+* **但本节不落码也不改判**：这条要不要做、和 43.6① 那条「把 `WRITE_TIMEOUT` 与 keep-alive 语义拆开」怎么二选一，是**下一档的裁决**；落它 = 一次合法重编（本档桌面那型已花在 §42 那一形上）+ 换载体那一类当场授权。下一档开档时要一并尊重：不 flush 之后 `share ack tail` 那枚 WARN 的取证面会跟着变（它现在就是「那笔写挂满 10 s」的唯一现场证据，43.2 那张表靠它）。
+
+### 44.4 此刻 / 卫生 / 门
+
+**此刻**：本节只有读码与只读 grep（含 `~/.cargo` 两处 checkout 与一处 registry 源），没起停任何进程、没碰手机、没动载体；`date` 现读 09:29 CST 只用来钉本节时间头。载体与手机状态沿用 43.6，未复量。
+**卫生**：入档只有形状、行号与计数。没入档：设备序列号/型号、圈子名、局域网与公网 IP、消息正文与 `meta_json`、匹配码、`device_token`、share uuid 原文、devtools pid；grep 里出现的绝对路径是第三方源码 checkout 位置（`~/.cargo/...`），不含凭证。没用 System Events，没有会 `activate` 的点击探针。
+**门**：本节**只动台账**（零代码改动）⇒ 按口径不复量代码门；台账在 hygiene 门的扫描面上，落笔后跑那一发：`cargo test -p osnet --test archive_hygiene`（**5 passed / 0 failed**，见本节提交前的现读）。
