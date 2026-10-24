@@ -122,7 +122,7 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
 /// 单源放在这里是因为 `usernoted` 侧**只认名字**：`+[UNNotificationSound soundNamed:]` 在客户端
 /// 把字符串原样存进 `_toneFileName`、不查任何目录（本机实测：`Glass` 存 `Glass`、`Glass.aiff` 存
 /// `Glass.aiff`、空串存空串，而 `UNNotificationSound.defaultSound` 那枚的 `_toneFileName` 是 **nil**）
-/// ⇒ 「`\"\"` 就是默认音」不成立，`notify-rust` 也够不着 `defaultSound`（它只转 `sound_name`）。
+/// ⇒ 「空字符串就是默认音」不成立，`notify-rust` 也够不着 `defaultSound`（它只转 `sound_name`）。
 /// 所以这里必须给一个**同名 `.aiff` 真在 `/System/Library/Sounds/` 下**的名字，由
 /// `crates/app/tests/notify_backend.rs` 的 `the_requested_sound_exists_on_this_machine` 判这一点。
 #[cfg(target_os = "macos")]
