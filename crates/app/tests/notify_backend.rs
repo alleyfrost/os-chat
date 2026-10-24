@@ -277,6 +277,73 @@ fn the_gate_reads_the_signing_identifier_off_the_product() {
     want("签名标识符", "全绿那行没把标识符报出来——归档里没有这一读，下一档只能重编一次才能看");
 }
 
+#[test]
+fn the_macos_delivery_requests_a_sound() {
+    // 台账 §44.4：macOS 那一支从**第一跳**就没请求声音——发射面只有 summary/body，
+    // notify-rust 的 UN 后端于是走 `maybe_sound(None)`（notify-rust-4.18.2/src/macos/unusernotifications.rs:231），
+    // 而 `maybe_sound` 对 `None` **一个字都不设**（mac-usernotifications-0.3.1/src/notification.rs:125-130）
+    // ⇒ `content.sound` 保持 nil ⇒ 载体上 `Not playing sound … hasSound: false` 23/23 是代码面的必然后果。
+    // Android 那一支相反：消息渠道 `IMPORTANCE_DEFAULT` 且从不 `setSound`（PlatformPlugin.kt:71-72）
+    // ⇒ 系统默认提示音。两臂口径不一致是**漏**，不是选择题。
+    //
+    // 这一条只判**发射面请没请求声音**（听得见的部分要载体上的耳朵，`hasSound` 要重编后的载体）。
+    // 判红口径同本档其他静态门：锚点找不到就判红，不当跳过。
+    let platform = read("crates/app/src/platform.rs");
+    let (_doc, body) = desktop_notify(&platform, MACOS_CFG);
+    assert!(!body.is_empty(), "桌面那发 `notify_new_message` 函数体是空的——这条门失去判据对象");
+    let code: Vec<&str> = body
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.starts_with("//"))
+        .collect();
+
+    let sound: Vec<&&str> = code.iter().filter(|l| l.contains("sound_name(")).collect();
+    assert!(
+        !sound.is_empty(),
+        "macOS 发射臂没请求声音（现读：{code:?}）——notify-rust 只把 `sound_name` 转成 `maybe_sound(Some(..))`，\
+         不调它 `content.sound` 恒 nil，横幅永远无声"
+    );
+    assert_eq!(
+        sound.len(),
+        1,
+        "macOS 发射臂有 {} 处 sound_name（{sound:?}）——每发一条横幅只该带一个声音",
+        sound.len()
+    );
+    assert!(
+        sound[0].contains("NOTIFY_SOUND"),
+        "声音名是写死在调用点里的字面量（{sound:?}）——它必须取自 `NOTIFY_SOUND` 单源，\
+         否则 `the_requested_sound_exists_on_this_machine` 那条判不了同一个名字"
+    );
+}
+
+#[test]
+fn the_requested_sound_exists_on_this_machine() {
+    // `soundNamed:` 在客户端**只把字符串原样存进 `_toneFileName`**，不做任何解析——本机实测：
+    // `UNNotificationSound.default` 的 `_toneFileName` 是 **nil**，而 `soundNamed(@"default")` /
+    // `soundNamed(@"Glass")` / `soundNamed(@"")` 存的就是各自那个字面量、`_toneFileURL` 全为 nil。
+    // ⇒ 「这个名字响不响」完全由 `usernoted` 侧解析，而它按同名 `.aiff` 找系统音。
+    // 所以这一条判的是**这个名字在这台机器上真有对应的音文件**——名字换了就重新判，
+    // 拿一个不存在的名字去换一次重编，是 §44.4 那格欠的正是这一发。
+    let platform = read("crates/app/src/platform.rs");
+    let lines: Vec<&str> = platform.lines().map(str::trim).collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("const NOTIFY_SOUND: &str ="))
+        .unwrap_or_else(|| panic!("`platform.rs` 里没有 `const NOTIFY_SOUND: &str =` 这一行——声音名单源没了，这条门失去判据对象"));
+    let decl = lines[at];
+    let name = decl
+        .split('"')
+        .nth(1)
+        .unwrap_or_else(|| panic!("`{decl}` 里读不出字符串字面量——那一行不是 `const NOTIFY_SOUND: &str = \"…\";` 的形状"));
+    assert!(!name.is_empty(), "`NOTIFY_SOUND` 是空串（{decl}）——`soundNamed:@\"\"` 不是系统默认音：默认那一枚的 `_toneFileName` 是 nil，不是空串");
+
+    let path = format!("/System/Library/Sounds/{name}.aiff");
+    assert!(
+        std::path::Path::new(&path).exists(),
+        "`NOTIFY_SOUND = \"{name}\"` 在 /System/Library/Sounds/ 下没有 {name}.aiff（查过 {path}）——这个名字没人能解析出来，横幅会静默"
+    );
+}
+
 /// macOS 那一支发射面的 cfg 锚点（与 `scripts/m4/desktop_residency_checks.mjs` 里那枚同名常量同形）。
 const MACOS_CFG: &str = "#[cfg(target_os = \"macos\")]";
 

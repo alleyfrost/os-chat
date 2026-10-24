@@ -117,6 +117,17 @@ pub fn notify_new_message(handle: &AppHandle, dto: &InboxDto) {
     });
 }
 
+/// 收件横幅要播的那枚系统音的名字。
+///
+/// 单源放在这里是因为 `usernoted` 侧**只认名字**：`+[UNNotificationSound soundNamed:]` 在客户端
+/// 把字符串原样存进 `_toneFileName`、不查任何目录（本机实测：`Glass` 存 `Glass`、`Glass.aiff` 存
+/// `Glass.aiff`、空串存空串，而 `UNNotificationSound.defaultSound` 那枚的 `_toneFileName` 是 **nil**）
+/// ⇒ 「`\"\"` 就是默认音」不成立，`notify-rust` 也够不着 `defaultSound`（它只转 `sound_name`）。
+/// 所以这里必须给一个**同名 `.aiff` 真在 `/System/Library/Sounds/` 下**的名字，由
+/// `crates/app/tests/notify_backend.rs` 的 `the_requested_sound_exists_on_this_machine` 判这一点。
+#[cfg(target_os = "macos")]
+const NOTIFY_SOUND: &str = "Glass";
+
 /// macOS 收件通知（M4g spec §5 + M4i 台账 §37）：正文只从 `desktop::notify_copy` 那张表来，
 /// 两处发射点共用一份。
 ///
@@ -144,6 +155,7 @@ pub fn notify_new_message(_handle: &AppHandle, dto: &InboxDto) {
         let mut n = notify_rust::Notification::new();
         n.summary(&title);
         n.body(&body);
+        n.sound_name(NOTIFY_SOUND);
         if let Err(e) = n.show_async().await {
             tracing::warn!("桌面通知未起来：{e}");
         }
