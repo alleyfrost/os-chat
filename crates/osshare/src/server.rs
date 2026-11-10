@@ -244,9 +244,7 @@ impl ShareServer {
             return;
         };
         // 握手
-        let hostname;
-        let display;
-        match recv_frame(&mut r, self.to.idle).await {
+        let (hostname, display) = match recv_frame(&mut r, self.to.idle).await {
             Ok(Some(ShareFrame::Msg(ShareMsg::Hello { proto, hostname: h, display_name: d }))) => {
                 // 评审 finding 4：proto 先判。版本不符的对端**永远**配不上，必须是终态
                 // proto-mismatch；原实现把空 hostname 与版本判断塞进同一个守卫的三元式，
@@ -265,8 +263,7 @@ impl ShareServer {
                     self.reject(&mut w, token).await;
                     return;
                 }
-                hostname = h;
-                display = d;
+                (h, d)
             }
             // 评审 finding 1：首帧不是 Hello（控制面误拨到 SHARE_PORT 就是这一形态，
             // wire.rs 对帧头的分桶正是为此立的）。流仍可写 → 给一个终结回答，别让对方
@@ -294,7 +291,7 @@ impl ShareServer {
                 self.reject(&mut w, e.token).await;
                 return;
             }
-        }
+        };
         // ShareMeta：同 finding 1——读失败/形状不对都是握手层拒绝，流仍可写就给 Ack + Bye。
         let (id, item, total_size, sha256, created_at) = match recv_frame(&mut r, self.to.idle).await {
             Ok(Some(ShareFrame::Msg(ShareMsg::ShareMeta { id, item, total_size, sha256, created_at }))) => {

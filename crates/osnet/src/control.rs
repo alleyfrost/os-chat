@@ -922,7 +922,7 @@ impl ControlEngine {
         self.stopped.store(true, Ordering::Relaxed);
         {
             let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
-            for (_h, st) in l.iter() {
+            for st in l.values() {
                 if st.online {
                     if let Some(a) = st.attempt.as_ref() {
                         let _ = a.tx.try_send(Msg::Known(KnownMsg::Bye {
