@@ -409,7 +409,7 @@ async fn join_falls_back_to_called_base_when_intro_url_empty() {
 
 /// U88 盘上的那一半：被踢后 `revoked = true` 与旧凭证是**故意留着**的（`mark_revoked` 只标记不删），
 /// 所以「不重装、不清数据、只用新匹配码重新入圈」能否回到可用态，全靠 join 整份覆盖配置文件。
-/// 若哪天 join 改成读旧写差量，旧标记会活过重新入圈 → `supervisor.rs:91` 的 `circle_joined`
+/// 若哪天 join 改成读旧写差量，旧标记会活过重新入圈 → `supervisor.rs:95` 的 `circle_joined`
 /// 恒读成未入网，顶栏卡在「你已被移出圈子」、入圈表单点不动（N2 死路复发）。
 #[tokio::test]
 async fn rejoin_after_kick_overwrites_revoked_flag() {

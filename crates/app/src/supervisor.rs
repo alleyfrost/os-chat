@@ -867,7 +867,7 @@ mod tests {
     }
 
     /// §7.3(i) BACK→SIGABRT：收尾 spawn 的线程不许被丢弃 JoinHandle。
-    /// 原先 `lib.rs:241` 的 `std::thread::spawn` 直接把 JoinHandle 扔在地上，主线程 `recv_timeout`
+    /// 原先那处 `std::thread::spawn`（现读 `lib.rs:373-380`）直接把 JoinHandle 扔在地上，主线程 `recv_timeout`
     /// 超时即返回；run_return 接着返回 → `__cxa_finalize` 跑静态析构，而 spawn 线程的 tokio
     /// runtime 还活着，并发销毁 → `pthread_mutex_lock on a destroyed mutex` → SIGABRT。
     /// 修复的契约：即便超时，调用方返回前必须 join 完 spawn 线程——这样新生的 runtime 与

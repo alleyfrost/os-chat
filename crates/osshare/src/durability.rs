@@ -4,7 +4,7 @@
 //! SQLite——而 SQLite 走 WAL 且没设 `synchronous`（store.rs:134），默认 FULL ⇒ **每次
 //! commit 自己就 fsync**。数据块这一侧却一个 fsync 都没有：写完 flush 就 rename。
 //! 掉电/强杀留下的正是「DB 行在、blob 数据块没了」这种最难查的态——收件箱看得见、点开是空的，
-//! 而覆盖层重发也修不了：`inbox_has`（server.rs:399）只看 DB 行，命中就在收字节之前短路返回。
+//! 而覆盖层重发也修不了：`inbox_has`（server.rs:413）只看 DB 行，命中就在收字节之前短路返回。
 //!
 //! 补法是 rename 两侧各一步：
 //!   - `sync_file` —— rename **前**，把源文件的数据真正落到介质上；
