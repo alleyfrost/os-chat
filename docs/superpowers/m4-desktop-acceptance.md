@@ -5315,7 +5315,7 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 ### 45.4 ④ U105 那半截 + #352 那只眼睛：一条欠用户、一条欠一发最便宜的载体腿
 
 * **U105（下次登录真自启）= 只能用户跑**。要跑的那条判据在台账 **line 225** 那一行原文（「打开自启 → 注销/重启 → 桌面出 `oschat` 进程且 `lsof` 两口在它名下；验完关掉」）；[docs/superpowers/specs/2026-10-19-m4g-desktop-residency-design.md:152](specs/2026-10-19-m4g-desktop-residency-design.md) 是**同一格的另一半**（「设置里打开 → `ls ~/Library/LaunchAgents/oschat.plist` 命中；关掉 → 文件消失」），不含注销那一步——我落本节初稿时把这两处引混了（同一句里把 line 225 的话挂到了 spec:152 上），现按各自原文分工。**注销/重启会杀掉我们正跑着的这一会话** ⇒ agent 没有可代跑的形状。本档已证的两截照旧（plist 已写、`launchctl` 那侧在位），那一格继续记**未判**，且这是本轮四条里**唯一一条我不能自足**的：欠的是用户的一次登录。
-* **#352（前景那一发的标题/正文没人眼读过）**：欠的原因在 §39/§40 读过——oslog 把正文打码成 `<private>`，NC 那行 `displaying as banner, body: <private>` 同样读不出内容，所以「有人眼看过这一发的文字」这一格一直没结。**换面找到了，且零重编**：横幅那条窗口归 **NotificationCenter** 进程所有，本机已有的那具 AX 探针 `/tmp/m5e_ax`（源 `/tmp/m5e_ax.swift`，10-23 16:13）能吃任意 pid 的 AX 树（`AXUIElementCreateApplication` + `AXManualAccessibility`），模式里 `wins` / `hier` / `fields` 够读窗口文字，而 `front <pid>` 设的是 **AXFrontmost**、不 `activate` ⇒ 不违反「绝不用 System Events」与「禁用会 activate 的点击探针」那两条。**缺的腿** = 一发**真投递**（手机侧发一条消息进来），它不欠重编、只欠一次手机发送窗。【§46 更正三处：① `/tmp/m5e_ax` 与它的 `.swift` 本机现已不在盘（`ls` 两枚各报 No such file or directory），替代探针本档新建 = `/tmp/m5j_banner`（源 `/tmp/m5j_banner.swift`，11-11 00:35 / 00:36，swiftc rc=0、0 条诊断），用法 `m5j_banner <pid> <wins|hier|fields> [depth]`；② 它**没有** `front` 模式——不设 AXFrontmost 是刻意的，原句那半截按新探针读作废；③「只欠一次手机发送窗」不够：本档实测**屏锁下 AX 文字面系统级全死**（NotificationCenter 自己那具也一样：`AXManualAccessibility` −25205、`AXEnhancedUserInterface` −25208、角色全谎报 `AXApplication`、`text_nodes=0`，而同一 pid 的 CG 窗口面仍返回真几何 ⇒ 这是**取面失败**，不是「没横幅」）⇒ 这一腿还欠**屏解**。原句记的是 10-23 当时的事实，不改。】
+* **#352（前景那一发的标题/正文没人眼读过）**：欠的原因在 §39/§40 读过——oslog 把正文打码成 `<private>`，NC 那行 `displaying as banner, body: <private>` 同样读不出内容，所以「有人眼看过这一发的文字」这一格一直没结。**换面找到了，且零重编**：横幅那条窗口归 **NotificationCenter** 进程所有，本机已有的那具 AX 探针 `/tmp/m5e_ax`（源 `/tmp/m5e_ax.swift`，10-23 16:13）能吃任意 pid 的 AX 树（`AXUIElementCreateApplication` + `AXManualAccessibility`），模式里 `wins` / `hier` / `fields` 够读窗口文字，而 `front <pid>` 设的是 **AXFrontmost**、不 `activate` ⇒ 不违反「绝不用 System Events」与「禁用会 activate 的点击探针」那两条。**缺的腿** = 一发**真投递**（手机侧发一条消息进来），它不欠重编、只欠一次手机发送窗。【§46 更正三处：① `/tmp/m5e_ax` 与它的 `.swift` 本机现已不在盘（`ls` 两枚各报 No such file or directory），替代探针本档新建 = `/tmp/m5j_banner`（源 `/tmp/m5j_banner.swift`，11-11 00:35 / 00:36，swiftc rc=0、0 条诊断），用法 `m5j_banner <pid> <wins|hier|fields> [depth]`；② 它**没有** `front` 模式——不设 AXFrontmost 是刻意的，原句那半截按新探针读作废；③「只欠一次手机发送窗」不够：本档实测**屏锁下 AX 文字面系统级全死**（NotificationCenter 自己那具也一样：`AXManualAccessibility` −25205、`AXEnhancedUserInterface` −25208、角色全谎报 `AXApplication`、`text_nodes=0`，而同一 pid 的 CG 窗口面仍返回真几何 ⇒ 这是**取面失败**，不是「没横幅」）⇒ 这一腿还欠**屏解**。原句记的是 10-23 当时的事实，不改。】【**§47 已结**：屏解后一发真机投递，AX 读到横幅文字（`华为手机` / `发来了一条消息`）+ 系统 `Presenting` 同帧，见 §47.2。】
 * **裁决与顺序**：这一发留到**下一档开档**跑，和本节那条 sound 修同车判——重编 + 换载体之后的那一发既能读横幅文字（AX 面）又能读 `hasSound`（oslog 面），一次手机发送同时喂两格；本节单跑只能喂一格，还多打扰一次载体。这条是**顺序判断**，不是读数。
 
 ### 45.5 此刻 / 卫生 / 门
@@ -5367,3 +5367,50 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 **此刻**：本档动 **4** 枚源码文件（全是注释、0 行漂：`server.rs` / `durability.rs` / `supervisor.rs` / `tests/onboard.rs`）与台账（19 处漂移 + line 5318 补注 + §46 新增）；跑了六步门里的 ① 与 ②（下面「门」）但**没有重编产物**（本档那次合法重编是 46.2、`GATE_RC=0`）。没碰手机、没起停任何进程 ⇒ 载体面 = pid 53329 仍在跑 46.2 那枚产物、默认 filter、stderr 无出口、**屏锁着**（`CGSSessionScreenIsLocked=true`，01:01 现读）。新落码的 `sound_name` **已在**跑着这具产物里（46.2 出处链），但**判据仍读不到**：屏锁下 AX 死（46.6）、`hasSound` 要一发真投递。
 **卫生**：入档只有形状、行号、计数、字节数、构建日志行号、系统音目录里的**文件名**（`Glass.aiff`）与 `/tmp` 探针路径。**没入档**：设备序列号 / 型号、圈子名、局域网与公网 IP、消息正文与 `meta_json`、匹配码、`device_token`、share uuid 原文、devtools pid、上游日志里的 `my_peer_id` / `dst_peer_id`、冒烟 `.err` 里的圈子 id 与主机名、产物 sha256 全串（只记前 16 位）。探针脚本在 `/tmp`，不进仓、不进产物。
 **门**：`cargo test --workspace` = **375 passed / 0 failed**（38 个 `test result: ok`、0 个 FAILED、`WS_TEST_RC=0`），其中 `osshare` 单元（:380）+ `tests/durability.rs`（:424，**4 / 0**，那枚静态门在内）+ `tests/server.rs`（:497）+ `app` 单元（:5，**140 / 0**）+ `tests/notify_backend.rs`（:168，**13 / 0**）+ `tests/log_filter_hygiene.rs`（:157，**5 / 0**）+ `tests/archive_hygiene.rs`（:274）逐个在内。`cargo clippy --workspace --all-targets -- -D warnings` = `CLIPPY_RC=0`、诊断 **0**。步骤② 五枚离线判据按 `desktop_bundle.sh` 那份调用式逐枚现跑、全 `rc=0`：`desktop_residency_checks.mjs`（十文件，**27** 行）、`share_sheet_checks.mjs`（**7**）、`android_io_checks.mjs`（**5**）、`content_uri_checks.mjs`（`#[tauri::command]` 名单现 grep，**2**）、`csp_checks.mjs`（**11**）。§18 载体指纹两具都现跑：锚点「对方拒绝接收」=1、本批「文件在传输途中损坏」=1、`rc=0`。`cargo test -p osnet --test archive_hygiene`（§46 文字落完之后跑）= **5 passed / 0 failed** ⇒ 新增文本里只有形状、行号、计数、字节数与系统音文件名，没有凭证形状。**本档不跑步骤③④⑤⑥**（前端与产物那几步）：本节之后只动了注释与台账，不碰前端、不重编 ⇒ 那四步的读数归下一次合法重编（那一发先问，见 46.4）。
+
+## 47. M5j 真机腿：屏解 + 一发真投递同判两格——**#352「横幅文字」首次在真载体上读到**（AX `华为手机` / `发来了一条消息` + 系统 `Presenting` 同帧）；「有声」半边：系统面首次读到 `(["badge","sound","alert"])`（`"sound"` 在列）；同帧记一条 §43 write-timeout（交付不受影响）· 2026-11-21 21:0x
+
+### 47.0 前置（全现读）
+
+* **设备**：一台 Android，`adb devices -l` 1 台在位（序列号/型号不入档）；`com.oschat.app` **versionName 0.2.0、DEBUGGABLE** ⇒ 手机是 debug 包（CDP / run-as 可用）。开机中 `mWakefulness=Awake`。
+* **桌面载体**：`target/release/bundle/macos/oschat.app` = §46.2 那枚**带 `sound_name` 的**产物（32127040 B、sha256 前 16 位 `9a18f1155e1d98f7`、mtime 11-11 00:12）。本发起于 `RUST_LOG="warn,app=debug,osnet=debug,osshare=debug,mac_usernotifications=debug,easytier=off,easytier_core=off,easytier_proto=off"`（**显式配方，不是出货默认裸 `warn`**，理由同 §35/§43），stderr → `/tmp/m5k_app.err`。**这是一具新起的测试载体**（此前无实例在跑，故不是停用户那具）。
+* **屏锁**：`ioreg -n Root -d1` 的 `IOConsoleUsers` 里**没有** `CGSSessionScreenIsLocked` 键 ⇒ **屏已解锁**（§46.6 记的那次是 `<true/>`）。这正是 §46 判「#352 欠屏解」的那一格，本档补上。
+* **入圈**：桌面 `oschat.toml` `revoked=false`、secret 非空；两端**同圈**（顶栏 `圈子在线`、`在线 1/1`，对端 RTT 25–63ms 现读）。圈子名不入档（写作 `<圈子名>`）。
+* **overlay 起来的过程现读**：桌面新起时 roster 已有 `dev-1` 但 `NoOverlayRoute`（手机节点未起）⇒ `adb shell am start -n com.oschat.app/.MainActivity` 拉起手机 app 后，桌面 stderr 现读 `链路建立 dev-1` + `事件出界 peers:changed` + 顶栏翻 `在线 1/1`。**这条补证了 §46.5 那条 `NoOverlayRoute` 不是死路，是对端节点没起。**
+
+### 47.1 那一发是「真投递」，不是绕过
+
+* **发送走手机 app 的后端 IPC，与点「发送」同一条路**：手机 debug 包暴露 webview devtools（`/proc/net/unix` 现读 `webview_devtools_remote_26254`）⇒ `adb forward tcp:9333 localabstract:…` ⇒ `curl /json` 得 `page http://tauri.localhost/` ⇒ `Runtime.evaluate`。先读 `document.visibilityState=visible`、`__TAURI_INTERNALS__.invoke=function`（CDP 只信前台可见页这条前置成立）。
+* 调的是 `window.__TAURI_INTERNALS__.invoke('send_text', { target:'dev-2', body:'<测试文本>' })`（[crates/app/ui/src/ipc.js:43](../../crates/app/ui/src/ipc.js) 同一枚命令；`target` 是 **hostname** 不是显示名——[Scene.vue](../../crates/app/ui/src/Scene.vue) 的 `key` 用 `p.hostname`）。返回 `state:"queued"`、`kind:"text"`、`totalSize:23`。**消息正文不入档**。
+* ⇒ 这是一条**经圈子面上行、由手机应用发出**的真消息；不是 osctl 探针、不是自环、不是第二实例。对端宿主 `dev-2` 是当前运行的桌面载体。
+* **老的 webview 内核坑（方法面）**：手机 WebView 不支持可选链 `?.`（`typeof x?.y` 在 evaluate 里 `SyntaxError: Unexpected token '.'`）⇒ evaluate 的表达式一律用 ES2018 写法。
+
+### 47.2 #352 判**成立**：横幅文字在真载体上读到（AX + 系统两面对上同一发）
+
+* **AX 面现读**（`/tmp/m5k_ax <NotificationCenter pid> fields 10`，屏解锁后可用；旧 `/tmp/m5j_banner` 随 /tmp 清理，本档重造，见 47.5）：
+  `root.0.0.0.0.0 role=AXGroup sub=AXNotificationCenterBanner desc=oschat 华为手机, 发来了一条消息`，其下 `AXStaticText value=华为手机`（标题）+ `AXStaticText value=发来了一条消息`（正文）。**连发 14 次 poll 都读到**（banner 是 alert 型、持久到被打散，不是 5 s 临时横幅）。
+* **系统面同一发**（§28.1 谓词，`--last 6m` 现跑）：`Delivering <NotificationRecord app:"com.oschat.app" …>` + `Presenting … as banner (["badge","sound","alert"])`，时间戳 **21:08:02.594**；与 app 侧 `share inbox commit <id> kind=text from=dev-1 size=23`（**13:08:02.489 UTC**）+ `事件出界 inbox:new` 同一发。
+* **这三条为什么就把 #352 结死**：① 横幅文字的**真值**（标题=对端显示名 `华为手机`、正文=固定文案 `发来了一条消息`，不是正文原文）第一次在真载体上被读到——此前 §39/§40 只有「oslog 打码成 `<private>`、NC 那行 `body: <private>`」两条读不出内容的旁证；② 系统 `Presenting` 与 AX banner **互不通气、各自指到同一发**；③ 前提是**屏解锁**（47.0）+ **oschat 在后台**（`lsappinfo front` 现读 `访达`）——按 §26.3④ 前景不弹，所以本发刻意把 oschat 挪后台，**这两个前提本身就是判据的一部分**，不是顺带。
+* **限界**：正文那格判的是「读到了横幅上的字」，不是「字等于消息正文」——横幅正文是产品固定文案 `发来了一条消息`（正文原文不进横幅，这是既有产品行为，不是本节新发现）。
+
+### 47.3 「有声」半边：系统面读到 `"sound"`，但只判到「请求被系统接受」
+
+* **读数**：同一发 `Presenting … as banner (["badge","sound","alert"])` 的选项数组**含 `"sound"`**。§28.1 记的旧样本尾接 `(["badge","sound","alert"])` 是 NS 时代；本节在 **UN 后端 + 带 `sound_name` 的新产物**上首次读到同一枚 `"sound"`。
+* **判到哪**：`sound` 在选项里 ⇒ 这一发的 UN 请求**带了声音**、且被 `usernoted` 接受（没被静音/丢弃）。结合码面（[crates/app/src/platform.rs](../../crates/app/src/platform.rs) 的 `n.sound_name(NOTIFY_SOUND)`，`NOTIFY_SOUND=Glass`，§45.2/13e02bd）⇒ **机制确已进产物、且系统收到的是「有声的投递」**。
+* **没判到哪两条（别把它读成「有声那格 PASS」）**：① **听感** —— §45.2 限界① 仍在：`Glass` 能不能被对面 `usernoted` 解析成**听得见的声**，本机证不了（要一只耳朵）；② **相对旧产物的 A/B** —— §46.3 已证这一修**没有字节标记**，要把 `"sound"` 读成「相对修复前是增量」，得用**修复前的产物**造同一发对比；那具旧产物要么在 `/tmp`（已被清理、且裸二进制无 bundle 身份跑不出通知面）、要么得重编 ⇒ **换载体 + 重编，不在本轮**。故「有声」这一格本档记作**机制面判成立、听感与 A/B 仍欠**（≠ PASS）。
+
+### 47.4 同帧的 §43 `write-timeout`：登记不修，交付不受影响
+
+* 桌面 stderr 现读：投递后整 **10 s** 打出 `share error write-timeout: frame write timed out`（**13:08:12.490**，比 `inbox commit` 13:08:02.489 晚 10.0 s）。这是 §43/§42 那条「末帧 Ack 等 flush 把自己出队、本端没等到」的**同一形**，**不影响投递**（消息已 `inbox commit` 入库、横幅已挂出）。继续**登记不修**，与 §43.5 的裁决一致。
+
+### 47.5 方法面小结（下次照着跑）
+
+* **探针重建**：`/tmp/m5k_ax`（源 `/tmp/m5k_ax.swift`，`swiftc -O` rc=0、0 诊断），用法 `m5k_ax <pid> <wins|hier|fields> [depth]`；**不 activate、不设 AXFrontmost、不用 System Events、不合成事件**（延续 §45.4 那两条禁令）。它对解锁态 Finder / NotificationCenter 都能读（自测：Finder `wins` 读到 `AXScrollArea desc=桌面`）。
+* **桌面 CDP 没有、手机 CDP 有**：桌面 WKWebView 无 CDP 只能读 AX（旧结论不变）；手机 debug WebView 有 devtools socket，可 `Runtime.evaluate` 调后端 IPC——**发送腿走它最省事**（不用猜坐标、不打字到 UI）。
+* **NotificationCenter pid 会变**：本档 `pgrep -x NotificationCenter` = 544；轮询前现取，别写死。
+
+### 47.6 此刻 / 卫生 / 门
+
+**此刻**：本档**没改任何源码、没重编**；只起了桌面测试载体（pid 现读见下）、拉起了手机 app、跑了一发投递与只读取证。载体仍**在跑**（`RUST_LOG` 为 47.0 那串显式配方，非出货默认），手机 app 仍在前台。目录状态：`/tmp/m5k_app.err`（桌面 stderr）、`/tmp/m5k_nc_poll.txt`（NC AX 轮询）、`/tmp/m5k_unc.log`（usernoted Delivering/Presenting）——全在 `/tmp`，不进仓、不进产物。
+**卫生**：入档只有形状、行号、计数、时间戳、系统选项数组（`["badge","sound","alert"]`）与设备无关的产品文案（`发来了一条消息`）。**没入档**：设备序列号/型号、圈子名（写作 `<圈子名>`）、消息正文（正文原文不入档）、share uuid / ident（`<id>`/`<uuid>`）、`meta_json`、`device_token`、匹配码、IP、devtools pid、`lan-…` 完整号。`m5k_app.err` 里带圈子名的行（`roster poll … circles/<圈子名>/`）**抄读数时已剔除**。
+**门**：本档只动台账（§47 新增 + line 5318 就地指针），**不动代码** ⇒ 只需 `cargo test -p osnet --test archive_hygiene`（台账在扫描面上）现读判定；代码侧门属 §46.12 那批（本档未改码，不复量）。
