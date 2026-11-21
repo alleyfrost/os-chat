@@ -5483,3 +5483,47 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 **此刻**：本档只做真机取证 + 台账，**没改任何源码、没重编**。载体（pid 40830）仍在跑、手机 app 前台；桌面 `inbox` 现 `file 30 / text 73`（其中 **20 条 file 是 §48+§49 的测试行**）。【**收尾删测试行**：用户「删」⇒ 停 pid 40830 → 库内 `DELETE … kind='file' … ORDER BY received_at DESC LIMIT 20`（按 received_at 倒序，最新 20 条正是两批 1–10KB）⇒ `file 30→10`、`text 73` 不变（剩余 10 枚旧行 size 8,9,11,11,15,17,20,21,57231,598440 未动）→ 按默认 filter 重起 **pid 56909**（21:24:08、`DEBUG=0`/`WARN 34`、顶栏 `在线 1/1`）。*为不并发写运行中的 WAL 库，删前先停器、删后再起。*】【**再清孤儿 blob**：行删后那 20 个 `blobs/<uuid>/` 目录成孤儿 ⇒ 按「live = 全部 inbox/outbox `blob_path` 的 uuid 段」只读算出 orphan **20** 个、共 **112640 B**（= 两批 1–10KB 各一次，正好对上），逐个删；现 `blobs` 目录 **10 = live 10**、orphan **0**、live_missing **0**（软删行引用的 blob 一律按 live 保留）。】
 **卫生**：入档只有常量、行号、计数、时间戳、文件大小区间。没入档：文件内容、share id/uuid（`<id>`）、圈子名、设备序列号/型号、IP、devtools pid。
 **门**：本节只动台账 ⇒ `cargo test -p osnet --test archive_hygiene` 现读判定；未改码，代码门不复量。
+
+## 50. M5k 扫码加入圈子：出码（`qrcode`→SVG）+ 应用内扫码（CameraX+ZXing）真机解出；顺带修「同一台设备画两具」= `chost` 变化不发 `EV_LAN` · 2026-11-21 22:1x–22:4x
+
+### 50.0 先确认「有没有扫码」（答用户「能不能扫码」）
+
+* **没有**：全仓 `qr/barcode/camera/zxing/mlkit/jsqr` 零命中（唯一 `qr` 是构建脚本 `zip -qr`；`generated/RustWebChromeClient.kt` 里的 `CAMERA` 只是 webview 文件选择器拍照捕获，不是本功能）。Android manifest 无 `CAMERA`、无 `oschat://` 的 VIEW 深链（注释明写「不接 SENDTO/VIEW」）；装机包无 CAMERA；Cargo/npm 无 qr 依赖。加入 = 6 位一次性码手输（`join_circle` → intro-svc `redeem`）。
+
+### 50.1 载荷单源（`91bb569`）
+
+* `oschat://join?code=<6位>`：编码 `join_payload`（[crates/app/src/joinqr.rs:13](../../crates/app/src/joinqr.rs)）、解析 `parse_join_code`（:18）——出码与扫码共用这一份；`code` 键大小写敏感、路径只许斜杠、码形严格 6 位 ASCII 数字。TDD 4 单测（`payload_roundtrips` 等）红→绿。与既有 `oschat://send|open` 同一套深链语法（desktop.rs::oschat_intake）。
+
+### 50.2 所有者端出码（`ce4a419`）
+
+* `qr_svg(code)`（[joinqr.rs:37](../../crates/app/src/joinqr.rs)）用 `qrcode` crate（`default-features=false, features=["svg"]`，纯 Rust、无 `image`）→ 240px 黑底白码 SVG；`join_qr_svg` 命令（[commands.rs:361](../../crates/app/src/commands.rs)）。前端 `ipc.joinQrSvg / store.joinQr`，`Scene.vue` 在**圈主**（`state.circle.currentCode` 在）的「匹配码」下 `v-html` 渲染；组员盘上无码（`current_code=None`）故不出。
+* **出码只在圈主那台**：`current_code` 只落创建/兑换那台盘上；加入方没有。桌面若要出码，须**先创建圈子当圈主**。
+
+### 50.3 应用内扫码（`4585411` + 门同步 `06e5a60`）
+
+* **Rust↔Kotlin**：沿用 `PluginHandle.run_mobile_plugin_async`（[platform.rs](../../crates/app/src/platform.rs) 的 `save_to_media`/`stage_for_send` 同一套）。`platform::scan_qr`（Android 通道 + 桌面 stub 恒 None）+ 纯判据 `scanned_code`（回包只认非空 `code` 串，单测）；`commands::scan_qr`（[commands.rs:368](../../crates/app/src/commands.rs)）= 扫码 → `parse_join_code` → 6 位码。
+* **Kotlin**：`PlatformPlugin.scanQr(@Command)` 用 `startActivityForResult(invoke, intent, "scanQrResult")`（tauri-2.12.3 `Plugin.kt:164` 的现成口）+ `@ActivityCallback scanQrResult`（[PlatformPlugin.kt:256-271](../../crates/app/gen/android/app/src/main/java/com/oschat/app/PlatformPlugin.kt)）。新 `QrScanActivity.kt`（148 行）：CameraX 预览 + ImageAnalysis→ZXing `MultiFormatReader`（QR hint）、Y 平面按 rotation 旋转后解码；**权限自包含**（Activity 自己 `requestPermissions(CAMERA)`，拒了就 RESULT_CANCELED）；GMS-free（只用 CameraX + `com.google.zxing:core`，华为可用）。
+* **manifest/gradle**：加 `CAMERA` 权限 + `hardware.camera.any required=false` + `<activity .QrScanActivity exported=false>`；gradle 加 `androidx.camera:camera-{core,camera2,lifecycle,view}:1.4.2` + `com.google.zxing:core:3.5.3`。
+* **门同步（06e5a60）**：`manifest_checks.mjs` 的权限白名单加 `CAMERA`；`<service>` 从「恰好 1」改为「KeepAlive 1 + 点名放行 CameraX `MetadataHolderService` 一条」，其余多条仍判红。另 `android-io-checks` 测试里 3 个搬字节站点行号随新增 import/函数跟到现读值（**未新增搬字节站点**，仍 5 处）。
+
+### 50.4 扫码真机读数 + 按钮 UX
+
+* **真机扫码已成立**：手机装新 debug APK 后，经 CDP 直接调 `scan_qr`，手机相机对屏幕上一张 QR（内容 `oschat://join?code=123456`，**假码、非活凭证**）扫出、解析回 **`window.__qrResult = "ok:123456"`**；`CAMERA granted=true`、无 `AndroidRuntime` 崩溃。⇒ CameraX+ZXing 扫→解码→解析这条真机成立。
+* **「点扫码加入没反应」根因**：按钮原先 `:disabled` 含 `!onboardName`（空名字灰）——现读 `nameValue:""` 故 `scanDisabled:true`。修（`e8a2668`）：扫码与名字解耦，按钮只 `:disabled="busy"`；扫到码后若还没填名字，把码填进手输框、光标落到名字框，填完点「加入圈子」即可。修后真机现读 `scanDisabled:false`（名字仍空）。
+
+### 50.5 「出现多个设备」= `chost` 变化不发 `EV_LAN`（`aeb894c`）
+
+* **现象**：同一台手机在环上画两具——圈子面 `circle`（显示名）+ 局域网面 `lan friend`（LAN 名）。手机/桌面两侧都复现。
+* **根因（读码 + 真机）**：跨平面合并键是 LAN 对端 DTO 的 `circleHost`（来自 LAN 帧 `chost`，**只上 ping/pong、不上 hello**）。`discovery.rs::upsert` 只在「新设备 / offline→online 翻转」返回 `Some` 触发 `emit_devices`；**已在线设备的 `circle_host` 从 None→Some 时返回 `None`、不发事件** ⇒ 前端 `state.lan.devices` 永远拿不到合并键，两具一直挂着，直到手动「扫描局域网」拉一次快照（真机验证：直接调后端 `lan_scan` 后 `circleHost` 从 null 变对端 `dev-N`，但前端状态不跟；走 `store.lanScan`（setLanSnapshot）后才并成一具）。
+* **修**：`upsert` 的已在网臂加 `chost_changed = d.circle_host != chost`，`(flip || chost_changed).then(|| d.clone())`（[discovery.rs:107](../../crates/app/src/lan/discovery.rs)）——chost 变化（含退圈清回 None）都上报，前端自动并/解并。TDD：`upsert_reports_circle_host_change_on_an_online_device`（红→绿），lan 45/0、clippy 0。
+* **双端验证（重编换载/装机后、不手动扫描）**：桌面环上对端由两具并为**一具**（现读只剩一个节点、带 RTT）；手机环上桌面由 `Mac`+`Mac-host` 两具并为**一具**（`.dev-node` 只剩一个 `circle`）。
+
+### 50.6 环境：Maven Central 403（本机，不入仓）
+
+* gradle 首红：`repo.maven.apache.org` 对新增的 `com.google.zxing:core` / `com.google.auto.value`（CameraX 依赖）返 **403**；阿里云镜像 200。修法是**本机** `~/.gradle/init.gradle` 给 `allprojects.repositories` 前置阿里云 `google`+`public`（**不碰 `pluginManagement`**——一碰就把 buildSrc 的 kotlin-dsl 插件源盖掉、红在 buildSrc）。该文件在 `~/.gradle/`，**不入仓**；正常网络无需。
+
+### 50.7 此刻 / 卫生 / 门
+
+**此刻**：本节唯一守则——**没把入圈成功的 e2e 判 PASS**：因两台本就在/出圈波动，且真正「扫码→加入成功」需要一台**非成员设备**（或桌面重编后当圈主出码、手机扫）。本档判的是「扫→解码→解析」真机成立 + 「出码」产物级 + 「合并」双端修正。
+**卫生**：入档只有形状、行号、计数、提交哈希、库/类名、系统音式文件名与**假码 123456**。**没入档**：真实圈子名、真实 6 位匹配码、局域网/公网 IP、设备序列号、对端真实主机名（写作「对端/本机」/`dev-N` 形式）、`secret`/`device_token`。探针与 scratch（`/tmp/m5k_*`、`/tmp/qr_join.svg`、一次性 `examples/print_qr.rs` 已删）不进仓。
+**门**：改动代码 ⇒ 现量：`cargo test -p app --lib` 146/0（含 joinqr 5、discovery 含新测）、`cargo clippy -p app --all-targets -D warnings` 0；前端 `npm test` 392/0、vite build、`ui_budget` 47.6KB<200KB、`es_floor` PASS；桌面 `desktop_bundle.sh` 六步全绿、安卓 `android_apk.sh` 五步全绿（产物断言过）。`cargo test -p osnet --test archive_hygiene` 在 §50 文字落完后现读判定（见提交门）。
