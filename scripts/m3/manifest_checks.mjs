@@ -23,6 +23,8 @@ const REQUIRED = [
   'android.permission.FOREGROUND_SERVICE',
   'android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING',
   'android.permission.POST_NOTIFICATIONS',
+  // 扫码加入：QrScanActivity 用相机解 QR（manifest 里另有 camera.any required=false，无摄像头设备照常可装）。
+  'android.permission.CAMERA',
 ];
 // 合并器从 androidx.core 带进来的这一格不是我们申请的：白名单认它一条，其余多出来的一律红。
 const ALLOWED = [...REQUIRED, 'com.oschat.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'];
@@ -41,8 +43,8 @@ readings.push(`uses-permission 申请集（${perms.length} 条）：\n${perms.jo
 // 于是「只带两项、或三项都不带的第二条」落不进 hit，门照绿——补的就是 tags.length 这一句。
 // 总量读数在**绿**的那侧也要打：spec §7 的 U67 写的是「门的输出里有 tags.length 断言」，
 // 只把总量塞进失败话里，绿的那发就没有可抄的读数，那一格等于没验收。
-// 诚实登记一处脆：这一句假定整个合并产物只有一个 <service>。今天成立（merged 实测 1 条），
-// 将来某个依赖若合进来第二条 service，这一发会假红——那时改成点名白名单，不许把这一句删掉。
+// 依赖合进来的**已知良性** service：CameraX 的 MetadataHolderService（camera-core 自带，扫码用）。
+// 按名点单放行它一条；其余多出来的仍判红（点名单，不是放开总量）。
 const svcTags = xml.match(/<service\b[^>]*>/g) || [];
 const svcHit = svcTags.filter(t => t.includes('KeepAliveService')
   && t.includes('android:exported="false"')
@@ -50,11 +52,14 @@ const svcHit = svcTags.filter(t => t.includes('KeepAliveService')
 if (svcHit.length !== 1) {
   fail(`KeepAliveService 的声明应为恰好一条（含 exported=false + remoteMessaging），实际命中 ${svcHit.length} 条 / <service> 元素共 ${svcTags.length} 条`);
 }
-if (svcTags.length !== 1) {
-  fail(`<service> 元素应恰好一条，实际 ${svcTags.length} 条——多出来那条没被断言就等于没管（§7.3(e)）`);
+const ALLOWED_EXTRA_SERVICES = ['androidx.camera.core.impl.MetadataHolderService'];
+const extraSvcs = svcTags.filter(t => !t.includes('KeepAliveService'));
+const unknownSvcs = extraSvcs.filter(t => !ALLOWED_EXTRA_SERVICES.some(n => t.includes(n)));
+if (unknownSvcs.length) {
+  fail(`多出未认过的 <service>（§7.3(e)）：${unknownSvcs.join(' | ')}`);
 }
 readings.push(`service 声明 = ${svcHit[0].replace(/\s+/g, ' ')}`);
-readings.push(`<service> 元素总量断言：共 ${svcTags.length} 条（应为 1）`);
+readings.push(`<service> 元素总量断言：共 ${svcTags.length} 条 = KeepAlive 1 + 依赖合入 ${extraSvcs.length}（${extraSvcs.length ? ALLOWED_EXTRA_SERVICES.join(', ') : '无'}）`);
 
 // ③ 分享的 <intent-filter>（spec §5 末）：**新增的面必须有断言**——以前的门对分享声明一条都不数，删掉 filter 也不会红。
 // 判据按内容匹配、不按位置/类名：合并器会重排，而 MAIN/LAUNCHER 那条 filter 与这一条在同一个 activity 下。
