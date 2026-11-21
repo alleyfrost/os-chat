@@ -355,6 +355,11 @@ export function createStore(ipc) {
       const r = await attempt(() => ipc.joinQrSvg(code))
       return r.ok ? (r.value || '') : ''
     },
+    // 扫码加入扫描侧：成功回 6 位码，取消/失败回空串（调用方据此决定要不要继续 join）。
+    async scanQr() {
+      const r = await attempt(() => ipc.scanQr())
+      return r.ok ? (r.value || '') : ''
+    },
     async remove(id) {
       const r = await attempt(() => ipc.inboxDelete(id))
       if (r.ok) S.removeInbox(state, id)

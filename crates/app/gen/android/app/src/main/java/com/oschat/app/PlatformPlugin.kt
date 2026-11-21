@@ -18,9 +18,11 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
 import android.webkit.WebView
+import androidx.activity.result.ActivityResult
 import androidx.annotation.Keep
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -249,6 +251,32 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(resp)
       }
     }
+  }
+
+  // 扫码加入：拉起 QrScanActivity（它自己请求 CAMERA 并解码），结果走 @ActivityCallback 回来。
+  // 取消/拒绝/无码一律 resolve 空对象 ⇒ Rust 侧 scan_qr 判 None ⇒ 上屏「没扫到」。
+  @Command
+  fun scanQr(invoke: Invoke) {
+    try {
+      startActivityForResult(invoke, Intent(activity, QrScanActivity::class.java), "scanQrResult")
+    } catch (e: Exception) {
+      Log.w(TAG, "scan qr rejected")
+      invoke.resolve(JSObject())
+    }
+  }
+
+  @ActivityCallback
+  fun scanQrResult(invoke: Invoke, result: ActivityResult) {
+    if (result.resultCode == Activity.RESULT_OK) {
+      val code = result.data?.getStringExtra(QrScanActivity.EXTRA_CODE)
+      if (code != null) {
+        val resp = JSObject()
+        resp.put("code", code)
+        invoke.resolve(resp)
+        return
+      }
+    }
+    invoke.resolve(JSObject())
   }
 
   // API 29+：进公共「下载」。IS_PENDING 先置 1，写完才置 0——中途失败就 delete，

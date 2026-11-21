@@ -302,6 +302,16 @@ async function join() {
   busy.value = false
   if (state.circle.joined) settings.value = false
 }
+// 扫码加入：先扫码拿 6 位码（取消/非加入码则空串），再走与手输同一个 joinCircle。
+async function scanJoin() {
+  busy.value = true
+  const code = await store.scanQr()
+  if (code) {
+    await store.joinCircle(code, state.onboardName)
+    if (state.circle.joined) settings.value = false
+  }
+  busy.value = false
+}
 async function leave() {
   const ok = await host.confirm('确定退出圈子？退出后本机不再收发消息，可重新创建或加入圈子。', '退出', '取消')
   if (!ok) return
@@ -436,6 +446,8 @@ watch(nodes, (list) => {
           <input v-model="codeDraft" class="code-input" placeholder="6 位匹配码" :disabled="busy || !state.onboardName.trim()" @keyup.enter="join" />
           <button :disabled="busy || !state.onboardName.trim() || !codeDraft.trim()" @click="join">加入圈子</button>
         </div>
+        <!-- 扫码加入：手机拉起相机扫另一台设备的二维码；桌面无相机（命令走 stub，点了会提示没扫到） -->
+        <button :disabled="busy || !state.onboardName.trim()" @click="scanJoin">扫码加入</button>
       </template>
 
       <template v-else>

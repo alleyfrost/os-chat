@@ -4,6 +4,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 扫码加入：相机是可选能力（无摄像头设备要求 false，照常可装） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -38,6 +41,12 @@
         </activity>
 
         <service android:name=".KeepAliveService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
+
+        <!-- 扫码加入：相机预览 + ZXing 解码的独立 Activity；结果 setResult(code) 交回插件回调 -->
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:theme="@style/Theme.app" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

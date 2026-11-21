@@ -570,6 +570,37 @@ pub async fn stage_for_send(_handle: &AppHandle, _uri: &str, _dir: &Path) -> Opt
     None
 }
 
+/// `scanQr` 回包 → 二维码原文。判据同 `staged_path`：只认那一格非空串。
+pub fn scanned_code(resp: &serde_json::Value) -> Option<String> {
+    let s = resp.get("code")?.as_str()?;
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// 拉起相机扫码（加入端）。Kotlin 的 `QrScanActivity` 自己请求权限与解码，解出第一枚 QR 就回包；
+/// 取消/拒绝/无码回空对象 ⇒ 这里判 None。桌面 stub 恒 None（没有这条路）。
+#[cfg(target_os = "android")]
+pub async fn scan_qr(handle: &AppHandle) -> Option<String> {
+    let Some(platform) = handle.try_state::<Platform>() else {
+        tracing::warn!("keepalive 插件未注册");
+        return None;
+    };
+    let platform = platform.inner().clone();
+    let Ok(resp) = platform
+        .0
+        .run_mobile_plugin_async::<serde_json::Value>("scanQr", serde_json::json!({}))
+        .await
+    else {
+        tracing::warn!("scanQr 通道未回包");
+        return None;
+    };
+    scanned_code(&resp)
+}
+
+#[cfg(not(target_os = "android"))]
+pub async fn scan_qr(_handle: &AppHandle) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,6 +624,23 @@ mod tests {
         assert!(
             take_desktop_share().is_none(),
             "取即清：第二次取必须是 None，否则前端 start() 会弹第二次"
+        );
+    }
+
+    #[test]
+    fn scanned_code_reads_only_a_non_empty_string() {
+        for empty in [
+            serde_json::json!({}),
+            serde_json::Value::Null,
+            serde_json::json!({ "code": null }),
+            serde_json::json!({ "code": 7 }),
+            serde_json::json!({ "code": "" }),
+        ] {
+            assert_eq!(scanned_code(&empty), None, "「{empty}」不是成品");
+        }
+        assert_eq!(
+            scanned_code(&serde_json::json!({ "code": "oschat://join?code=123456" })).as_deref(),
+            Some("oschat://join?code=123456")
         );
     }
 

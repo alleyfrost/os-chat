@@ -362,6 +362,16 @@ pub fn join_qr_svg(code: String) -> Result<String, String> {
     crate::joinqr::qr_svg(&code).ok_or_else(|| "匹配码形状不对，生成不了二维码".to_string())
 }
 
+/// 扫码加入（加入端）：拉起相机扫码，把扫到的文本按 join 载荷解析成 6 位码。
+/// 没扫到 / 扫到的不是加入二维码 都回固定人话；桌面无相机走 stub → 「没扫到二维码」。
+#[tauri::command]
+pub async fn scan_qr(handle: AppHandle) -> Result<String, String> {
+    let raw = crate::platform::scan_qr(&handle)
+        .await
+        .ok_or_else(|| "没扫到二维码".to_string())?;
+    crate::joinqr::parse_join_code(&raw).ok_or_else(|| "扫到的不是加入二维码".to_string())
+}
+
 #[tauri::command]
 pub async fn inbox_list(
     state: State<'_, AppState>,

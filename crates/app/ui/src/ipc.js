@@ -40,6 +40,8 @@ export function makeIpc({ invoke, listen }) {
     codeRefresh: () => invoke('code_refresh', {}),
     // 扫码加入的展示侧：6 位码 → 二维码 SVG（owner 端）。加入方入圈时不落码，故只有创建方那台调得到有效值。
     joinQrSvg: (code) => invoke('join_qr_svg', { code }),
+    // 扫码加入的扫描侧（手机）：拉起相机扫码 → Rust 解析出 6 位码；桌面 stub 恒 Err。
+    scanQr: () => invoke('scan_qr', {}),
     rosterRefresh: () => invoke('roster_refresh', {}),
     peers: () => invoke('peers', {}),
     sendText: (target, body) => invoke('send_text', { target, body }),
