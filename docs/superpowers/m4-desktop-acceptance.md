@@ -5452,3 +5452,34 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 **此刻**：本档**只做真机取证 + 台账**，**没改任何源码、没重编**。桌面默认 filter 载体（pid 40830）仍在跑，手机 app 前台；数据面新增 10 枚 file 行（正文是随机测试字节，`files/m5k/` 留在 app 私有目录、不出机）。取证件 `/tmp/m5k_default.err`、`/tmp/m5k_expr_burst.js`、`/tmp/m5k_expr_outbox.js` 全在 `/tmp`，不进仓。
 **卫生**：入档只有形状、计数、时间戳、字节数、文件大小区间（1–10KB）与 `write-timeout` 文案。**没入档**：文件内容（随机字节）、share id / uuid（`<id>`）、圈子名、设备序列号/型号、IP、devtools pid。手机私有目录路径 `/data/data/com.oschat.app/...` 是包名路径、不含凭证。
 **门**：本节只动台账 ⇒ 只需 `cargo test -p osnet --test archive_hygiene`（台账在扫描面上）现读判定；代码侧门属 §46.12 那批（本节未改码，不复量）。
+
+## 49. M5j：真并发压 permit 闸——**结构性单机不可判**（发送侧上限 4 < 接收侧 8，一具手机压不满）；零间隔 10 文件实测全落地、仍 0 Busy / 0 重试 · 2026-11-21 21:17
+
+### 49.0 前置与基线
+
+* 载体 = §47.6 的默认 filter 那具（pid 40830）。基线（§48 之后）：`inbox` = `file 20 / text 73`；`/tmp/m5k_default.err` 的 `share ack tail` / `write-timeout` 各 **10**、`Busy`/`busy`/`share transfer` **0**。
+
+### 49.1 头条：这条边界**一具手机压不满**（读两个常量即可定，不是猜）
+
+* 发送侧并发上限：[crates/osshare/src/outbox.rs:22](../../crates/osshare/src/outbox.rs) `MAX_CONCURRENT_OUTBOX_TRANSFERS = 4`，`Semaphore::new(4)`（:186）——**一具 app = 一个 Hub = 最多 4 条在飞传输**。
+* 接收侧 permit 闸：[crates/osshare/src/wire.rs:12](../../crates/osshare/src/wire.rs) `MAX_CONCURRENT_TRANSFERS = 8`，`Semaphore::new(8)`（server.rs:144）；超出直接 `busy` 快速失败（server.rs:16 顶注）。
+* ⇒ **4 < 8**：一具手机同时最多 4 条在飞到接收端，**永远够不着第 9 条那条 `busy` 线**。要把接收端 permit 打满、触发 `busy`，只能：① 至少 **3 具同圈发送端**（3×4=12）；② 或把发送侧上限改到 >8（**码变 ⇒ 重编**）。
+* **裁决**：这一格（「8 格 permit 真机打满、看 Busy 拒收 + 退避重发」）**结构性单机不可判**——与 §40.4 / LAN 面判别那条同类（不是没跑，是这具载体结构上够不到）。单机能证的只是「≤4 并发在真载体上全落地」，见 49.2。
+
+### 49.2 能证的那半截：零间隔 10 发全落地、仍 0 Busy / 0 重试
+
+* **零间隔入队**：`Promise.all` 一次 fire 10 发 `send_file`（不再 0.34s 间隔），10 发**全入队**、入队总耗时 **77ms**（≈同刻）。
+* **落地**：桌面 `inbox` `file 20→30`（**+10**）、`text` 不变；手机 `outbox` `file|delivered` **21**（+10）、**`attempts>1` = 0**。
+* **零 Busy**：`Busy`/`busy` 仍 **0**、`share transfer` **0** ⇒ 即便同刻 10 发起，发送侧仍被自己的 4-并发闸排队，**从未把 4 条以上同时压给接收端**，故接收端 8-permit 闸一次没响。
+* **§43 ack 仍每发一条**：`share ack tail` `10→20`（+10）、`write-timeout` `10→20`（+10）——§48.3 那条「正常 burst 下 100%」继续成立（登记不修，交付不受影响）。
+
+### 49.3 方法面与限界
+
+* **不能声称「并发峰值打到了 4」**：1–10KB 小文件 + 25–63ms RTT，单条传输远快于采样周期；`lsof` 采不到稳定峰值（且这不影响结论——49.1 的 4<8 是常量比较，不靠采样）。本节证的是「零间隔发 10、全落地、零 Busy」，不是「峰值并发 = 4」。
+* **要把 49.1 那格真判**，前置是 **≥3 具同圈发送端**（换/加设备，先问）或改发送侧上限（重编）。都不在本轮。
+
+### 49.4 此刻 / 卫生 / 门
+
+**此刻**：本档只做真机取证 + 台账，**没改任何源码、没重编**。载体（pid 40830）仍在跑、手机 app 前台；桌面 `inbox` 现 `file 30 / text 73`（其中 **20 条 file 是 §48+§49 的测试行**）。
+**卫生**：入档只有常量、行号、计数、时间戳、文件大小区间。没入档：文件内容、share id/uuid（`<id>`）、圈子名、设备序列号/型号、IP、devtools pid。
+**门**：本节只动台账 ⇒ `cargo test -p osnet --test archive_hygiene` 现读判定；未改码，代码门不复量。
