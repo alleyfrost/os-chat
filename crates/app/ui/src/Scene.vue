@@ -302,15 +302,23 @@ async function join() {
   busy.value = false
   if (state.circle.joined) settings.value = false
 }
-// 扫码加入：先扫码拿 6 位码（取消/非加入码则空串），再走与手输同一个 joinCircle。
+// 扫码加入：先扫码拿 6 位码（取消/非加入码则空串）。扫码本身不依赖设备名——
+// 若还没填名字，扫到后把码填进手输框、光标落到名字框（填完名字点「加入圈子」即可），避免「点扫码没反应」。
 async function scanJoin() {
   busy.value = true
   const code = await store.scanQr()
-  if (code) {
-    await store.joinCircle(code, state.onboardName)
-    if (state.circle.joined) settings.value = false
-  }
   busy.value = false
+  if (!code) return
+  if (!state.onboardName.trim()) {
+    codeDraft.value = code
+    const el = document.querySelector('.name-input')
+    if (el) el.focus()
+    return
+  }
+  busy.value = true
+  await store.joinCircle(code, state.onboardName)
+  busy.value = false
+  if (state.circle.joined) settings.value = false
 }
 async function leave() {
   const ok = await host.confirm('确定退出圈子？退出后本机不再收发消息，可重新创建或加入圈子。', '退出', '取消')
@@ -446,8 +454,9 @@ watch(nodes, (list) => {
           <input v-model="codeDraft" class="code-input" placeholder="6 位匹配码" :disabled="busy || !state.onboardName.trim()" @keyup.enter="join" />
           <button :disabled="busy || !state.onboardName.trim() || !codeDraft.trim()" @click="join">加入圈子</button>
         </div>
-        <!-- 扫码加入：手机拉起相机扫另一台设备的二维码；桌面无相机（命令走 stub，点了会提示没扫到） -->
-        <button :disabled="busy || !state.onboardName.trim()" @click="scanJoin">扫码加入</button>
+        <!-- 扫码加入：手机拉起相机扫另一台设备的二维码；桌面无相机（命令走 stub，点了会提示没扫到）。
+             与名字解耦：没填名字也能扫，扫到后把码填进上面的手输框并把光标落到名字框。 -->
+        <button :disabled="busy" @click="scanJoin">扫码加入</button>
       </template>
 
       <template v-else>
