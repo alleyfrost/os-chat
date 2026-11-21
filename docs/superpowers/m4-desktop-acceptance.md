@@ -5411,6 +5411,6 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 
 ### 47.6 此刻 / 卫生 / 门
 
-**此刻**：本档**没改任何源码、没重编**；只起了桌面测试载体（pid 现读见下）、拉起了手机 app、跑了一发投递与只读取证。载体仍**在跑**（`RUST_LOG` 为 47.0 那串显式配方，非出货默认），手机 app 仍在前台。目录状态：`/tmp/m5k_app.err`（桌面 stderr）、`/tmp/m5k_nc_poll.txt`（NC AX 轮询）、`/tmp/m5k_unc.log`（usernoted Delivering/Presenting）——全在 `/tmp`，不进仓、不进产物。
+**此刻**：本档**没改任何源码、没重编**；只起了桌面测试载体（pid 现读见下）、拉起了手机 app、跑了一发投递与只读取证。载体仍**在跑**（`RUST_LOG` 为 47.0 那串显式配方，非出货默认），手机 app 仍在前台。【**收尾换回默认 filter**：用户「停，换」⇒ 停 pid 30729（测试配方），`env -u RUST_LOG` 起同一枚产物 **pid 40830**（21:12:08 起）；现读 stderr **DEBUG=0 / WARN 34→49**（上游 easytier 洪水在）⇒ 确为出货裸 `warn`；两具同圈、顶栏 `在线 1/1`、手机侧 `dev-2 online rtt 38ms`。】目录状态：`/tmp/m5k_app.err`（桌面 stderr）、`/tmp/m5k_nc_poll.txt`（NC AX 轮询）、`/tmp/m5k_unc.log`（usernoted Delivering/Presenting）——全在 `/tmp`，不进仓、不进产物。
 **卫生**：入档只有形状、行号、计数、时间戳、系统选项数组（`["badge","sound","alert"]`）与设备无关的产品文案（`发来了一条消息`）。**没入档**：设备序列号/型号、圈子名（写作 `<圈子名>`）、消息正文（正文原文不入档）、share uuid / ident（`<id>`/`<uuid>`）、`meta_json`、`device_token`、匹配码、IP、devtools pid、`lan-…` 完整号。`m5k_app.err` 里带圈子名的行（`roster poll … circles/<圈子名>/`）**抄读数时已剔除**。
 **门**：本档只动台账（§47 新增 + line 5318 就地指针），**不动代码** ⇒ 只需 `cargo test -p osnet --test archive_hygiene`（台账在扫描面上）现读判定；代码侧门属 §46.12 那批（本档未改码，不复量）。
