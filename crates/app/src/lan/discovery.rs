@@ -102,6 +102,9 @@ impl Registry {
             }
             Some(d) => {
                 let flip = !d.online;
+                // M5k：chost 变化也要上报（触发 EV_LAN）。否则已在线设备的合并键从 None→Some 时
+                // 前端永远拿不到它，同一台设备会一直画成两具（圈子面 + 局域网面），直到手动扫描拉快照。
+                let chost_changed = d.circle_host != chost;
                 d.online = true;
                 d.last_seen_round = m.round;
                 d.ip = ip.to_string();
@@ -111,7 +114,7 @@ impl Registry {
                 d.display_name = disp.to_string();
                 d.friend = friend;
                 d.circle_host = chost;
-                flip.then(|| d.clone())
+                (flip || chost_changed).then(|| d.clone())
             }
         })
     }
@@ -476,6 +479,23 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn upsert_reports_circle_host_change_on_an_online_device() {
+        let reg = Registry::default();
+        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None).is_some(), "首次登记=新设备");
+        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None).is_none(), "同值不报");
+        // chost 从 None→Some：必须上报，否则前端永远拿不到跨平面合并键，同一台会画两具。
+        let d = reg
+            .upsert("h", "H", "1.2.3.4", None, false, Some("dev-1".into()))
+            .expect("chost 变化必须上报");
+        assert_eq!(d.circle_host.as_deref(), Some("dev-1"));
+        // 对面退圈：chost 回到 None，同样要上报（解除合并）。
+        assert!(
+            reg.upsert("h", "H", "1.2.3.4", None, false, None).is_some(),
+            "退圈清键也要上报"
+        );
     }
 
     /// F-6 钉（M-3 竞态）：扫描轮次必须由登记表写入**自身**在同一临界区内捕获——
