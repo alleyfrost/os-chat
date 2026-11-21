@@ -5414,3 +5414,41 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 **此刻**：本档**没改任何源码、没重编**；只起了桌面测试载体（pid 现读见下）、拉起了手机 app、跑了一发投递与只读取证。载体仍**在跑**（`RUST_LOG` 为 47.0 那串显式配方，非出货默认），手机 app 仍在前台。【**收尾换回默认 filter**：用户「停，换」⇒ 停 pid 30729（测试配方），`env -u RUST_LOG` 起同一枚产物 **pid 40830**（21:12:08 起）；现读 stderr **DEBUG=0 / WARN 34→49**（上游 easytier 洪水在）⇒ 确为出货裸 `warn`；两具同圈、顶栏 `在线 1/1`、手机侧 `dev-2 online rtt 38ms`。】目录状态：`/tmp/m5k_app.err`（桌面 stderr）、`/tmp/m5k_nc_poll.txt`（NC AX 轮询）、`/tmp/m5k_unc.log`（usernoted Delivering/Presenting）——全在 `/tmp`，不进仓、不进产物。
 **卫生**：入档只有形状、行号、计数、时间戳、系统选项数组（`["badge","sound","alert"]`）与设备无关的产品文案（`发来了一条消息`）。**没入档**：设备序列号/型号、圈子名（写作 `<圈子名>`）、消息正文（正文原文不入档）、share uuid / ident（`<id>`/`<uuid>`）、`meta_json`、`device_token`、匹配码、IP、devtools pid、`lan-…` 完整号。`m5k_app.err` 里带圈子名的行（`roster poll … circles/<圈子名>/`）**抄读数时已剔除**。
 **门**：本档只动台账（§47 新增 + line 5318 就地指针），**不动代码** ⇒ 只需 `cargo test -p osnet --test archive_hygiene`（台账在扫描面上）现读判定；代码侧门属 §46.12 那批（本档未改码，不复量）。
+
+## 48. M5j：真载体**文件臂 burst** 首次判——10 枚文件全入库、**0 Busy / 0 重试**、跨度≈入队跨度；同帧每发一条 §43 终结 Ack `write-timeout`（10/10、交付不受影响，登记不修）· 2026-11-21 21:14
+
+### 48.0 前置与基线
+
+* **载体** = §47.6 换回的**出货默认 filter** 那具（pid 40830，`DEBUG=0`）；手机 debug 包 0.2.0 同圈，顶栏 `在线 1/1`。**这补了 §40.4 / line 4984 留下的那格**：M5d 那次 burst 全 `kind=text`（file 0）、「文件臂那一格未判」；§43 单发已判，本节把 **burst** 这一形补上。
+* **基线**（现读）：桌面库 `inbox` = `file 10 / text 73`（file 那 10 枚是早前测试遗留，本节按**增量**算）；`/tmp/m5k_default.err` 的 `share ack tail` / `share transfer` / `write-timeout` / `Busy` 四个计数**全 0**。
+
+### 48.1 那一发（10 枚 1–10KB，顺序 0.34s 间隔）
+
+* **造文件**：`adb shell run-as com.oschat.app dd` 在 app 私有目录 `files/m5k/` 建 `f1…f10`，大小 **1KB–10KB**（随机字节，非用户数据）；`ls -l` 现读 10 枚在位、owner = app uid。
+* **为什么是普通路径、不是 `content://`**：[commands.rs:287](../../crates/app/src/commands.rs) `send_file` 只在 `is_content_uri(&path)` 时走 `stage_content_uri`；普通路径直通 `Job::file`。app 私有目录本进程可读 ⇒ 直接给绝对路径 `/data/data/com.oschat.app/files/m5k/fN.bin` 即可，**不必伪造 content URI**。
+* **发送**：手机 debug webview CDP（同 §47.1），单连接、`Promise` 顺序链、每发之间 `setTimeout 340ms`，逐发 `invoke('send_file',{target:'dev-2',path})`。10 发**全 `ok`**、每发入队 14–43ms，入队总跨度 **21:14:24.3 → 27.3 ≈ 3.0s**（与 9×340ms 间隔吻合）。
+
+### 48.2 判**成立**：文件臂 burst 全落地、零 Busy、零重试
+
+* **入库增量**：桌面库 `inbox` `file 10→20`（**+10**）、`text 73` 不变 ⇒ **10/10 全入库**。
+* **发送侧**：手机 `outbox` = total 54、`text|delivered` 43、`file|delivered` **11**（10 新 + 1 旧）、**`attempts>1` = 0** ⇒ **零重试**。
+* **零 Busy**：`/tmp/m5k_default.err` `Busy`/`busy` = 0；对比 §39.5 修法前那具（只入库 8、第 9/10 枚 `+30.6/+32.7s` 退避）⇒ 文件臂在 burst 下**没有**复现旧的 `Busy`+`BACKOFF_BASE_SECS=30` 行为。
+* **跨度的读法**：入库侧 commit 未逐条打 debug（默认 filter 无 debug），故本节判的是「**发送侧入队跨度 ≈ 全落地、且零重试零 Busy**」，不是「入库 commit 跨度」。§39.5 那次 text burst 有 debug 面能逐条量 commit 跨度；本节没有，这是**面差**，不是没判。
+* **限界（别读成并发压满 permit）**：0.34s 间隔 + 1–10KB 小文件 ⇒ 单发传输远快于间隔，**并发峰值远低于 `MAX_CONCURRENT_TRANSFERS=8`**。本节证的是「10 发顺序 burst 全落地」，**不是**「8 格 permit 打满仍不 Busy」——后者要同一时刻并发进流，未造。
+
+### 48.3 同帧：§43 终结 Ack `write-timeout` 在正常 burst 下 10/10 复现（登记不修）
+
+* **读数**：`share ack tail` **10** 条、`write-timeout` **10** 条，一条对一发；形状现读 `share ack tail <id>: write-timeout: frame write timed out`；10 条时间戳跨 **13:14:34.513510 → 13:14:37.738336 = 3.225s**（按 burst 顺序各差约 10.0s 于自身入队，即 `WRITE_TIMEOUT` 满 10s 才报）。
+* **为什么不是回归**：交付**不受影响**（48.2：10/10 入库、发送侧 delivered）。这正是 §43.5 那条「末帧 Ack 等对端 ACK 把自己出队、本端没等到」的**同一形**——收件端把数据收完、`inbox commit` 落库后，把那帧终结 Ack 写回时对端已不再读，`send_msg` 写到 10s 超时。**登记不修**，与 §42/§43 裁决一致。
+* **顺带读数**：本节 10/10 都中，说明这不是「偶发、只在注入失败时」——正常文件 burst 下**稳定复现**；但既有裁决已把它归为「不影响交付的已知形」，本节不改判、不另开修。
+
+### 48.4 方法面
+
+* **真机侧造 burst 文件不用 push 到 sdcard**：`run-as com.oschat.app dd ...` 直接写进 app 私有目录，避开 scoped storage 的读权限问题，也避开伪造 `content://`。**复用 `m5k_cdp_eval.mjs`**（`Runtime.evaluate` + `awaitPromise`，超时本档调宽到 30s）。
+* **`send_file` 的入队即返回**：`send_job` 返回的是 `Vec<OutDto>`（queued），不是发送完成 ⇒ `invoke` 解析很快（14–43ms），真正的传输在 outbox 后台跑；判「落地」要看接收端库增量或 outbox 的 `delivered`，不能看 `invoke` 返回值里的 `state`。
+
+### 48.5 此刻 / 卫生 / 门
+
+**此刻**：本档**只做真机取证 + 台账**，**没改任何源码、没重编**。桌面默认 filter 载体（pid 40830）仍在跑，手机 app 前台；数据面新增 10 枚 file 行（正文是随机测试字节，`files/m5k/` 留在 app 私有目录、不出机）。取证件 `/tmp/m5k_default.err`、`/tmp/m5k_expr_burst.js`、`/tmp/m5k_expr_outbox.js` 全在 `/tmp`，不进仓。
+**卫生**：入档只有形状、计数、时间戳、字节数、文件大小区间（1–10KB）与 `write-timeout` 文案。**没入档**：文件内容（随机字节）、share id / uuid（`<id>`）、圈子名、设备序列号/型号、IP、devtools pid。手机私有目录路径 `/data/data/com.oschat.app/...` 是包名路径、不含凭证。
+**门**：本节只动台账 ⇒ 只需 `cargo test -p osnet --test archive_hygiene`（台账在扫描面上）现读判定；代码侧门属 §46.12 那批（本节未改码，不复量）。
