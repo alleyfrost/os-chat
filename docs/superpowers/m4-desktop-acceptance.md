@@ -5480,6 +5480,6 @@ ACK 尾巴超时**没有**吞掉 RECV 契约行（同一毫秒 `.208338` 的 `sh
 
 ### 49.4 此刻 / 卫生 / 门
 
-**此刻**：本档只做真机取证 + 台账，**没改任何源码、没重编**。载体（pid 40830）仍在跑、手机 app 前台；桌面 `inbox` 现 `file 30 / text 73`（其中 **20 条 file 是 §48+§49 的测试行**）。【**收尾删测试行**：用户「删」⇒ 停 pid 40830 → 库内 `DELETE … kind='file' … ORDER BY received_at DESC LIMIT 20`（按 received_at 倒序，最新 20 条正是两批 1–10KB）⇒ `file 30→10`、`text 73` 不变（剩余 10 枚旧行 size 8,9,11,11,15,17,20,21,57231,598440 未动）→ 按默认 filter 重起 **pid 56909**（21:24:08、`DEBUG=0`/`WARN 34`、顶栏 `在线 1/1`）。*为不并发写运行中的 WAL 库，删前先停器、删后再起。*】
+**此刻**：本档只做真机取证 + 台账，**没改任何源码、没重编**。载体（pid 40830）仍在跑、手机 app 前台；桌面 `inbox` 现 `file 30 / text 73`（其中 **20 条 file 是 §48+§49 的测试行**）。【**收尾删测试行**：用户「删」⇒ 停 pid 40830 → 库内 `DELETE … kind='file' … ORDER BY received_at DESC LIMIT 20`（按 received_at 倒序，最新 20 条正是两批 1–10KB）⇒ `file 30→10`、`text 73` 不变（剩余 10 枚旧行 size 8,9,11,11,15,17,20,21,57231,598440 未动）→ 按默认 filter 重起 **pid 56909**（21:24:08、`DEBUG=0`/`WARN 34`、顶栏 `在线 1/1`）。*为不并发写运行中的 WAL 库，删前先停器、删后再起。*】【**再清孤儿 blob**：行删后那 20 个 `blobs/<uuid>/` 目录成孤儿 ⇒ 按「live = 全部 inbox/outbox `blob_path` 的 uuid 段」只读算出 orphan **20** 个、共 **112640 B**（= 两批 1–10KB 各一次，正好对上），逐个删；现 `blobs` 目录 **10 = live 10**、orphan **0**、live_missing **0**（软删行引用的 blob 一律按 live 保留）。】
 **卫生**：入档只有常量、行号、计数、时间戳、文件大小区间。没入档：文件内容、share id/uuid（`<id>`）、圈子名、设备序列号/型号、IP、devtools pid。
 **门**：本节只动台账 ⇒ `cargo test -p osnet --test archive_hygiene` 现读判定；未改码，代码门不复量。
