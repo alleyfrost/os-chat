@@ -39,6 +39,7 @@ const codeDraft = ref('')
 const editingName = ref(false)
 const nameDraft = ref('')
 const busy = ref(false)
+const qrSvg = ref('')
 
 // M4c-T3：键盘导航。焦点不在输入框（Composer 的 textarea / 设置面板的 input）上时，
 // Tab/↓/↑/方向键在节点间循环，Enter 选中，Esc 关抽屉。聚焦用 tabindex=0 + :class(focused)
@@ -274,6 +275,13 @@ async function refreshCode() {
   await store.refreshCode()
   busy.value = false
 }
+// 扫码加入（出码侧）：owner 端把当前匹配码编成 QR 展示；组员盘上无码（current_code=None），不出。
+async function loadQr() {
+  const code = state.circle.currentCode
+  qrSvg.value = code ? ((await store.joinQr(code)) || '') : ''
+}
+watch(() => state.circle.currentCode, () => { if (settings.value) void loadQr() })
+watch(settings, (v) => { if (v) void loadQr() })
 // M4g（spec §6）：开机自启这一行只在桌面出现——判据与 start() 里那一发读的是同一个 offersAutostart，
 // 界面不另建第二张平台表。位由 store 写（成功时写的是 Rust 读回来的真值），这里只管忙态。
 const canAutostart = computed(() => offersAutostart(state.circle.platform))
@@ -449,6 +457,11 @@ watch(nodes, (list) => {
             <button class="act" :disabled="busy" @click="refreshCode">刷新匹配码</button>
           </span>
         </div>
+        <!-- 扫码加入（出码侧）：SVG 由 Rust 生成（只可能来自 6 位数字，注入面为零），v-html 挂上来 -->
+        <div v-if="qrSvg" style="display:flex;justify-content:center;margin:10px 0">
+          <div v-html="qrSvg" style="background:#fff;border-radius:10px;padding:12px;line-height:0"></div>
+        </div>
+        <p v-if="qrSvg" class="muted" style="text-align:center">让要加入的设备扫这个码即可入圈。</p>
         <p class="muted">局域网设备不在圈子里也能直传：点外圈的设备开面板，那里有「互联」和「邀请入圈」。</p>
         <button class="act leave" :disabled="busy" @click="leave">退出圈子</button>
       </template>

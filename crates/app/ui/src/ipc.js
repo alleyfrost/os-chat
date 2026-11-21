@@ -38,6 +38,8 @@ export function makeIpc({ invoke, listen }) {
     // 都能刷/吊，只是加入方入圈时不留码，所以实际刷得动的还是创建方那台（Rust 侧 NO_LOCAL_CODE 说的就是这个）。
     // 回包 = 最新 circle_status，与 rename_device 同形。
     codeRefresh: () => invoke('code_refresh', {}),
+    // 扫码加入的展示侧：6 位码 → 二维码 SVG（owner 端）。加入方入圈时不落码，故只有创建方那台调得到有效值。
+    joinQrSvg: (code) => invoke('join_qr_svg', { code }),
     rosterRefresh: () => invoke('roster_refresh', {}),
     peers: () => invoke('peers', {}),
     sendText: (target, body) => invoke('send_text', { target, body }),

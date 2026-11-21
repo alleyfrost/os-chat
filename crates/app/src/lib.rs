@@ -272,6 +272,7 @@ pub fn run() {
             app::commands::rename_device,
             app::commands::leave_circle,
             app::commands::code_refresh,
+            app::commands::join_qr_svg,
             app::commands::roster_refresh,
             app::commands::peers,
             app::commands::circle_kick,

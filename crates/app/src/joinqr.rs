@@ -33,6 +33,20 @@ pub fn parse_join_code(url: &str) -> Option<String> {
     code.filter(|c| is_join_code(c))
 }
 
+/// 6 位码 → 二维码 SVG（供所有者端展示）。非 6 位码回 None。
+pub fn qr_svg(code: &str) -> Option<String> {
+    let payload = join_payload(code)?;
+    let qr = qrcode::QrCode::new(payload.as_bytes()).ok()?;
+    use qrcode::render::svg;
+    Some(
+        qr.render::<svg::Color>()
+            .min_dimensions(240, 240)
+            .dark_color(svg::Color("#111111"))
+            .light_color(svg::Color("#ffffff"))
+            .build(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +81,13 @@ mod tests {
         ] {
             assert_eq!(parse_join_code(bad), None, "「{bad}」不该被认成加入载荷");
         }
+    }
+
+    #[test]
+    fn qr_svg_builds_for_valid_code_and_rejects_bad() {
+        let svg = qr_svg("123456").expect("合法码必须能出 QR");
+        assert!(svg.contains("<svg"), "应是一段 SVG，实为：{}", &svg[..svg.len().min(60)]);
+        assert_eq!(qr_svg("12345"), None, "非 6 位码不出 QR");
     }
 
     #[test]

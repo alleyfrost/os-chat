@@ -350,6 +350,11 @@ export function createStore(ipc) {
       if (r.ok && r.value) S.upsertOutbox(state, r.value)
       return r.ok
     },
+    // 扫码加入出码侧：把当前匹配码换成二维码 SVG；失败回空串（界面据此整块不出现）。
+    async joinQr(code) {
+      const r = await attempt(() => ipc.joinQrSvg(code))
+      return r.ok ? (r.value || '') : ''
+    },
     async remove(id) {
       const r = await attempt(() => ipc.inboxDelete(id))
       if (r.ok) S.removeInbox(state, id)

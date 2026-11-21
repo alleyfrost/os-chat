@@ -355,6 +355,13 @@ async fn send_job(hub: &Arc<Hub>, job: &Job, target: &str) -> Result<Vec<OutDto>
     Ok(rows)
 }
 
+/// 所有者端出码（扫码加入的展示侧）：6 位码 → 二维码 SVG。前端 `v-html` 渲染；
+/// 码只可能是 6 位数字（`joinqr::is_join_code` 先验），注入面为零。
+#[tauri::command]
+pub fn join_qr_svg(code: String) -> Result<String, String> {
+    crate::joinqr::qr_svg(&code).ok_or_else(|| "匹配码形状不对，生成不了二维码".to_string())
+}
+
 #[tauri::command]
 pub async fn inbox_list(
     state: State<'_, AppState>,
