@@ -67,7 +67,7 @@ if [ -n "$HITS" ]; then
   exit 1
 fi
 DOMAIN_HITS=$(grep -RIn --exclude-dir=.git 'oschat\.alleyfrost\.cn' "$TREE" || true)
-BAD_DOMAIN=$(grep -v '^crates/osshare/src/onboard.rs:' <<<"$DOMAIN_HITS" || true)
+BAD_DOMAIN=$(grep -v 'crates/osshare/src/onboard.rs:' <<<"$DOMAIN_HITS" || true)
 if [ -n "$BAD_DOMAIN" ]; then
   echo "默认服务域名只许留在 onboard.rs 这一处，下面这些位置要清："
   echo "$BAD_DOMAIN"
@@ -112,4 +112,4 @@ else
   git push -q -u origin main
 fi
 echo "== 已推送 $(git rev-parse --short HEAD) → $REMOTE_URL"
-echo "   （工作目录留在 $WORK/repo，便于核对；不想留就 rm -rf $WORK）"
+echo "   （工作目录留在 ${WORK}/repo，便于核对；不想留就 rm -rf ${WORK}）"
