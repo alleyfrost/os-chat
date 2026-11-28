@@ -81,7 +81,9 @@ jobs:
           export ANDROID_HOME=/usr/local/lib/android/sdk
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;37.0.0" "ndk;27.0.12077973"
+          # android-37 只在预览通道里（本机 SDK 也是这么来的）；不加 --channel=3 会
+          # 报 "Failed to find package 'platforms;android-37'"。
+          "$SDKMANAGER" --channel=3 --install "platform-tools" "platforms;android-37" "build-tools;37.0.0" "ndk;27.0.12077973"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
