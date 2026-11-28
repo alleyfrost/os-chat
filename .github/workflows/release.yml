@@ -87,6 +87,13 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
+      # easytier 的 prost-wkt-types 编译期要 protoc；runner 镜像没预装。
+      - name: 安装 protoc
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq protobuf-compiler
+          protoc --version
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
