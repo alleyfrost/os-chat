@@ -169,6 +169,7 @@ pub async fn cmd_serve(
                 }
                 // RTT 事件不进 stdout 契约行（每 tick 都发，会刷屏）；快照行已带 rtt。
                 Ok(PeerEvent::Rtt(..)) => {}
+                Ok(PeerEvent::Renamed(_)) => {}
                 // 摘除也不发契约行：`STATE` 的最后一行已经说过 offline，
                 // 「这一行没了」由 `osctl peers`（读全量快照）给真相。
                 Ok(PeerEvent::Removed(_)) => {}

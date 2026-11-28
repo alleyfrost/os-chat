@@ -318,7 +318,7 @@ async fn peer_events_online_then_offline() {
                 match ev {
                     Ok(PeerEvent::Online(_)) => n += 1,
                     Ok(PeerEvent::Offline(h)) => panic!("offline before stop: {h}"),
-                    Ok(PeerEvent::Rtt(..)) | Ok(PeerEvent::Removed(_)) | Err(_) => continue,
+                    Ok(PeerEvent::Rtt(..)) | Ok(PeerEvent::Removed(_)) | Ok(PeerEvent::Renamed(_)) | Err(_) => continue,
                 }
             }
         }

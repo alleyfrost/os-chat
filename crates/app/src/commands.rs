@@ -596,8 +596,17 @@ pub async fn set_device_name(
             .await
             .map_err(|e| onboard_msg("set_device_name", e))?;
         tracing::info!("设备改名: {new_name}");
+        if let Ok(hub) = state.hub() {
+            // 直连改名：更新本机播报名并向当前直连对端广播 Identity（对端即时刷新，不依赖服务端轮询）。
+            hub.osnet.engine.set_local_display(new_name.clone());
+            hub.osnet.engine.announce_display();
+        }
         let dto = circle_status_of(&state).await;
         let _ = handle.emit(crate::supervisor::EV_CIRCLE, &dto);
+    }
+    // LAN 直连面也即时公告（不依赖圈子/服务端；未入圈同样生效）。
+    if let Some(lan) = state.lan() {
+        lan.announce().await;
     }
     Ok(name)
 }

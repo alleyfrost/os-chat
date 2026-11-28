@@ -100,6 +100,8 @@ pub enum PeerEvent {
     /// 「名单 ∪ links.keys()」，摘除让 `peers()` 收缩，而消费者只在**收到事件时**才重取快照——
     /// 不发事件，界面上那颗灰节点就永远留着（M4d 真机轮 U86 实测 81s 后仍在）。
     Removed(String),
+    /// 对端改名（经 Identity 直连帧）：名字变了，重发快照即可（前端据此刷新标签）。
+    Renamed(String),
 }
 
 /// 引擎的名单/地址源：真实现为 roster（OverlayPeerSource，虚IP:CTRL_PORT），
@@ -154,6 +156,8 @@ const EVENT_BROADCAST_CAP: usize = 64;
 
 pub struct ControlEngine {
     local: LocalInfo,
+    /// 本机显示名（可被改名更新；Hello 与 Identity 播报都取这一份）。
+    local_display: Mutex<String>,
     hb: HeartbeatConfig,
     transport: Arc<dyn Transport>,
     source: Arc<dyn PeerSource>,
@@ -193,8 +197,10 @@ impl ControlEngine {
         port: u16,
     ) -> Arc<Self> {
         let (events, _rx) = broadcast::channel(EVENT_BROADCAST_CAP);
+        let local_display = Mutex::new(local.display_name.clone());
         Arc::new(Self {
             local,
+            local_display,
             hb,
             transport,
             source,
@@ -399,7 +405,7 @@ impl ControlEngine {
         let hello = Msg::Known(KnownMsg::Hello {
             proto: PROTO_VERSION,
             hostname: self.local.hostname.clone(),
-            display_name: self.local.display_name.clone(),
+            display_name: self.local_disp(),
         });
         if tx.try_send(hello).is_err() {
             self.set_last_error(hostname, "writer channel closed");
@@ -445,6 +451,10 @@ impl ControlEngine {
                 let _ = tx.try_send(Msg::Known(KnownMsg::Pong { seq }));
             }
             Msg::Known(KnownMsg::Pong { seq }) => self.complete_pong(hostname, seq),
+            Msg::Known(KnownMsg::Identity { display_name }) => {
+                self.set_display(hostname, display_name);
+                self.emit(PeerEvent::Renamed(hostname.to_string()));
+            }
             Msg::Known(KnownMsg::RosterHint) => self.source.refresh(),
             Msg::Known(KnownMsg::Bye { reason }) => {
                 tracing::debug!("peer {hostname} bye: {reason}");
@@ -518,6 +528,12 @@ impl ControlEngine {
                 Msg::Known(KnownMsg::Pong { seq }) => {
                     if let Some(h) = peer.as_ref() {
                         self.complete_pong(h, seq);
+                    }
+                }
+                Msg::Known(KnownMsg::Identity { display_name }) => {
+                    if let Some(h) = peer.as_ref() {
+                        self.set_display(h, display_name);
+                        self.emit(PeerEvent::Renamed(h.clone()));
                     }
                 }
                 Msg::Known(KnownMsg::RosterHint) => self.source.refresh(),
@@ -780,8 +796,34 @@ impl ControlEngine {
         st.last_error = Some(e.to_string());
     }
 
-    fn set_display(&self, hostname: &str, d: String) {
-        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
+    fn local_disp(&self) -> String {
+        self.local_display
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 改本机播报名（后续 Hello 与 Identity 都用新名）。
+    pub fn set_local_display(&self, name: String) {
+        *self.local_display.lock().unwrap_or_else(|e| e.into_inner()) = name;
+    }
+
+    /// 改名广播：向当前所有直连链发 Identity，对端即时刷新名字，不依赖服务端轮询。
+    pub fn announce_display(&self) {
+        let name = self.local_disp();
+        let hosts: Vec<String> = {
+            let l = self.links.lock().unwrap_or_else(|e| e.into_inner());
+            l.iter()
+                .filter(|(_, st)| st.attempt.is_some())
+                .map(|(h, _)| h.clone())
+                .collect()
+        };
+        for h in hosts {
+            let _ = self.send_on(&h, Msg::Known(KnownMsg::Identity { display_name: name.clone() }));
+        }
+    }
+
+    fn set_display(&self, hostname: &str, d: String) {        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
         let st = l.entry(hostname.to_string()).or_insert_with(LinkState::new);
         st.display = Some(d);
     }
@@ -846,12 +888,10 @@ impl ControlEngine {
                     .map(|st| (st.display.clone(), st.online, st.rtt_ms, st.last_error.clone()))
             };
             let (display, online, rtt, err) = snap.unwrap_or((None, false, None, None));
-            // 名字以 **roster 实时值**为准：链路里缓存的 hello 名只在建连那一刻取一次，对端改名后不会变，
-            // 曾经因此「改名只有重启（重新握手）才同步」。roster 缺这一号（不在名单但仍有链路）才退回缓存名。
-            let display_name = self
-                .source
-                .display_name(&h)
-                .or(display)
+            // 名字以**对端自报**为准（Hello 握手名 + 改名时 Identity 直连帧刷新）；roster 只作兜底。
+            // 旧实现 Hello 只发一次、改名不重发，于是「改名只有重启（重新握手）才同步」——Identity 修的就是这个。
+            let display_name = display
+                .or_else(|| self.source.display_name(&h))
                 .unwrap_or_else(|| h.clone());
             let uid = self.source.device_uid(&h);
             out.push(PeerState {

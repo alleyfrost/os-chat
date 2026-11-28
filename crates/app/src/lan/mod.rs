@@ -201,6 +201,11 @@ impl LanService {
         self.disc.set_device_uid(uid.to_string());
     }
 
+    /// 改名后即时公告：对本网段发一次 ping，同 LAN 对端毫秒级拿到新显示名（不依赖圈子/服务端）。
+    pub async fn announce(&self) {
+        self.disc.announce().await;
+    }
+
     fn ident(&self) -> (String, String) {
         lock(&self.identity).clone()
     }

@@ -11,6 +11,8 @@ pub enum KnownMsg {
     Ping { seq: u64, ts_millis: u64 },
     Pong { seq: u64 },
     RosterHint,
+    /// 改名直连通知：对端收到即刷新链路显示名（旧版本解成 Unknown 忽略）。
+    Identity { display_name: String },
     Bye { reason: String },
 }
 

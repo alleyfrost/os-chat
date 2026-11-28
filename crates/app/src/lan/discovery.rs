@@ -353,6 +353,11 @@ impl Discovery {
         self.emit_devices(flipped);
     }
 
+    /// 改名即时公告：对当前各网段各发一帧 ping（只在用户动作时调，不违反「不周期发送」红线）。
+    pub async fn announce(&self) {
+        self.ping_all().await;
+    }
+
     /// 退出告别：每个网段各一帧 Bye + 一条全局广播，尽力而为（对端收到即翻离线，不用等它扫描收口）。
     /// `try_send_to` 同步——`bye` 因此是同步的，shutdown 首段在任何 await 之前调得动。
     pub fn bye(&self) {
