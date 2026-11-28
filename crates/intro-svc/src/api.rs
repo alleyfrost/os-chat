@@ -93,6 +93,15 @@ fn sanitize_display_name(raw: &str) -> Option<String> {
     Some(cleaned.chars().take(64).collect())
 }
 
+/// device_uid 清洗：trim、限长 64、只留 [A-Za-z0-9_-]；非法字符剔除后为空即视为「未提供」。
+fn sanitize_uid(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect()
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct CreateReq {
     #[serde(default)]
@@ -103,6 +112,8 @@ pub(crate) struct CreateReq {
     display_name: String,
     #[serde(default)]
     platform: String,
+    #[serde(default)]
+    device_uid: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,6 +122,8 @@ pub(crate) struct RedeemReq {
     display_name: String,
     #[serde(default)]
     platform: String,
+    #[serde(default)]
+    device_uid: String,
 }
 
 /// POST /v1/circles —— 创建圈子；owner 即 dev-1（77846f6 修订：响应含设备分配；
@@ -171,13 +184,14 @@ pub async fn create(
         }
         // owner 设备：ordinal 固定 1 → dev-1 / 10.77.0.2
         sqlx::query(
-            "INSERT INTO devices (network_name, hostname, display_name, platform, virtual_ipv4, device_token, joined_at) VALUES (?, 'dev-1', ?, ?, '10.77.0.2', ?, ?)",
+            "INSERT INTO devices (network_name, hostname, display_name, platform, virtual_ipv4, device_token, joined_at, device_uid) VALUES (?, 'dev-1', ?, ?, '10.77.0.2', ?, ?, ?)",
         )
         .bind(&network_name)
         .bind(&display_name)
         .bind(&body.platform)
         .bind(&token)
         .bind(now)
+        .bind(sanitize_uid(&body.device_uid))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -284,7 +298,7 @@ async fn redeem_inner(st: &AppState, code: &str, body: &RedeemReq) -> Result<Res
         gen_token(&mut rng)
     };
     sqlx::query(
-        "INSERT INTO devices (network_name, hostname, display_name, platform, virtual_ipv4, device_token, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO devices (network_name, hostname, display_name, platform, virtual_ipv4, device_token, joined_at, device_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&name)
     .bind(&hostname)
@@ -293,6 +307,7 @@ async fn redeem_inner(st: &AppState, code: &str, body: &RedeemReq) -> Result<Res
     .bind(&ipv4)
     .bind(&token)
     .bind(now)
+    .bind(sanitize_uid(&body.device_uid))
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE circles SET code_state = 'used', roster_version = roster_version + 1 WHERE network_name = ?")
@@ -476,14 +491,29 @@ pub async fn roster(
 }
 
 /// POST /v1/devices/me/seen —— Bearer 设备 token：更新 last_seen_at，
-/// 顺带回当前 roster_version（客户端据此判断名单是否已变）。不 bump version。
+/// 顺带回当前 roster_version（客户端据此判断名单是否已变）。可选体带 device_uid：空→非空回填并 bump。
+#[derive(Debug, Deserialize)]
+pub(crate) struct SeenReq {
+    #[serde(default)]
+    device_uid: String,
+}
+
 pub async fn seen(
     State(st): State<AppState>,
     auth: Auth,
+    body: Option<Json<SeenReq>>,
 ) -> Result<Response, ApiError> {
     let Some(dev) = st.db.device_by_token(&auth.token).await? else {
         return Err(ApiError::Unauthorized);
     };
+    if let Some(Json(b)) = body {
+        let uid = sanitize_uid(&b.device_uid);
+        if !uid.is_empty() {
+            st.db
+                .set_device_uid_if_empty(&dev.network_name, &dev.hostname, &uid)
+                .await?;
+        }
+    }
     let cur = st
         .db
         .roster_version(&dev.network_name)

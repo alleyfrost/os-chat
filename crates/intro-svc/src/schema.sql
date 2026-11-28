@@ -8,4 +8,5 @@ CREATE TABLE IF NOT EXISTS devices(
   display_name TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '',
   virtual_ipv4 TEXT NOT NULL, device_token TEXT NOT NULL UNIQUE,
   joined_at INTEGER NOT NULL, last_seen_at INTEGER,
+  device_uid TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(network_name, hostname));
