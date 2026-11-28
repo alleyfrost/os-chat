@@ -24,6 +24,13 @@ jobs:
           cache: npm
           cache-dependency-path: crates/app/ui/package-lock.json
 
+      # 上游 easytier-proto 的 .proto 用了 proto3 optional，protoc 需要 ≥ 3.15；
+      # macOS runner 没预装 protoc，Linux runner 的 22.04 源里只有 3.12。
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "27.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
       # 前端产物要在 cargo tauri build 之前落地：tauri 的 beforeBuildCommand 从 ui/ 目录执行，
       # 而 CI 先显式构建一次，失败能定位到 vite，而不是混在 Rust 编译输出里。
       - name: 前端构建
@@ -87,12 +94,10 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
-      # easytier 的 prost-wkt-types 编译期要 protoc；runner 镜像没预装。
-      - name: 安装 protoc
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq protobuf-compiler
-          protoc --version
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "27.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
