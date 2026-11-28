@@ -570,6 +570,37 @@ pub async fn stage_for_send(_handle: &AppHandle, _uri: &str, _dir: &Path) -> Opt
     None
 }
 
+/// Android 稳定设备码：`Settings.Secure.ANDROID_ID`（插件读）。桌面返回 None（走平台同步读）。
+#[cfg(target_os = "android")]
+pub async fn device_uid(handle: &AppHandle) -> Option<String> {
+    let Some(platform) = handle.try_state::<Platform>() else {
+        return None;
+    };
+    let platform = platform.inner().clone();
+    let Ok(resp) = platform
+        .0
+        .run_mobile_plugin_async::<serde_json::Value>("deviceUid", serde_json::json!({}))
+        .await
+    else {
+        tracing::warn!("deviceUid 通道未回包");
+        return None;
+    };
+    uid_from(&resp)
+}
+
+#[cfg(not(target_os = "android"))]
+pub async fn device_uid(_handle: &AppHandle) -> Option<String> {
+    None
+}
+
+/// 回包取 `uid`：只认非空串（判据同 `staged_path`/`scanned_code`）。
+pub fn uid_from(resp: &serde_json::Value) -> Option<String> {
+    resp.get("uid")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
 /// `scanQr` 回包 → 二维码原文。判据同 `staged_path`：只认那一格非空串。
 pub fn scanned_code(resp: &serde_json::Value) -> Option<String> {
     let s = resp.get("code")?.as_str()?;

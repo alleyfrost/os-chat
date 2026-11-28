@@ -105,7 +105,19 @@ pub fn share_local_info(store: &SavedConfig) -> LocalInfo {
 /// （osctl 走 `friendly_osnet`，app 的 IPC error 也走它——不要在这里提前 String 化，
 /// `stop_osnet` 那条路径还要拿它做判断）。
 pub async fn start_osnet(store: &SavedConfig, hb: HeartbeatConfig) -> Result<Arc<Osnet>, OsnetError> {
-    let p = net_parts(store);
+    start_osnet_with_uid(store, hb, "").await
+}
+
+/// 同 `start_osnet`，但把本机设备唯一码带进 roster（seen 回填 / 跨平面合并用）。
+pub async fn start_osnet_with_uid(
+    store: &SavedConfig,
+    hb: HeartbeatConfig,
+    uid: &str,
+) -> Result<Arc<Osnet>, OsnetError> {
+    let mut p = net_parts(store);
+    if !uid.is_empty() {
+        p.roster.device_uid = uid.to_string();
+    }
     Osnet::start(p.cfg, p.roster, p.local, hb).await
 }
 

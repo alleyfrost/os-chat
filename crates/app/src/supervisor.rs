@@ -18,7 +18,7 @@ use std::time::Duration;
 use osnet::{HeartbeatConfig, PeerEvent};
 use osshare::config::SavedConfig;
 use osshare::outbox::Outbox;
-use osshare::plane::{friendly_osnet, start_osnet, stop_osnet, SharePlane};
+use osshare::plane::{friendly_osnet, start_osnet_with_uid, stop_osnet, SharePlane};
 use osshare::error::user_copy;
 use osshare::store::{Opened, Store};
 use tokio::sync::broadcast;
@@ -120,6 +120,9 @@ pub fn lan_retry_needed(has_lan: bool, lan_error: &Option<String>) -> bool {
 /// 次序靠串行 await 保证；launch 整体没有 AppHandle 造不出单测（ledger 裁决），T10 e2e 兜。
 pub async fn launch(state: AppState, handle: AppHandle) {
     let dir = state.dir();
+    // 设备唯一码：启动解析一次（Android 经插件读 ANDROID_ID，桌面走平台同步码）。
+    let uid = crate::device::resolve_uid(&handle, &dir).await;
+    state.install_uid(uid.clone());
     match Store::open(&dir).await {
         Ok(Opened { store, recovered }) => {
             let store = Arc::new(store);
@@ -130,6 +133,7 @@ pub async fn launch(state: AppState, handle: AppHandle) {
             match LanService::start(&dir, store.clone()).await {
                 Ok(lan) => {
                     state.install_lan(lan.clone());
+                    lan.set_device_uid(&uid);
                     // F-2：泵持有 store——Device 事件的 unread 与快照命令同一份读法（spec §7 一处口径）。
                     spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
                     // 已入圈的设备重启即以自己的身份进局域网面（未入圈时配置缺席，静默跳过）。
@@ -224,7 +228,7 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     let store = state
         .store()
         .ok_or_else(|| "本机记录库未能打开，请先修复数据目录后重试".to_string())?;
-    let osnet = start_osnet(&cfg, HeartbeatConfig::from_env())
+    let osnet = start_osnet_with_uid(&cfg, HeartbeatConfig::from_env(), &state.uid())
         .await
         .map_err(|e| friendly_osnet(&e, &cfg.hostname))?;
     let plane = match SharePlane::attach_with_store(&osnet, &cfg, store.clone()).await {
@@ -481,6 +485,7 @@ async fn relaunch_lan(state: AppState, handle: AppHandle) {
     match LanService::start(&dir, store.clone()).await {
         Ok(lan) => {
             state.install_lan(lan.clone());
+            lan.set_device_uid(&state.uid());
             spawn_lan_pump(handle.clone(), lan.subscribe(), store.clone());
             let loaded = load_config(&dir).await;
             if let LoadOutcome::Ok(c) = &loaded {

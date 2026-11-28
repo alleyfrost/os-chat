@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
@@ -250,6 +251,20 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
         resp.put("path", path)
         invoke.resolve(resp)
       }
+    }
+  }
+
+  // 设备唯一码：Settings.Secure.ANDROID_ID（每安装+签名稳定，恢复出厂才变）。
+  @Command
+  fun deviceUid(invoke: Invoke) {
+    try {
+      val id = Settings.Secure.getString(activity.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+      val resp = JSObject()
+      resp.put("uid", id)
+      invoke.resolve(resp)
+    } catch (e: Exception) {
+      Log.w(TAG, "deviceUid failed")
+      invoke.resolve(JSObject())
     }
   }
 

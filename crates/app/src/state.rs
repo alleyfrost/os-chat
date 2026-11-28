@@ -32,6 +32,8 @@ pub struct Inner {
     pub store: Mutex<Option<Arc<osshare::store::Store>>>,
     /// M5 Task 6：局域网面活体。起不来=降级（槽留 None，命令侧回 LAN_NOT_READY），圈子不受牵连。
     pub lan: Mutex<Option<Arc<crate::lan::LanService>>>,
+    /// 本机设备唯一码（启动时解析一次，LAN 帧与注册共用）。
+    pub uid: Mutex<String>,
     /// bootstrap 进行中：连点「加入圈子」不得起重复的 Osnet::start。
     pub booting: AtomicBool,
     /// 收尾已开跑：置真后 `bootstrap` 永久拒入（收尾与装配互斥）。
@@ -59,6 +61,7 @@ impl AppState {
                 plane: Mutex::new(None),
                 store: Mutex::new(None),
                 lan: Mutex::new(None),
+                uid: Mutex::new(String::new()),
                 booting: AtomicBool::new(false),
                 shutting_down: AtomicBool::new(false),
                 recovered: AtomicBool::new(false),
@@ -136,6 +139,15 @@ impl AppState {
         lock(&self.inner.store).clone()
     }
 
+    /// 本机设备唯一码：启动解析一次后写这里。
+    pub fn install_uid(&self, uid: String) {
+        *lock(&self.inner.uid) = uid;
+    }
+
+    pub fn uid(&self) -> String {
+        lock(&self.inner.uid).clone()
+    }
+
     pub fn has_store(&self) -> bool {
         lock(&self.inner.store).is_some()
     }
@@ -177,6 +189,14 @@ pub const NET_NOT_READY: &str = "还没有连上圈子，正在重试；也可�
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uid_slot_roundtrip() {
+        let s = AppState::new(std::path::PathBuf::from("/tmp/oschat-uid-slot"));
+        assert_eq!(s.uid(), "");
+        s.install_uid("uid-x".into());
+        assert_eq!(s.uid(), "uid-x");
+    }
 
     /// app 的状态体必须能在多份 clone 间共享：main.rs 的 Builder、setup 闭包、
     /// RunEvent::Exit 闭包各拿一份，但 hub 只能有一份（Osnet::stop 按值收 Arc 内体）。

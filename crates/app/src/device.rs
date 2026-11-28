@@ -122,6 +122,12 @@ fn platform_uid_sync() -> Option<String> {
     }
 }
 
+/// 启动一次性解析：Android 走插件（`platform::device_uid`），桌面走平台同步读（`derive_uid` 内的回退）。
+pub async fn resolve_uid(handle: &tauri::AppHandle, dir: &Path) -> String {
+    let platform = crate::platform::device_uid(handle).await;
+    derive_uid(platform.as_deref(), dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

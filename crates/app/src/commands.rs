@@ -181,7 +181,7 @@ pub async fn create_circle(
         return Err(NEED_DISPLAY_NAME.to_string());
     }
     let dir = state.dir();
-    osshare::onboard::create(&dir, &name)
+    osshare::onboard::create_uid(&dir, &name, &state.uid())
         .await
         .map_err(|e| onboard_msg("create_circle", e))?;
     // 名字独立于圈子持久化：退圈/重入都还用它（默认=主机名）。
@@ -208,7 +208,7 @@ pub async fn join_circle(
         return Err(NEED_DISPLAY_NAME.to_string());
     }
     let dir = state.dir();
-    osshare::onboard::join(&dir, code.trim(), &name)
+    osshare::onboard::join_uid(&dir, code.trim(), &name, &state.uid())
         .await
         .map_err(|e| onboard_msg("join_circle", e))?;
     let _ = crate::device::save(&dir, &name);
