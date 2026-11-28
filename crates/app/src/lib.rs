@@ -22,6 +22,7 @@ pub mod logcat;
 pub mod platform;
 pub mod state;
 pub mod supervisor;
+pub mod update;
 
 // 后续任务逐个打开：
 // （Task 4 打开 commands 的第一条 circle_status；Task 5 补满 13 条——commands 已打开。）
@@ -139,6 +140,8 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_dialog::init())
+        // 「打开下载页」走系统浏览器；不自己起 webview，CSP 与信任边界都不用动。
+        .plugin(tauri_plugin_opener::init())
         // 关窗=隐藏：✕ 不退出进程，数据面继续跑。prevent_close 是**全局**钩子，所以「哪些窗适用」
         // 必须是判据而不是无条件吞掉——否则将来多开一个窗就成了关不掉的窗（desktop::hides_on_close）。
         .on_window_event(|window, event| {
@@ -193,6 +196,7 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(crate::platform::init())
         .plugin(crate::platform::share_init());
 
@@ -303,6 +307,8 @@ pub fn run() {
             app::commands::lan_accept_pending,
             app::commands::lan_reject_pending,
             app::commands::lan_invite,
+            app::commands::update_check,
+            app::commands::update_open,
         ])
         .build(tauri::generate_context!())
         .expect("oschat 构建失败");

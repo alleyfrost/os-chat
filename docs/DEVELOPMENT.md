@@ -461,6 +461,29 @@ strip = true
 `m1-deploy-vps.md`、`m2-share-acceptance.md`、`m2-app-acceptance.md`、`m2-ui-checklist.md`、`m4-desktop-acceptance.md`、`m5-acceptance.md`。
 真机取证卫生：CDP 只信前台可见页；桌面 WKWebView 无 CDP，只能读 AX；不要用会 activate 的点击探针测横幅。
 
+### 11.6 公开发布与检查更新
+
+公开仓库 `alleyfrost/os-chat` 是**发布镜像**，不是开发历史：本地仓仍是唯一事实源。发一版的流程：
+
+```bash
+bash scripts/publish/public_snapshot.sh   # 导出 HEAD → 脱敏 → 追加一个 sync 提交 → push
+```
+
+- 首次为干净快照（单提交）；之后每次同步都在公开历史之上**追加**提交，不 force push，
+  所以 issue / PR / Actions / 更新检查都按普通仓库工作。
+- 公开树排除：`docs/superpowers/`（台账、计划、真机日志）、`scripts/m1/deploy_vps.sh`、
+  `scripts/m2/vps_e2e.sh`；脚本里另有一条隐私闸（真实 IP / `root@` / 个人账号一律红，
+  默认服务地址只许留在 `crates/osshare/src/onboard.rs`）。
+- 标签 `v*` 触发 `.github/workflows/release.yml`：macOS 出 dmg，Ubuntu 出 aarch64 release APK，
+  汇总挂到该标签的 Release。Android 签名材料走 secrets（`OSCHAT_KEYSTORE_B64`、
+  `OSCHAT_KEYSTORE_PW`），公开树里只有 `keystore.properties` 的 `env:` 引用。
+
+应用内「检查更新」走 GitHub Releases API（`crates/app/src/update.rs`）：读
+`releases/latest`，与 `package_info().version` 段比较；只做**提示 + 打开下载页**，
+不做静默下载——签名自举（tauri-plugin-updater）等有了稳定签名链再谈。
+
+版本号唯一书写点仍是 workspace 的 `workspace.package.version`；发版时改它，再打 `v<同号>` 标签。
+
 ---
 
 ## 12. 部署（intro-svc + hub）

@@ -46,6 +46,10 @@ export function initialState() {
     // M4o：产品号。起态是空串（读不到就不占一格），真值由 start() 那一发 app_version 填，
     // 源头是 Rust 的 PackageInfo——界面上不许有第二个版本号。
     appVersion: '',
+    // M6：检查更新的结果。null = 没查过；status: checking / latest / available / error。
+    // info 是 Rust 回的四字段（current/latest/has_update/url/notes），message 是错误人话。
+    // 只活在这次浮层会话里，不落盘：版本号是包属性，读一次就够，留到下次启动没有意义。
+    update: null,
     // M3c（spec §3）：分享面板送进来的「意图」——{ text: string|null, files: [{name,path,size}] } | null。
     // 它绝不自动发：只有用户在 ShareSheet 点名某台设备后 shareSend 才动传输。
     share: null,
@@ -309,6 +313,12 @@ export function setActivePeer(s, host, source) {
 
 export function setNotice(s, msg) {
   s.notice = msg ?? null
+}
+
+// M6：检查更新那一格的唯一 mutator。整体替换而不是逐字段合并——一次检查的结果是原子的，
+// 「上一次 latest 的 info 配这一次 checking」没有任何一种画面需要。
+export function setUpdate(s, patch) {
+  s.update = patch ?? null
 }
 
 // M4d：被踢 banner 的唯一 mutator（spec §2.5）。EV_KICKED 的 payload 是裸 network_name 字符串，

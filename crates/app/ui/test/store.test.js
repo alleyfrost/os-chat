@@ -33,6 +33,9 @@ function fakeIpc(over = {}) {
     // 关于那一格的版本串：默认回一个**不是**任何真实产品号的哨兵——各测试靠它证明屏上是 IPC 回的值，
     // 而不是前端某处写死的数字。
     appVersion: () => Promise.resolve('9.9.9'),
+    // M6：检查更新的静默默认——各测试按需覆写回包/抛错。
+    updateCheck: () => Promise.resolve({ current: '0.2.0', latest: '0.2.0', has_update: false, url: 'https://github.com/x/y/releases/tag/v0.2.0', notes: '' }),
+    updateOpen: () => Promise.resolve(null),
     // —— M5：lan_* 的静默默认成功回包。返回形状逐字对齐 commands.rs 的 lan_* 签名。
     lanScan: () => Promise.resolve([]),
     lanPeers: () => Promise.resolve([]),
@@ -987,6 +990,9 @@ test('circle_status 读失败照样读产品号：关于那一格不跟入网状
   const { ipc } = fakeIpc({
     circleStatus: () => Promise.reject(new Error('hub 不在')),
     appVersion: () => Promise.resolve('9.9.9'),
+    // M6：检查更新的静默默认——各测试按需覆写回包/抛错。
+    updateCheck: () => Promise.resolve({ current: '0.2.0', latest: '0.2.0', has_update: false, url: 'https://github.com/x/y/releases/tag/v0.2.0', notes: '' }),
+    updateOpen: () => Promise.resolve(null),
   })
   const s = createStore(ipc)
   await s.start()
@@ -1087,4 +1093,50 @@ test('M5d：直发失败的红脉冲落在合并后的那一格（发送走局�
   assert.equal(ok, false)
   assert.equal(s.state.fx['dev-2'].kind, 'fail')
   assert.equal(s.state.fx['lan-2'], undefined, '环上没有 lan-2 那一格，脉冲打在那里就是打空（U40 的画面会断）')
+})
+
+
+// —— M6：检查更新。三条纪律逐个钉：结果进 state.update、错误不抢全局 notice、打开下载页只认 info.url。
+test('checkUpdate：有新版 → update.available，且不污染全局 notice', async () => {
+  const { ipc } = fakeIpc({
+    updateCheck: () => Promise.resolve({
+      current: '0.2.0', latest: '0.3.0', has_update: true,
+      url: 'https://github.com/alleyfrost/os-chat/releases/tag/v0.3.0', notes: '修了几处交互',
+    }),
+  })
+  const s = createStore(ipc)
+  await s.checkUpdate()
+  assert.equal(s.state.update.status, 'available')
+  assert.equal(s.state.update.info.latest, '0.3.0')
+  assert.equal(s.state.notice, null)
+})
+
+test('checkUpdate：已是最新 → update.latest', async () => {
+  const { ipc } = fakeIpc()
+  const s = createStore(ipc)
+  await s.checkUpdate()
+  assert.equal(s.state.update.status, 'latest')
+})
+
+test('checkUpdate：网络失败 → update.error 带 Rust 的人话，notice 仍是空的', async () => {
+  const { ipc } = fakeIpc({ updateCheck: () => Promise.reject('连不上 GitHub（超时）：检查网络后再试。') })
+  const s = createStore(ipc)
+  await s.checkUpdate()
+  assert.equal(s.state.update.status, 'error')
+  assert.match(s.state.update.message, /连不上 GitHub/)
+  assert.equal(s.state.notice, null)
+})
+
+test('openUpdate：只把 info.url 交给 Rust，没有结果时什么都不发', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    updateCheck: () => Promise.resolve({ current: '0.2.0', latest: '0.3.0', has_update: true, url: 'https://github.com/alleyfrost/os-chat/releases/tag/v0.3.0', notes: '' }),
+    updateOpen: (url) => { calls.push(url); return Promise.resolve(null) },
+  })
+  const s = createStore(ipc)
+  await s.openUpdate()
+  assert.deepEqual(calls, [])
+  await s.checkUpdate()
+  await s.openUpdate()
+  assert.deepEqual(calls, ['https://github.com/alleyfrost/os-chat/releases/tag/v0.3.0'])
 })

@@ -252,6 +252,20 @@ async function copyText(text, done = '') {
 async function copyCode() {
   await copyText(state.circle.currentCode, '匹配码已复制')
 }
+// M6：检查更新。结果只留在这个浮层里（latest / available / error），关掉设置就回到未查过。
+async function checkUpdate() {
+  await store.checkUpdate()
+}
+async function openUpdate() {
+  await store.openUpdate()
+}
+// 发布说明是 Markdown，浮层里不渲染富文本（一处 HTML 注入面换不来几行字），
+// 只把换行留住、超长截断；要全文去下载页。
+const updateNotes = computed(() => {
+  const n = state.update && state.update.info && state.update.info.notes
+  if (!n) return ''
+  return n.length > 280 ? `${n.slice(0, 280).trimEnd()}…` : n
+})
 // 帮助从设置里进：同一条点击里收设置再开帮助，两个浮层不会叠在一起。
 function openHelp() {
   settings.value = false
@@ -561,8 +575,27 @@ watch(nodes, (list) => {
         </span>
       </div>
 
-      <!-- M4o：产品号单源（start() 那一发 app_version 回的是 Rust 的 PackageInfo）；读不到就整行不出现。 -->
-      <div v-if="state.appVersion" class="kv"><span class="muted">版本</span><span>{{ state.appVersion }}</span></div>
+      <!-- M4o：产品号单源（start() 那一发 app_version 回的是 Rust 的 PackageInfo）；读不到就整行不出现。
+           M6：同一行右侧是检查更新——版本号与「有没有新版」是同一个问题的两半，不拆两处。 -->
+      <div v-if="state.appVersion" class="kv">
+        <span class="muted">版本</span>
+        <span class="code-row">
+          <span>{{ state.appVersion }}</span>
+          <button class="act" :disabled="state.update && state.update.status === 'checking'" @click="checkUpdate">
+            {{ state.update && state.update.status === 'checking' ? '检查中…' : '检查更新' }}
+          </button>
+        </span>
+      </div>
+      <p v-if="state.update && state.update.status === 'latest'" class="muted">已是最新版。</p>
+      <template v-else-if="state.update && state.update.status === 'available'">
+        <p class="muted">有新版本 {{ state.update.info.latest }}（当前 {{ state.update.info.current }}）。</p>
+        <div class="kv">
+          <span class="muted">下载</span>
+          <span class="code-row"><button class="act" @click="openUpdate">打开下载页</button></span>
+        </div>
+        <p v-if="updateNotes" class="muted update-notes">{{ updateNotes }}</p>
+      </template>
+      <p v-else-if="state.update && state.update.status === 'error'" class="muted">{{ state.update.message }}</p>
 
       <!-- 关窗行为的说明来自 Rust：CloseRequested 里 hide 而不退出（lib.rs + desktop::hides_on_close）。
            不说这一句，第一次点 ✕ 的人以为程序没退干净、第二次点的人以为它还在跑却没入口。 -->

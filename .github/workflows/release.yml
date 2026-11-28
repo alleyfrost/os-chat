@@ -1,0 +1,129 @@
+name: release
+
+# 触发方式：
+#   - push 一个 v* 标签（例如 v0.2.1）→ 构建 macOS dmg 与 Android APK，并挂到该标签的 Release 上；
+#   - 手动 Run workflow → 只构建并留成 artifacts，方便先验证 CI 配方，不发版。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: macOS dmg
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/app/ui/package-lock.json
+
+      # 前端产物要在 cargo tauri build 之前落地：tauri 的 beforeBuildCommand 从 ui/ 目录执行，
+      # 而 CI 先显式构建一次，失败能定位到 vite，而不是混在 Rust 编译输出里。
+      - name: 前端构建
+        run: |
+          npm ci --prefix crates/app/ui
+          npm run build --prefix crates/app/ui
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: 安装 Tauri CLI
+        run: cargo install tauri-cli --version "^2.12" --locked
+
+      # --features custom-protocol 不能省：漏掉它产物会去加载 devUrl（1420），装上就是白屏。
+      - name: 构建 app + dmg
+        run: cd crates/app && cargo tauri build --features custom-protocol --bundles app,dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oschat-macos
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-22.04
+    env:
+      # 签名：keystore 与口令都从仓库 secrets 来，公开树里只有 env: 引用（keystore.properties）。
+      OSCHAT_KEYSTORE_FILE: ${{ github.workspace }}/.ci/oschat-release.keystore
+      OSCHAT_KEYSTORE_PW: ${{ secrets.OSCHAT_KEYSTORE_PW }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/app/ui/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      # compileSdk 37 / build-tools 37.0.0 / NDK r27 与本地 gen/android 对齐；
+      # 少装一项 gradle 会自己去找，然后在陌生路径上失败，日志很难读。
+      - name: 安装 Android SDK / NDK
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-37" "build-tools;37.0.0" "ndk;27.0.12077973"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: 安装 Tauri CLI
+        run: cargo install tauri-cli --version "^2.12" --locked
+
+      - name: 前端构建
+        run: |
+          npm ci --prefix crates/app/ui
+          npm run build --prefix crates/app/ui
+
+      - name: 还原 keystore
+        run: |
+          mkdir -p .ci
+          printf '%s' "${{ secrets.OSCHAT_KEYSTORE_B64 }}" | base64 -d > "$OSCHAT_KEYSTORE_FILE"
+          chmod 600 "$OSCHAT_KEYSTORE_FILE"
+
+      - name: 构建 release APK
+        run: cd crates/app && cargo tauri android build --apk --target aarch64 --features custom-protocol
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oschat-android
+          path: crates/app/gen/android/app/build/outputs/apk/universal/release/*.apk
+          if-no-files-found: error
+
+  release:
+    name: 发布到 Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

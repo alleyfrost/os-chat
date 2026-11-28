@@ -68,6 +68,10 @@ export function makeIpc({ invoke, listen }) {
     // M4o：关于那一格的产品号。Rust 侧回的是 PackageInfo::version——与 Info.plist / APK versionName
     // 同一个源，所以前端这边**不许**再留一个数字（漂移过一次：crate 0.1.0 对 bundle 0.2.0）。
     appVersion: () => invoke('app_version', {}),
+    // M6：检查更新。只问公开仓库的最新正式发布（仅版本号与下载页），下载/安装仍由用户点链接。
+    // 这两条也进 ipc.test.js 的命令表与交叉门，少一条在运行期只会让那格一直空着。
+    updateCheck: () => invoke('update_check', {}),
+    updateOpen: (url) => invoke('update_open', { url }),
     // M5 九条（参数键 = Rust 命令形参的 camelCase 映射，ipc.test.js 逐字钉）
     lanScan: () => invoke('lan_scan', {}),
     lanPeers: () => invoke('lan_peers', {}),

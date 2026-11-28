@@ -565,6 +565,28 @@ pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+/// 问 GitHub Releases 有没有新版本。
+///
+/// 网络失败也是一条正常结果：这里把「连不上 / 限流 / 还没有发布」都翻成人话交给界面，
+/// 命令本身只对「参数都不成立」返回 Err——版本比较在 `crate::update` 里有自己的单测。
+#[tauri::command]
+pub async fn update_check(app: AppHandle) -> Result<crate::update::UpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    crate::update::check(&current).await
+}
+
+/// 用系统浏览器打开 Release 页。
+///
+/// 白名单只放 GitHub：这个字符串来自远端 JSON，不能当成任意 URL 的入口——
+/// 否则一个被篡改的 releases 响应就能让「点一下」变成打开任意站点。
+#[tauri::command]
+pub fn update_open(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/") {
+        return Err("只打开 GitHub 上的发布页。".into());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| format!("打不开下载页：{e}"))
+}
+
 /// 读本机设备名：盘上有就用，否则回落系统主机名（未入圈也有值）。
 #[tauri::command]
 pub fn device_name(state: State<'_, AppState>) -> String {

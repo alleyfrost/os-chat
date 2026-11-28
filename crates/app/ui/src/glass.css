@@ -731,6 +731,8 @@ button.primary {
 
 /* 帮助浮层：段与段的缝交给 .overlay > * + * 的 10px，这里只收掉 UA 给段落的 1em 下边距。 */
 .overlay.help p { margin-bottom: 0; }
+/* M6：发布说明保留换行、限高滚动——设置浮层本身已经 overflow-y，这里再矮一层是为了长 notes 不把按钮顶出屏。 */
+.overlay .update-notes { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; }
 
 .overlay header { display: flex; align-items: center; justify-content: space-between; }
 

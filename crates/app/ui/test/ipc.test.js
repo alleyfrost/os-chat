@@ -34,6 +34,8 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
   await ipc.autostartState()
   await ipc.autostartSet(true)
   await ipc.appVersion()
+  await ipc.updateCheck()
+  await ipc.updateOpen('https://github.com/alleyfrost/os-chat/releases/tag/v0.3.0')
 
   assert.deepEqual(
     calls.map(([cmd]) => cmd),
@@ -42,6 +44,7 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
       'send_text', 'send_file', 'inbox_list', 'inbox_list', 'inbox_mark_read_by_peer',
       'inbox_delete', 'outbox_list', 'outbox_retry', 'save_to', 'save_to_media',
       'pending_share', 'autostart_state', 'autostart_set', 'app_version',
+      'update_check', 'update_open',
     ],
   )
   assert.deepEqual(calls.map(([, a]) => a), [
@@ -63,6 +66,8 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
     {},
     { enabled: true },
     {},
+    {},
+    { url: 'https://github.com/alleyfrost/os-chat/releases/tag/v0.3.0' },
   ])
 })
 

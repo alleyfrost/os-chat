@@ -281,6 +281,29 @@ export function createStore(ipc) {
     return !!r.value.ready
   }
 
+  // —— M6：检查更新。这一格**不走 attempt**：attempt 会把错误人话写进全局 notice，
+  // 而「已是最新版」和「连不上 GitHub」都该留在设置浮层里——它们不是用户刚做动作撞上的失败，
+  // 是一次显式中查询的结果。错误文案仍由 Rust 单源给出，前端不建第二张表。
+  async function checkUpdate() {
+    if (state.update && state.update.status === 'checking') return
+    S.setUpdate(state, { status: 'checking', info: null, message: '' })
+    try {
+      const info = await ipc.updateCheck()
+      S.setUpdate(state, { status: info.has_update ? 'available' : 'latest', info, message: '' })
+    } catch (e) {
+      S.setUpdate(state, { status: 'error', info: null, message: String(e) })
+    }
+  }
+  async function openUpdate() {
+    const url = state.update && state.update.info && state.update.info.url
+    if (!url) return
+    try {
+      await ipc.updateOpen(url)
+    } catch (e) {
+      S.setNotice(state, String(e))
+    }
+  }
+
   // —— M5：局域网动作。attempt 纪律不变：错误的人话只由它写进 notice 一次，
   // 下面的 errorCopy 补卡片、fx 脉冲都是「另一个视图」，不是第二处文案（裁决 3）。
 
@@ -574,5 +597,7 @@ export function createStore(ipc) {
     dismissInvite: () => S.setInvite(state, null),
     // App 的邀请拦截（未填名/已在圈）写同一根 notice 通道，不另造文案位。
     setNoticeText: (msg) => S.setNotice(state, msg),
+    checkUpdate,
+    openUpdate,
   }
 }
