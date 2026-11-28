@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Android adaptive 的背景层：满幅出血（launcher 自己裁圆/裁方角，所以这里不做圆角、不描边）。
+       底色与 icons/app-icon.svg 的 tile 同一支渐变，也就是 glass.css 里 Android/Linux 的退化底。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0" stop-color="#1B1F26"/>
+      <stop offset="0.46" stop-color="#12151A"/>
+      <stop offset="1" stop-color="#0D0F13"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="full">
+      <rect x="0" y="0" width="1024" height="1024"/>
+    </clipPath>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#bg)"/>
+  <g clip-path="url(#full)">
+    <ellipse cx="512" cy="80" rx="640" ry="380" fill="url(#sheen)"/>
+  </g>
+</svg>

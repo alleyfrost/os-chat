@@ -1,0 +1,20 @@
+[package]
+name = "intro-svc"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+# macros ⊃ derive（FromRow 派生的载体）；本仓禁的是**使用** query!/query_as!（全仓零命中）。
+# 本 crate 零 FromRow，这条属过度授权，收窄要与 osshare 那处同批改（resolver=2 的并集下单独改无效），留 M3。
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.9"
+thiserror = "2"
+tower = { version = "0.5", features = ["util"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = "0.5"

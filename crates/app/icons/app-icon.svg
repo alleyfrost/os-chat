@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- oschat launcher 图标母版。配色单源在 glass.css 的 :root 令牌（accent 7dd3c0、text e8eaf0，
+       底就是那条 Android/Linux 退化底 linear-gradient(160deg, 1b1f26, 12151a, 0d0f13)）——改 UI 的色要同步这里。
+       形状 = 径向场景本身：一枚气泡作核心，三台设备挂在同一条轨道上，轨道上方一段渐隐的弧是「在转」。
+       全部尺寸走矢量：在 crates/app 下跑 `cargo tauri icon icons/manifest.json`，一次性重生成桌面 PNG/icns/ico
+       与 gen/android 的 mipmap 全套，不要在生成物上手改。
+       XML 注释里不能出现两个连字符，所以令牌名不带前面的短横。 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0" stop-color="#1B1F26"/>
+      <stop offset="0.46" stop-color="#12151A"/>
+      <stop offset="1" stop-color="#0D0F13"/>
+    </linearGradient>
+    <linearGradient id="tileSheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="core" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#A8E6D8"/>
+      <stop offset="1" stop-color="#4FAE9B"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7DD3C0" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#7DD3C0" stop-opacity="0.85"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="88" y="88" width="848" height="848" rx="190"/>
+    </clipPath>
+  </defs>
+
+  <rect x="88" y="88" width="848" height="848" rx="190" fill="url(#bg)"/>
+  <g clip-path="url(#tileClip)">
+    <ellipse cx="512" cy="120" rx="560" ry="330" fill="url(#tileSheen)"/>
+  </g>
+  <!-- 玻璃配方的高光内描边（spec §7）：面板是 1px，缩到图标尺度上取 3/1024。 -->
+  <rect x="88" y="88" width="848" height="848" rx="190" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="3"/>
+
+  <!-- mark：与 icons/android-fg.svg 同一份几何（SVG 没有可靠的跨文件 <use>，两处各留一份，改几何时两个文件一起改）。
+       translate(0,23) 把内容包围盒（y 216..762）压回画布中心，adaptive 的安全区才吃得下。 -->
+  <g transform="translate(0,23)">
+    <circle cx="512" cy="512" r="250" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="10"/>
+    <path d="M277.1,426.5 A250,250 0 0 1 746.9,426.5" fill="none" stroke="url(#arc)" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="512" cy="262" r="46" fill="#E8EAF0"/>
+    <circle cx="728.5" cy="637" r="46" fill="#E8EAF0"/>
+    <circle cx="295.5" cy="637" r="46" fill="#E8EAF0"/>
+    <path d="M440,596 L440,662 L506,600 Z" fill="url(#core)"/>
+    <rect x="369" y="395" width="286" height="210" rx="70" fill="url(#core)"/>
+    <path d="M404,441 Q512,392 620,441" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="7" stroke-linecap="round"/>
+    <rect x="437" y="470" width="150" height="16" rx="8" fill="#0E1116" fill-opacity="0.5"/>
+    <rect x="437" y="506" width="104" height="16" rx="8" fill="#0E1116" fill-opacity="0.5"/>
+  </g>
+</svg>

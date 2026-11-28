@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS 分享接入面的声明层（M4h spec §3.3）。这份文件**只在 macOS 构建里被读取**：
+  tauri-cli 2.12.2 的 `interface/rust.rs:1626-1641` 在 `#[cfg(not(target_os = "macos"))]` 下把
+  `info_plist` 置为 None，macos 分支里先 `tauri_dir.join("Info.plist")`（存在即进 merge 列表），
+  合并结果交给 tauri-bundler 2.10.2 的 `bundle/macos/app.rs:350-361`——用户键**最后** insert，
+  所以同名键以这里为准。`tauri_dir` = `crates/app`（构建门 ④ 就 `cd crates/app`）。
+
+  为什么手写而不走 `bundle.fileAssociations`：`tauri-utils 2.9.3` 的 `config.rs:1206-1207` 明写
+  那一份声明由 macOS/iOS **与 Android** 共用（进 `<intent-filter>` 的 `android:mimeType`）。
+  本仓没有手机可跑 `manifest_checks.mjs` 的白名单复量，就不能让一个配置键悄悄改动产物之外的东西。
+  为什么不走 `plugins.deep-link.desktop`：那条键的存在会让读配置的人以为这里注册了 deep-link 插件，
+  而 `RunEvent::Opened` 在 macOS 上是 tao 的原生事件（spec §2.1），压根不需要插件。
+
+  键名逐字照抄 tauri-utils 的发射形状（`config.rs:1351-1392`），构建门 ⑤ 从**产物**里读回这两组键。
+-->
+<plist version="1.0">
+<dict>
+  <!-- `oschat://send?text=…` / `oschat://send?path=…` / `oschat://open` 三条深链的入口。
+       scheme 必须与 `desktop.rs::INTAKE_SCHEME` 逐字同（离线判据比的就是这两个字）。 -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.oschat.app.oschat</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>oschat</string>
+      </array>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+    </dict>
+  </array>
+
+  <!-- Finder「打开方式」与拖到 Dock 图标：`LSHandlerRank` 用 `Alternate` 是刻意的——
+       `Owner` 会让 LaunchServices 把 oschat 报成这一类文件的**默认编辑器**，
+       而它只是「发给另一台设备」的一个出口，不改用户的默认应用。 -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>文件</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>*</string>
+      </array>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.data</string>
+      </array>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+    </dict>
+  </array>
+</dict>
+</plist>

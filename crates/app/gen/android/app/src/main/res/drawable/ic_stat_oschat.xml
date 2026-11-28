@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态栏小图标：单色（白），前台服务与消息通知共用（spec §5）。
+     形状 = 带尾巴的气泡：M(3,4) → 右 18 → 下 12 → 左 11 → 尾巴 4×4 → 上回 → 收到 x=3 → 闭。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:pathData="M3,4h18v12h-11l-4,4v-4H3z" />
+</vector>

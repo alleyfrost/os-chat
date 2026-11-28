@@ -1,0 +1,68 @@
+[package]
+name = "app"
+version.workspace = true
+edition = "2021"
+
+# icons/icon.png 是编译期必需品，不是发布资产：
+# tauri-codegen 对非 Windows 目标无条件 find_icon("icons/icon.png") 再内嵌，
+# 路径相对 tauri.conf.json 所在目录（crates/app），缺文件 = generate_context! 编译失败。
+# M4g 起 bundle.active=true（spec §7）：真图标七条已在 icons/，产物是 .app 与 .dmg。
+
+[lib]
+name = "app"
+# cdylib 是 Android 的唯一出口：tauri-cli 打包时找 target/<triple>/debug/libapp.so 给 gradle 塞进
+# jniLibs，纯 ["lib"] 只出 .rlib，构建就在「Library artifact not found」上停住（M3a Task 2 实证）。
+# lib 必须留着——桌面 bin 与 `cargo test -p app --lib` 靠它链接；staticlib 是 tauri 移动模板的同源配方。
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+# 生产构建必须显式开这条：tauri-macros 里 `dev = cfg!(not(feature = "custom-protocol"))`，
+# 不开时 debug 与 release 都走 dev 分支——generate_context! 嵌入空资产、窗口永远加载 devUrl，
+# 裸 release 二进制起来就是白屏（没人在 1420 上服务）。
+# （dev 分支的前提是 devUrl 有值：`dev && dev_url.is_some()` 才嵌空资产；本配置一直设着它。
+#   真机口径由 tauri-codegen 的 `config_parent.join(frontendDist)` 决定，见上面图标那段同源。）
+# 发布门（Task 10）：先 npm --prefix crates/app/ui run build，再
+# cargo build --release -p app --features custom-protocol
+# —— 开了这条 frontendDist 才会被编译期读取，dist 缺失或路径错都是编译 panic 而非运行时白屏。
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+tauri = { version = "2.12", features = ["image-png", "macos-private-api", "tray-icon"] }
+tauri-plugin-dialog = "2.8"
+window-vibrancy = "0.8"
+osshare = { path = "../osshare" }
+osshare-proto = { path = "../osshare-proto" }
+osnet = { path = "../osnet" }
+tokio = { version = "1", features = ["fs", "time", "sync", "macros", "rt-multi-thread", "io-util", "net"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tauri-plugin-opener = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-notification = "2.7.0"
+tauri-plugin-single-instance = "2.5.4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 托盘「发送剪贴板文本」读 NSPasteboard（M4h §3.4）。这条**不是新 crate**：objc2-app-kit 0.3.2
+# 已经在 Cargo.lock 里（tauri 自己在 macos 上就依赖它，见 tauri-2.12.3/Cargo.toml:371-380），
+# 加它只是把它变成直接依赖、并多要一个 NSPasteboard feature ⇒ 不重解版本、不动锁里已有的字节。
+# default-features=false + std 与 tauri 那一份同口径（开 default 会把整个 AppKit 拉进来编一遍）。
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
+# §22.4 ④：桌面通知换到 notify-rust 的 UN 后端。默认那具（mac-notification-sys 的 NS 后端）
+# 的 delegate **没实现** `shouldPresent:`，系统默认「本进程在自己前景时不弹横幅」——
+# 开着 oschat 收消息永远没横幅，不报错也不写日志。UN 那具的 `willPresentNotification` 回
+# `Banner | Sound`，前景也弹。开在这条 feature 靠的是 cargo 的 feature 合并：插件要的是
+# notify-rust "4.18"，本 crate 对 macos 目标直接依赖同一份并开这一条 ⇒ 锁里多一份
+# mac-usernotifications。由 crates/app/tests/notify_backend.rs 钉着，漂了就判红。
+notify-rust = { version = "4.18.2", features = ["preview-macos-un"] }

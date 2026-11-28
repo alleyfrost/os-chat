@@ -1,0 +1,1226 @@
+/* crates/app/ui/src/glass.css
+   完整玻璃层。三条口径，改之前先读：
+   1. 叠层是「半透明面板 + 1px 高光内描边 + 柔阴影」（spec §7），**不做 backdrop-filter**：
+      webview 本体是透明的，它身后没有 DOM 可糊，模糊由系统 vibrancy（macOS）/ acrylic（Windows）/
+      深灰渐变（Linux 退化）负责。加 backdrop-filter 只会白烧 GPU（硬指标：性能）。
+   2. 类名是契约表，组件不写 <style>：全局一份视觉，避免 scoped 的属性选择器加权打架。
+   3. 固定深色主题。没有主题开关、没有字体设置、没有图片与图标字体资源（零配置 P0 + gzip 预算）。
+   M5：三栏退役。径向场景是主视图，会话进滑入抽屉；顶栏搬进 Scene（底部工具条 + 中心浮层）。 */
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+}
+
+/* 根上不许有回弹：Android 12+ 的 WebView 在滚动边界画「拉伸」，整页被拽变形、半透明面板后面露出
+   白色窗口底（2026-10-17 用户口报；两条机制前提都是真机量到的，连「合成拖拽拍不到图」这条局限也一起量了，
+   判据是 narrow_viewport_judge.mjs 的判据二）。
+   #root 不在这一条里：overscroll-behavior 只对**滚动容器**有意义，#root 的 overflow 是 visible、
+   它不滚——写在它身上是一条永远不生效的声明，还会让读的人以为那儿有个滚动靶。
+   没按平台分叉：这条钉的是 Android WebView 的行为；桌面上它至多少画一层光晕，而 macOS 的 wry
+   与 Linux 的 WebKitGTK 各自怎么回弹我们没量过，所以宁可 inert 也不要漏。 */
+html,
+body {
+  overscroll-behavior: none;
+}
+
+/* UA 给的滚动靶：textarea 的 `overflow:auto` 是 UA 样式，不在任何作者规则里 ⇒ 判据二**声明**那一半
+   （只枚举作者规则里的 overflow-x|y: auto|scroll）根本看不见它，只有**实测**那一半接得住。
+   这条是按规格补的，不是量出来的：替身那一发交来的可滚盒是 `.scene` 与 `.node-label`，没有 textarea
+   （readouts.txt §8）。长文本一进 textarea 就有可滚的一截，回弹画在这一轴上。 */
+textarea {
+  overscroll-behavior: none;
+}
+
+/* 带可滚一截、但**用户滚不动**的那些盒（计算值 overflow 是 hidden）：
+   `.scene`/`.drawer-body` 接住溢出的两个父盒，`.core-name`/`.node-label`/`.share-files .name`/`.file-name`
+   四个省略号文本框，`.bar` 那根进度条。按 CSS Overflow 3，hidden 的盒是「可编程滚动」的滚动容器，
+   但**没有 UA 滚动机制**——手指拖不动它，回弹就画不到它身上，`overscroll-behavior` 写在它身上是 inert。
+   所以这一条**不是**「量得到可滚的一截就必须钉住」（旧注释就是这么说的，那是把 scrollWidth>clientWidth
+   当成了用户能滚）；判据二 v3 也只对这些轴点名、不判红。留着这一组选择器的理由只有一个：万一某台
+   WebView 真把 hidden 盒画成回弹靶，这一钉是免费的；哪天证实不会，应该整条删掉（连同 #root 那类
+   inert 声明一起），不要在这儿留「看起来像防御」的装饰。
+   两条实测读数都出自 **Chromium 替身、374 CSS 视口**，不是真机：`.node-label` 被长设备名撑到
+   scrollWidth − clientWidth = 300px、`.scene` 横向 3.0px（`.scene` 那条本来就标了替身；300px 这条
+   以前没标，是同一类冒认，现在一起标上）。真机那一发的逐盒读数压根没采过，见 readouts.txt §2。 */
+.scene,
+.drawer-body,
+.core-name,
+.node-label,
+.share-files .name,
+.file-name,
+.bar {
+  overscroll-behavior: none;
+}
+
+:root {
+  color-scheme: dark;
+  --text: #e8eaf0;
+  --muted: #98a1b3;
+  --accent: #7dd3c0;
+  --danger: #f28b82;
+  --ok: #81c995;
+  --warn: #f4c98d;
+  --glass: rgba(255, 255, 255, 0.06);
+  /* F-6 可读性：0.46 在浅色壁纸上会把模糊后的亮底透进面板，白字对比不足（真机「灰蒙蒙」）。
+     配方不变（半透明面板 + 高光内描边 + 柔阴影，spec §7），只把 alpha 提深。 */
+  --panel: rgba(18, 20, 26, 0.66);
+  /* 抽屉压在径向场景的节点/波纹上，比通用面板再深一档才不「透底」；仍是半透明，毛玻璃配方不变。 */
+  --panel-deep: rgba(16, 18, 24, 0.78);
+  --panel-solid: rgba(14, 16, 20, 0.86);
+  --stroke: rgba(255, 255, 255, 0.14);
+  --line: rgba(255, 255, 255, 0.08);
+  --shadow: 0 10px 34px rgba(0, 0, 0, 0.42);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif;
+  font-size: 13px;
+}
+
+body {
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* WebView 的默认点击高亮跟着 **border-box** 画方框：.dev-node 是 92px 宽的「球 + 标签」列，
+   点一下闪出来的就是一块矩形，把「圆球」这个形状契约整个盖掉。收掉默认高亮，
+   球与中心本机的按下态改由 :active 自己画（见 .core:active / .dev-node:active .node-ball）。 */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* —— 外壳 ——
+   竖排用 flex：banner / notice / status 都是 v-if，grid-template-rows 少一个子元素会把 1fr 行
+   分配错位（grid 按文档顺序铺行）。抽屉是 fixed 悬浮层，不参与这列。 */
+.shell {
+  --inset: 84px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 平台分支。`platform` 来自 Rust 的 std::env::consts::OS（Task 4 的 circle_dto），
+   未入网的第一屏就有值，所以这两条分支在创建圈子之前也生效。 */
+.shell[data-platform='macos'] { --inset: 84px; }
+.shell[data-platform='windows'],
+.shell[data-platform='linux'],
+.shell[data-platform='android'],
+.shell[data-platform='unknown'] { --inset: 14px; }
+
+/* Linux / Android / 未知：没有系统毛玻璃，自己给一块深灰渐变底（spec §7 退化路径）。
+   Android 也在这条里（M3a spec §3.3）：data-platform 串来自 std::env::consts::OS，手机上就是 "android"。
+   Windows 不在这条里：acrylic 已经在 Rust 侧贴过底，再盖一层就把毛玻璃糊死了。 */
+.shell[data-platform='linux'],
+.shell[data-platform='android'],
+.shell[data-platform='unknown'] {
+  background: linear-gradient(160deg, #1b1f26 0%, #12151a 46%, #0d0f13 100%);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--shadow);
+}
+
+.brand {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* —— flex gap 的下限改写（M3g，口径只在这里说一遍，下面每条 margin 都照它做） ——
+   M3f 真机轮（CDY-AN00 = Chrome/78.0.3904.108）量到 flex `gap` 是「声明在 CSSOM 里、`CSS.supports` 也回 true，
+   **布局却不认**」那一族——写 gap 等于没写（子项间距实测 0）。判据单源 scripts/m3/css_floor_checks.mjs 现在把它判红。
+   等价改写：挨着的子项加 margin。
+   · 一行的容器（不换行）：`> * + * { margin-left: G }`——首子项不吃 margin，行首行尾都不偏移。
+   · 一列的容器：`> * + * { margin-top: G }`，同理。
+   · 会折行的容器：交叉轴给**全部**子项 `margin-top: R`（只给 `+ *` 会让同一行里首子项与其余子项错开 R，行就歪了），
+     多出来的那一截 R 由容器自己的 padding 吸收（padding 不够就让它长出那一截，装机复量看图判定）。
+     主轴按对齐方式选：CSS 表达不出「每行的首子项」，两头只能取其一，取看得见的那头——
+     左对齐的（.share-targets）用 `> * { margin-right: G }`，折下去每行行首仍贴左，代价是每行行尾多留 G；
+     居中且两枚按钮在 92px 里必然各占一行的（.node-acts）不写主轴 margin，那一族的横向缝从来没渲染出来过。
+   · 行里有一枚 `margin-left: auto`（.banner button / .drawer-head .close / .composer .hint）时，横向 margin
+     写在**前一个兄弟**上（`> :not(:last-child) { margin-right: G }`）：auto 会把「挨着加 margin」给它的
+     那一条整个盖掉，于是余量为零时文字与按钮贴脸——而 gap 的 G 是最小间距、与余量叠加，不吃余量。
+   · grid 的 gap 不动：Chrome 57+ 就生效，同一台真机上 `.filecard` 量到间距正常。
+   · 容器类**写两遍**（`.share-sheet.share-sheet > * + *`）：这条 margin 会被子项自己那条单子类规则
+     （`.share-summary { margin: 0 }`，同为 (0,1,0)）按书写顺序整个吃掉——M3g-T6 真机实测 header 与文案之间
+     声明 10px、computed **0px**。提到 (0,2,0) 就不靠书写顺序活了：特异度赢过任何单子类的组件规则。
+     判据单源 scripts/m3/share_sheet_checks.mjs 判据⑤。 */
+.meta {
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.meta > * + * { margin-left: 10px; }
+
+.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.14em;
+  user-select: text;
+}
+
+/* 匹配码在工具条上是按钮（点一下复制）：回到 chip 的体量，别继承 button 的 6×12 内边距。 */
+button.code {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+button.code:hover:not(:disabled) { border-color: rgba(125, 211, 192, 0.55); color: var(--accent); }
+
+.onboard {
+  display: flex;
+  align-items: center;
+}
+
+.onboard > * + * { margin-left: 8px; }
+
+input,
+textarea {
+  font: inherit;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  padding: 6px 9px;
+  outline: none;
+  user-select: text;
+}
+
+input:focus,
+textarea:focus {
+  border-color: rgba(125, 211, 192, 0.6);
+}
+
+.name-input { width: 148px; }
+.code-input { width: 116px; letter-spacing: 0.16em; }
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--stroke);
+  border-radius: 9px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+button:disabled { opacity: 0.42; cursor: default; }
+/* 点按后不留 UA 焦点环：Android WebView 会在按钮上画一圈橙/黄 outline，且点了不消失（#1）。
+   仅键盘焦点（:focus-visible，现代 WebView 支持）才用强调色细环；旧 WebView 忽略=无环。 */
+button:focus { outline: none; }
+button:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(125, 211, 192, 0.55); }
+
+button.primary {
+  background: rgba(125, 211, 192, 0.18);
+  border-color: rgba(125, 211, 192, 0.5);
+  color: #d7f5ee;
+}
+
+/* —— 横幅与两条一行的状态 —— */
+.banner {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin: 8px 12px 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  background: rgba(242, 139, 130, 0.12);
+  border: 1px solid rgba(242, 139, 130, 0.34);
+}
+
+.banner > :not(:last-child) { margin-right: 10px; }
+
+/* 按钮贴右缘由 margin-left:auto 给，它盖掉「挨着加 margin」那条写法里的 10px；
+   而 gap 的 10px 是最小间距、与 auto 的余量叠加 ⇒ 这段缝反向写在**前一个兄弟**的右边才两头都在。
+   同一条口径适用于 .drawer-head 的 .close 与 .composer .row 的 .hint。 */
+.banner button { margin-left: auto; padding: 3px 10px; font-size: 12px; }
+
+.notice { margin: 6px 14px 0; flex: none; color: var(--danger); font-size: 12px; }
+.status { margin: 6px 14px 0; flex: none; color: var(--muted); font-size: 12px; }
+.muted { color: var(--muted); }
+.empty { color: var(--muted); font-size: 12px; padding: 10px 8px; }
+
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #5b6273; }
+.dot.on { background: var(--ok); box-shadow: 0 0 6px rgba(129, 201, 149, 0.55); }
+
+.badge {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #07100e;
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* —— M5 径向场景 ——
+   scene 铺满 shell 剩余高度；stage 是居中正方形（72vmin 边长），环与节点的百分比都相对它的边长，
+   这样横竖比例与窗口形状无关（900×620 的现窗里环直径约 32vmin，视觉重心在中心球）。 */
+.scene {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+  /* 转动的 `.orbit` 是「0×0 的 node-arm 挂在正方形里转」——它的**布局溢出**会顺着 scene 冒到根上：
+     修前真机量到 documentElement.scrollHeight 846 > 可视 843.26、某个相位 scrollWidth 382 > 374.22。
+     根因此成了「内容可滚」那一档，而内容可滚才是拉伸回弹画下来的前提（Android 默认口径如此）。
+     溢出到 scene 为止。下面三件事是分开的，别读成一句：
+     · rect 出界不是判据，也别反过来当成没出界。旧扫描那一次 `overflowers` 是空数组，但重写后的
+       扫描在同一条 CSS 上量到 `.orbit` 的转动包围盒右缘 377.04（视口 374.22）——旧那次的空名单
+       只说明旧扫描没按它自称的口径量（相位与四轴 scroll 尺寸都判错了，见 readouts.txt §4）。
+     ·「这一刀不可见」是观感断言，归 U70 肉眼，不由这条注释自称成立。它切掉的只是那个转动的空方框
+       的布局溢出（`.orbit` 自己没有背景与边框，节点画在 ≤54%×72vmin 的半径上、都在框内）。
+     · 竖向 846 是**下游症状**，不是第二条独立前提：它八个相位上都相同，而随相位变的只有横轴。
+       「横向溢出撑大 IUCV → WebView 缩页 → 可视 CSS 高变 846」是最省事的解释（同一次读数里
+       innerHeight 843→846 与它一起动），但缩页那一步没直接量到。判它红仍然值得，只是别当两条机制。
+     不受这一刀的：`.scrim`/`.panel-drawer`/`.share-sheet`/`.drop` 都是 fixed，含块是视口，祖先 overflow
+     裁不到它们（`.scene` 及其祖先无 transform/filter，实测过）。`.overlay` 是 absolute 会被裁，
+     但 `max-height:78vh` 要超过 scene 的高得让窗口总高小于顶部条高/0.22 ≈ 150px；真机是 843 对 657.54，
+     实践里不会，且修后实测 overlay 363×220 未被裁（after-overlay.png，readouts.txt §6）。 */
+  overflow: hidden;
+  /* 这一档接住了上面那截溢出 ⇒ 可滚的一截归 `.scene`（替身量到横向 3.0px：CSS 视口 374、界面无节点在场；
+     真机这一档从来没有逐盒读数，所以那句「画面上不可见」只能由 U70 肉眼判）。拉伸回弹是**逐滚动容器**画的，
+     根上钉了不顶替它。判据二 v3 的口径是**逐轴**的：只有计算值 `auto|scroll` 的那一轴量到可滚的一截才判红，
+     而 `.scene` 两轴都是 `hidden` ⇒ 它落在文件头那一组「只点名、不判红」的 inert 保险里，**不是**「必须钉」
+     （旧注释写的「量得到可滚的一截 ⇒ 两轴都钉」是本轮撤下的旧口径，别再照它读）。 */
+}
+
+/* —— 背景极光（2026-11-28）：两团径向渐变慢速漂移。
+   不用 filter: blur——低端 Android 上整屏重绘；渐变自身收到透明即可，边缘没有硬线。
+   只动 transform，合成器上跑；prefers-reduced-motion 下整条停（见 .orbit 那段媒体查询）。 */
+.aurora {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.aurora-a {
+  left: -14%;
+  top: -22%;
+  width: 72vmin;
+  height: 72vmin;
+  background: radial-gradient(circle at 50% 50%, rgba(125, 211, 192, 0.16), rgba(125, 211, 192, 0) 62%);
+  animation: aurora-a 26s ease-in-out infinite alternate;
+}
+
+.aurora-b {
+  right: -18%;
+  bottom: -24%;
+  width: 80vmin;
+  height: 80vmin;
+  background: radial-gradient(circle at 50% 50%, rgba(140, 165, 255, 0.14), rgba(140, 165, 255, 0) 62%);
+  animation: aurora-b 34s ease-in-out infinite alternate;
+}
+
+@keyframes aurora-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(9vmin, 7vmin, 0) scale(1.18); }
+}
+
+@keyframes aurora-b {
+  from { transform: translate3d(0, 0, 0) scale(1.08); }
+  to { transform: translate3d(-10vmin, -6vmin, 0) scale(0.94); }
+}
+
+/* 顶边拖拽条：macOS 让出红绿灯（--inset），其余平台留一条窄缝。 */
+.dragstrip {
+  position: absolute;
+  top: 0;
+  left: var(--inset);
+  right: 0;
+  height: 34px;
+  z-index: 5;
+}
+
+/* top 44%（计划写 47%）：真窗 900×620 下 6 点方向的圈外节点（R_OUT）会压进工具条，
+   上移 3 个百分位把底部净空留出来——肉眼门截图实锤。 */
+.stage {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 72vmin;
+  height: 72vmin;
+  transform: translate(-50%, -50%);
+}
+
+/* 环 = 圈子的边界，固定画在 44% 半径上。圈友节点在 34%（环内侧，留 10% 空隙，
+   环不再穿过任何设备球）；互联局域网 22% 更内圈、临时局域网 54% 环外——内外一眼分明。
+   虚线 + 240s 慢转：圈子的边界自己也在流动（装饰层，pointer-events 已关）。 */
+.ring {
+  position: absolute;
+  inset: 6%;
+  border: 1px dashed var(--stroke);
+  border-radius: 50%;
+  box-shadow: inset 0 0 30px rgba(125, 211, 192, 0.05);
+  pointer-events: none;
+  animation: orbit-spin 240s linear infinite;
+}
+
+/* —— 漂移轨道层（Scene.vue 文件头有整套相位/重启设计说明） —— */
+.orbit { position: absolute; inset: 0; animation: orbit-spin 150s linear infinite; }
+
+@keyframes orbit-spin { to { transform: rotate(360deg); } }
+@keyframes orbit-counter { to { transform: rotate(-360deg); } }
+
+/* arm 只管落位（left/top 由 Scene.vue 的 pos(i) 给），旋转全交给 orbit/upright 两层。 */
+.node-arm { position: absolute; width: 0; height: 0; }
+
+.node-upright {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  animation: orbit-counter 150s linear infinite;
+}
+
+/* 悬停任一设备 = 全场停转（orbit 与反相层用同一条规则，暂停即同相冻结）。
+   M3g：原来写的是 `.stage:has(.dev-node:hover)`——:has() 要 Chrome 105+，M3f 真机轮量到它在下限机上
+   **整条规则不进 CSSOM**（不是「停不下来」，是这条压根不存在）。改成绑一个类：悬停判定本来就该由
+   持有状态的一方给出（Scene.vue 的 mouseover/mouseleave → is-paused），CSS 这边只读结果。 */
+.stage.is-paused .orbit,
+.stage.is-paused .node-upright,
+.stage.is-paused .ring { animation-play-state: paused; }
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit, .node-upright, .ring { animation: none; }
+  .aurora, .core.on { animation: none; }
+}
+
+/* —— 中心本机球 —— */
+.core-wrap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.core {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.04) 58%), var(--panel-solid);
+  border: 1px solid var(--stroke);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--shadow);
+}
+
+.core.on {
+  border-color: rgba(125, 211, 192, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 22px rgba(125, 211, 192, 0.28), var(--shadow);
+  /* 入圈后慢呼吸：只摆光晕、不动缩放（缩放会把球里的两行字带着一起发虚）。 */
+  animation: core-breath 3.8s ease-in-out infinite;
+}
+
+@keyframes core-breath {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 18px rgba(125, 211, 192, 0.22), var(--shadow); }
+  50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 36px rgba(125, 211, 192, 0.52), var(--shadow); }
+}
+
+/* 两行文字的缝加在第二行（.core-sub）上——首子项不吃 margin，口径第一条的「一列」形状。 */
+.core > * + * { margin-top: 2px; }
+
+/* 按下态：默认高亮被收掉后，「点到了」这件事由球自己缩一下给出（跟着圆形的形状走）。 */
+.core { transition: transform 120ms ease-out; }
+.core:active { transform: scale(0.94); }
+
+.core-name {
+  font-weight: 600;
+  font-size: 12px;
+  max-width: 74px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.core-sub { color: var(--muted); font-size: 10px; }
+
+/* —— 波纹：扫描中无限双层，直发单次 ——
+   infinite 的动画永远不会发 animationend，所以 scanning 位一清自然收口，不需要定时器补刀。
+   两层错开 1.2s 就是「一圈追着一圈」。 */
+.ripple {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.ripple-layer {
+  position: absolute;
+  left: -42px;
+  top: -42px;
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  border: 2px solid rgba(125, 211, 192, 0.9);
+  box-shadow: 0 0 14px rgba(125, 211, 192, 0.45);
+  opacity: 0;
+  animation: ripple 2.4s ease-out;
+}
+
+.ripple-layer.delay { animation-delay: 1.2s; }
+
+.ripple.scanning .ripple-layer { animation-iteration-count: infinite; }
+
+@keyframes ripple {
+  0% { transform: scale(0.4); opacity: 0; }
+  12% { opacity: 0.95; }
+  100% { transform: scale(3.4); opacity: 0; }
+}
+
+/* —— 周向设备节点 —— */
+.dev-node {
+  position: absolute;
+  width: 92px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  z-index: 2;
+  /* 长按 = contextmenu + 焦点态同发。浏览器原生 :focus 画出来的默认 outline 是 92px 整列的方框，
+     与「圆球」的形状契约不配（用户实拍：长按终端选中轮廓不规则）。
+     在 .dev-node 自身上钉 outline: none，焦点环改由 .focused 的 box-shadow 画（见下）。
+     :focus 与 :focus-visible 两条显式覆盖：Chrome 78 的 WebView 在长按上会走 :focus 而非 :focus-visible，
+     只写一条会漏。tap-highlight 已在全局 * 规则里收掉（见上）。 */
+  outline: none;
+}
+.dev-node:focus,
+.dev-node:focus-visible { outline: none; }
+
+/* 这一处**不用** `> * + *`：首子项 .fx-slot 是 position:absolute（不在流里，gap 从来不给它算缝），
+   按 DOM 顺序给「第二个元素」加 margin 会加到 .node-ball 上——整列往下偏 5px，gap 版没有这一偏。
+   流内首子项就是 .node-ball，所以缝点名加在它之后那三个流内成员上。 */
+.dev-node > .node-label,
+.dev-node > .node-rtt,
+.dev-node > .badge { margin-top: 5px; }
+
+.node-ball {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.03) 60%), var(--panel-solid);
+  border: 1px solid var(--stroke);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.35);
+  transition: transform 120ms ease-out;
+}
+
+/* 点整列（球或标签）都算点这台设备，但按下态只画在球上——形状与「这是个设备」一致。 */
+.dev-node:active .node-ball { transform: scale(0.9); }
+
+/* 局域网设备画方棱球：与圈友的圆球一眼可辨（面不同，关系也不同）。 */
+.dev-node.lan .node-ball { border-radius: 14px; }
+.dev-node.friend .node-ball { border-color: rgba(125, 211, 192, 0.45); }
+
+/* 桌面悬停只换描边与光，**不改尺寸**：scale 会让球的包围盒外扩，视觉上像「圆点挪了一下」。
+   移动端不套（触摸的 :hover 会粘住不散）。 */
+@media (hover: hover) {
+  .dev-node:hover .node-ball {
+    border-color: rgba(125, 211, 192, 0.55);
+    box-shadow: 0 0 0 1px rgba(125, 211, 192, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 22px rgba(0, 0, 0, 0.4);
+  }
+}
+.dev-node.active .node-ball { box-shadow: 0 0 0 2px rgba(125, 211, 192, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+
+/* M4c-T3：键盘焦点环——与 .active 同色但更细，表示「键盘选中」不是「对话已选」。
+   浏览器原生 :focus-visible 在 Tauri WebView 里会画默认 outline，这里显式覆盖成
+   我们的玻璃色，让视觉语言统一。 */
+.dev-node.focused .node-ball {
+  box-shadow: 0 0 0 1px rgba(125, 211, 192, 0.8), 0 0 14px rgba(125, 211, 192, 0.25);
+  outline: none;
+}
+.dev-node.focused .node-label { color: var(--text); }
+
+/* 离线不是「坏了」，是「此刻够不着」：灰下去但保留位置（顺序变了用户会以为设备跳动）。 */
+.dev-node.offline { opacity: 0.35; filter: grayscale(1); }
+
+.node-label {
+  font-size: 11px;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.dev-node.active .node-label { color: var(--text); }
+
+/* M4c-T2：RTT 副标题——比 label 更小、更暗，只在在线且 rttMs 有效时渲染。
+   不参与 .offline 的灰度：它在在线设备上才出现，不与 opacity:0.35 同时生效。 */
+.node-rtt {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+/* M4c-T4：节点悬停浮层。position: fixed 跟光标走、不随 orbit 旋转。
+   pointer-events: none：光标透过浮层还在节点上，避免 mouseleave 误判清掉浮层。
+   偏移 12px 让浮层不盖住节点本身。z-index 高于工具条与浮层条理。
+   行内间距用 `> * + *` margin，不用 flex gap——css_floor_checks 红名单：Chrome 78 不认 flex gap。 */
+.node-popover {
+  position: fixed;
+  transform: translate(12px, 12px);
+  pointer-events: none;
+  z-index: 25;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--panel-solid);
+  border: 1px solid var(--stroke);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: nowrap;
+}
+.node-popover .row { display: flex; align-items: baseline; }
+.node-popover .row > * + * { margin-left: 8px; }
+.node-popover .muted { color: var(--muted); font-size: 10px; min-width: 36px; }
+
+/* 在线慢呼吸：只在亮的时候呼吸，离线节点被 .offline 整支灰掉，不跑动画。 */
+.node-ball.breath { animation: breath 3.6s ease-in-out infinite; }
+
+@keyframes breath {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.35); }
+  50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 20px rgba(129, 201, 149, 0.4); }
+}
+
+/* —— fx 脉冲层：flash（新消息）亮灭两次，fail（发送失败）红晕带两下抖动 ——
+   重播放靠 :key 重挂（state.js 的 seq），animationend 即清位（store.clearFx）。 */
+.fx-slot { position: absolute; top: -6px; left: 23px; width: 46px; height: 46px; pointer-events: none; }
+
+.fx {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+/* 光圈跟着节点形状走：局域网设备是 14px 方棱球，套圆环就「光不配形」（用户实拍《客厅的电脑》）。 */
+.dev-node.lan .fx { border-radius: 14px; }
+
+.fx.flash { animation: flash 1.1s ease-out; }
+
+@keyframes flash {
+  0%, 50%, 100% { opacity: 0; box-shadow: none; }
+  25%, 75% { opacity: 1; box-shadow: 0 0 22px rgba(125, 211, 192, 0.85); }
+}
+
+.fx.fail { animation: failpulse 0.9s ease-out; }
+
+@keyframes failpulse {
+  0%, 100% { opacity: 0; box-shadow: none; transform: translateX(0); }
+  20% { opacity: 1; box-shadow: 0 0 20px rgba(242, 139, 130, 0.9); transform: translateX(-3px); }
+  40% { opacity: 1; transform: translateX(3px); }
+  60% { opacity: 1; box-shadow: 0 0 20px rgba(242, 139, 130, 0.9); transform: translateX(-3px); }
+  80% { opacity: 1; transform: translateX(3px); }
+}
+
+/* LAN 节点的动作条已搬进抽屉头（scene 下那颗节点在抽屉打开时被 scrim 盖住，永远点不到）。 */
+
+/* —— 底部工具条 —— */
+.toolbar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  z-index: 4;
+}
+
+.toolbar > * + * { margin-left: 10px; }
+
+.toolbar .dragfill { flex: 1; align-self: stretch; }
+
+/* 窄窗里 CJK 按钮文字不许折行成两截（宁可溢出也不「刷/新/名/单」）。 */
+.toolbar button,
+.toolbar .meta,
+.toolbar .brand { white-space: nowrap; flex: none; }
+
+/* §6 第 8 项（M3b spec §6）：窄屏收掉横向溢出。根因读数——底栏一行的内容宽度 > 可见视口 ⇒
+   文档横向溢出 ⇒ WebView 把**布局**视口撑宽（446 vs 374.22），而 vw 仍按可见视口算，
+   于是贴右边界的东西（`right:12px` 的抽屉、底栏最后一枚按钮）一起跑到屏幕外。
+   上面那条 nowrap/flex:none 是「宁可溢出也不把「刷/新/名/单」折成两截」的既成设计，
+   它在窄窗里正是溢出源——所以只在窄屏放开折行，并把窄屏没有意义的拖拽占位收掉。
+   阈值 520 CSS px 远低于桌面主窗（tauri.conf 里 1040 宽），宽窗读数一字不变。 */
+@media (max-width: 520px) {
+  .toolbar {
+    flex-wrap: wrap;
+    justify-content: center;
+    /* 折行后的行间距改由子项自己带（口径第三条）：容器上边从 8 收到 2，首行那 6px 补在上面，
+       合起来仍是原来的 8px 上边距——收 padding 不是审美微调，是为了让这一改动在合页上逐字等价。 */
+    padding-top: 2px;
+  }
+
+  .toolbar > * { margin-top: 6px; }
+
+  .toolbar .dragfill {
+    display: none;
+  }
+}
+
+/* —— 遮罩：点外部关闭 ——
+   两张浮层各配一张，z-index 只压在自己下面（overlay 8 / scrim 7，drawer 10 / scrim 9），
+   谁在上层由「谁后开」决定，不共享任何状态。不做 backdrop-filter（文件头口径 1：
+   webview 身后没有 DOM 可糊，糊出来的只会是桌面壁纸）。 */
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 8, 12, 0.45);
+  z-index: 7;
+  animation: fade-in 180ms ease-out;
+}
+
+.scrim--drawer { z-index: 9; }
+
+/* M3c 分享面的 scrim：沿用本文件唯一的 scrim 配方（.scrim），只叠一层 z-index 11——
+   与 .scrim--drawer 给同一张 scrim 加层的既有写法一致，不另造近似色值。 */
+.scrim--share { z-index: 11; }
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* —— 中心浮层：入网 / 设置 —— */
+.overlay {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 330px;
+  /* M3g：原来写 width: min(330px, 86vw)——min() 要 Chrome 79+，下限机（Chrome/78）实测**整条声明不进 CSSOM**，
+     于是这张浮层既没有理想宽也没有上界。拆成 A + max-width:B，两者都是下限内写法，盒子尺寸逐字等价。 */
+  max-width: 86vw;
+  max-height: 78vh;
+  overflow-y: auto;
+  /* 三个真滚动容器各自钉住 overscroll（另外两处在 `.share-files` 与 `.stream`）：拉伸回弹是
+     **逐滚动容器**画的，拖到列表头尾就画在容器上，根上钉了不顶替它。判据是 narrow_viewport_judge.mjs 的判据二
+     （声明那一半逐条查这三个选择器的 x/y 两轴；实测那一半只查**用户真能滚的那一轴**——计算值 auto|scroll——
+     量到的可滚溢出。UA 自己给滚动靶的那一处 textarea 在文件头顶上，声明那一半枚举不到它）。 */
+  overscroll-behavior: none;
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  background: var(--panel-solid);
+  z-index: 8;
+}
+
+.overlay > * + * { margin-top: 10px; }
+
+/* 帮助浮层：段与段的缝交给 .overlay > * + * 的 10px，这里只收掉 UA 给段落的 1em 下边距。 */
+.overlay.help p { margin-bottom: 0; }
+/* M6：发布说明保留换行、限高滚动——设置浮层本身已经 overflow-y，这里再矮一层是为了长 notes 不把按钮顶出屏。 */
+.overlay .update-notes { white-space: pre-wrap; max-height: 30vh; overflow-y: auto; }
+
+.overlay header { display: flex; align-items: center; justify-content: space-between; }
+
+.join-row { display: flex; }
+
+.join-row > * + * { margin-left: 8px; }
+
+.kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.kv > * + * { margin-left: 10px; }
+
+/* 匹配码与其右侧的「刷新匹配码」按钮同一段：kv 的 space-between 只管「标签 / 值」两列。 */
+.code-row {
+  display: flex;
+  align-items: center;
+}
+
+.code-row > * + * { margin-left: 8px; }
+
+/* —— 会话抽屉：右侧滑入 —— */
+.panel-drawer {
+  position: fixed;
+  /* Android 壳是 edge-to-edge：状态栏压在 webview 上（真机 env(safe-area-inset-top) 实测 42px），
+     原来写死 top:12px 时抽屉整颗「关闭」按钮（y 20.9→41.4）落在状态栏里点不到。
+     安全区算进上边距；桌面/ macOS 上 env() 取 0，读数一字不变。 */
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: 12px;
+  /* 停在底部工具条上方：toolbar 占 bottom 12 + 约 54 高，抽屉再留 12 的缝。 */
+  bottom: 78px;
+  /* M3g：原来写 width: min(430px, 62vw)——下限机整条丢掉，抽屉会退化成「没有宽约束」的满屏盒。
+     拆成 width + max-width（都在 Chrome 78 内），盒子尺寸逐字等价。 */
+  width: 430px;
+  max-width: 62vw;
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+  animation: slide-in 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.panel-drawer > * + * { margin-top: 12px; }
+
+@keyframes slide-in {
+  from { transform: translateX(calc(100% + 24px)); }
+  to { transform: translateX(0); }
+}
+
+/* 62vw 在 374 CSS px 的手机上只有 232px，CJK 正文三五个字就折行（用户实拍）。
+   窄屏铺到 88vw：留约 30px 的场景边，既是「点外部关闭」的落点，也让抽屉仍浮在场景之上。
+   底边同时收到贴着安全区——这一档抽屉是聚焦视图，底栏已由遮罩接管，不必再为它让 78px。
+   **位置是承重的**：这一段必须在上面那条基础规则之后。同特异度下 CSS 是后者胜，
+   把它写在底栏那个 @media 块里（文件更靠前）会被基础的 max-width:62vw 静默盖掉——装机复量第一遍就是这么红的。 */
+@media (max-width: 520px) {
+  .panel-drawer {
+    max-width: 88vw;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* 抽屉铺到底之后，输入区正好压在折成两行的底栏上——半透明面板会把「扫描局域网」那行字
+     透进「发送」键里（装机实拍）。窄屏这一档抽屉是聚焦视图：底栏本来也被遮罩接管、点不到，
+     与其透字不如收掉，关抽屉即回。
+     M3g：原来是 `.shell:has(.panel-drawer)`——:has() 要 Chrome 105+，下限机上**整条规则不进 CSSOM**，
+     于是这一隐藏根本不生效。抽屉开合本来就在 Vue 手里（state.active !== null，与那张 scrim 同一个位），
+     绑一个类上去即可；App.vue 的 .shell 上现在挂的是 drawer-open。 */
+  .shell.drawer-open .toolbar {
+    display: none;
+  }
+}
+
+.drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--panel-solid);
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--shadow);
+}
+
+/* 末子项 .close 带 margin-left:auto（贴右缘），横向 margin 就得写在前面那些兄弟的**右边**——
+   按「挨着加 margin」的写法，auto 会把给 .close 的那 8px 整个盖掉（口径第四条）。 */
+.drawer-head > :not(:last-child) { margin-right: 8px; }
+
+/* 头部即下拉：不关抽屉直接切在线终端。appearance:none 收掉系统箭头，
+   color-scheme:dark 让原生弹层跟玻璃深色一致。 */
+.drawer-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  max-width: 55%;
+  padding: 2px 20px 2px 4px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23aab2bf'/%3E%3C/svg%3E") no-repeat right 4px center;
+  border: none;
+  color-scheme: dark;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.drawer-head .close { margin-left: auto; }
+
+/* 会话头部的在线状态：一个点 + 一句话。点跟着状态变色，离线那档整体灰掉
+   （与节点球同一个语义：灰=不在场，不是「坏了」）。 */
+.state-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--text);
+}
+.state-chip .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--muted);
+  flex: none;
+}
+.state-chip.on .dot { background: #7dd3c0; box-shadow: 0 0 6px rgba(125, 211, 192, 0.7); }
+.state-chip.off { color: var(--muted); }
+
+/* LAN 抽屉的动作行：头部放不下的两枚按钮（互联 / 邀请入圈）独占一行。
+   横向缝用「后者左边」的 margin，绕开 CSS 下限红名单里的 flex gap。 */
+.drawer-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 12px 8px;
+}
+
+.drawer-acts > * + * { margin-left: 8px; }
+.drawer-acts .act { flex: 1; }
+
+.lan-tag { color: var(--accent); border-color: rgba(125, 211, 192, 0.4); flex: none; }
+
+.drawer-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.drawer-foot { flex: none; }
+
+/* 会话流与输入区比通用 .panel 深一档（--panel-deep），底下的设备节点不再透进字里。 */
+.drawer-body,
+.drawer-foot { background: var(--panel-deep); }
+
+/* sheet 12——压在抽屉(10)之上、拖放遮罩(20)之下，与 drawer 那对（9/10）同一层差规则。
+   表面（半透明底 + 高光内描边 + 柔阴影）由模板里的 `class="panel share-sheet"` 提供，
+   这里**只覆盖底色**：--panel-solid（0.86）而不是 --panel（0.66）——浮在上层的东西要挡住下面的
+   会话流，半透明玻璃在这种时候是读不清（spec §7 钉的是配方，alpha 是数值，同 F-6 那条口径）。
+   同特异度下本条在 .panel 之后，覆盖成立；radius 18 同理。
+   bottom 带 safe-area：Android 壳是 edge-to-edge，写死 18px 会把「发给谁」那排按钮的一部分
+   落进系统手势条里——本文件对底边的既有写法就是 calc(<缝> + env(safe-area-inset-bottom, 0px))，
+   桌面 env() 取 0，读数不变。 */
+.share-sheet {
+  position: fixed;
+  z-index: 12;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  /* M3g：M3e 那版写的是 width: min(520px, calc(100vw - 24px)) + 一条 belt-and-braces 的 max-width，
+     因为 min() 要 Chrome 79+、下限机整条丢掉（真机量到设计 336px、实测 121.995px）。
+     现在直接写下限内的等价形状：width:A + max-width:B 与 min(A,B) 同一个盒子，两条都进得了 CSSOM。
+     判据单源 scripts/m3/share_sheet_checks.mjs 判据①从此**要求**这一形状（min() 反而判红）。 */
+  max-width: calc(100vw - 24px);
+  /* M3g-T6 真机复量补的一刀：本文件通篇 content-box，那条 max-width 封的是**内容盒**，
+     可见盒还要再加左右 padding(16+16) 与 .panel 的左右描边(1+1)＝34px——360 视口上内容盒 336、
+     可见盒 370，左右各被切掉 5px（rect.left=-5 / rect.right=365）。判据④钉住这一条。 */
+  box-sizing: border-box;
+  width: 520px;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px 16px;
+  border-radius: 18px;
+  background: var(--panel-solid);
+}
+
+.share-sheet.share-sheet > * + * { margin-top: 10px; }
+
+.share-sheet header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.share-sheet.share-sheet header > * + * { margin-left: 10px; }
+
+.share-sheet h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.share-summary {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.82;
+  word-break: break-word;
+}
+
+/* 与页面根上那条 .notice 同一句人话（同一个 state.notice，只在 store 一处写定，裁决 3），
+   颜色口径也与它一致。 */
+.share-notice {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+  word-break: break-word;
+}
+
+.share-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 30vh;
+  overflow-y: auto;
+  overscroll-behavior: none;
+}
+
+.share-files > * + * { margin-top: 6px; }
+
+.share-files li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.share-files li > * + * { margin-left: 10px; }
+
+.share-files .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-files .size {
+  flex: none;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+.share-empty {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+.share-targets {
+  display: flex;
+  flex-wrap: wrap;
+  /* M3e：目标列表以前无界——圈内设备一多，这张 fixed 弹层就往下长到出界。
+     有界 + 自己滚 + 钉住 overscroll，与 .share-files 同一形状（窄屏门判据二逐轴口径要求后一条）。 */
+  max-height: 32vh;
+  overflow-y: auto;
+  overscroll-behavior: none;
+}
+
+/* M3g 的折行形状，走口径第三条里「左对齐」那一支：横向 margin 加在每一枚 chip 的**右边**
+   （每行行首因此仍贴左，代价是行尾多留 8px、折行点比 gap 版早 8px），行间距由子项自己带
+   （代价：这一块顶部多出 8px，弹层整体高 8px——装机复量看图判定）。 */
+.share-targets > * { margin-top: 8px; margin-right: 8px; }
+
+/* M3e：chip 里的 displayName 是用户自己起的，长度不可控；flex 子项默认 min-width:auto，
+   一个长名字会把整排撑破。四条款一起写才截断得下来（缺 min-width:0 时 overflow 不生效）。
+   上限要比 100% 让出那 8px——上一段给的 margin-right 也在这个盒子里，让不出来就多一条横向滚动条
+   （overflow-y:auto 会把 overflow-x 从 visible 算成 auto）。 */
+.share-targets .act {
+  min-width: 0;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 离线目标仍可点（圈子 outbox 会排队补发），但压暗一档并在名字后写清「排队」。 */
+.share-targets .act.offline { opacity: 0.72; }
+.share-targets .queued-hint { color: var(--muted); font-size: 10px; }
+
+/* —— 会话流 —— */
+.stream {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: none;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.stream > * + * { margin-top: 8px; }
+
+.bubble {
+  max-width: 82%;
+  padding: 8px 11px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.bubble.in { align-self: flex-start; }
+.bubble.out {
+  align-self: flex-end;
+  background: rgba(125, 211, 192, 0.16);
+  border-color: rgba(125, 211, 192, 0.34);
+}
+
+/* 直发卡片是我发出的——排在右侧；边框换虚线与圈子的实心气泡区分「这条没走服务器」。 */
+.bubble.direct {
+  align-self: flex-end;
+  background: rgba(125, 211, 192, 0.1);
+  border-style: dashed;
+  border-color: rgba(125, 211, 192, 0.4);
+}
+
+.stamp { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+
+/* M4-2：文本气泡的发件状态 chip——与文件卡片共用 .chip 样式，
+   这里只补一个「chip 紧跟正文末尾」的行内排列。 */
+.text-body { display: block; }
+.bubble.out > .chip, .bubble.direct > .chip { margin-top: 4px; font-size: 10px; }
+.bubble.out > .act, .bubble.direct > .act { margin-top: 4px; }
+
+/* M4-3：收件气泡的删除按钮——紧跟时间戳，低对比度，不抢内容。 */
+.act.delete {
+  margin-left: 8px;
+  font-size: 10px;
+  color: var(--muted);
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+}
+.act.delete:hover { color: var(--danger); }
+
+.rename-target { cursor: pointer; user-select: text; }
+.rename-target:hover { color: var(--text); }
+.name-edit {
+  width: 130px;
+  font-size: 12px;
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-solid);
+  color: var(--text);
+}
+.act.leave { color: var(--muted); align-self: flex-start; }
+.act.leave:hover { color: var(--danger); }
+
+.filecard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-size { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+
+.chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chip.sending { color: var(--accent); border-color: rgba(125, 211, 192, 0.4); }
+.chip.delivered { color: var(--ok); border-color: rgba(129, 201, 149, 0.4); }
+.chip.failed {
+  color: var(--danger);
+  border-color: rgba(242, 139, 130, 0.45);
+  background: rgba(242, 139, 130, 0.1);
+}
+
+.act { padding: 3px 9px; border-radius: 8px; font-size: 11px; }
+.upgrade { grid-column: 1 / -1; color: var(--warn); font-size: 11px; }
+
+.raw {
+  color: var(--muted);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* —— 发送框 —— */
+.composer { display: flex; flex-direction: column; padding: 10px 12px; }
+.composer > * + * { margin-top: 8px; }
+.composer textarea { min-height: 58px; max-height: 160px; resize: none; line-height: 1.45; }
+.composer .row { display: flex; align-items: center; }
+/* .hint 自己带 margin-left:auto ⇒ 走口径第四条那一支：8px 写在前两枚按钮的右边，不写在 hint 左边，
+   否则 auto 把它连值一起盖掉，窄抽屉里没有余量时「发送」和提示语就贴脸了。 */
+.composer .row > :not(:last-child) { margin-right: 8px; }
+.composer .hint { margin-left: auto; color: var(--muted); font-size: 11px; }
+
+/* 拖拽进窗的遮罩：pointer-events 必须 none，否则 drop 之后鼠标事件被遮罩吃掉、拖放不生效。 */
+.drop {
+  position: fixed;
+  inset: 10px;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed var(--accent);
+  border-radius: 18px;
+  background: rgba(10, 12, 16, 0.55);
+  font-size: 14px;
+  pointer-events: none;
+}
+
+/* —— 滚动条 —— */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* —— 会话流格子 ——
+   .filecard 的六个格子全部显式定列：某格缺席（文本条目没有 chip、收件没有重试按钮、
+   直发没有 size）时，auto-flow 不会把后面的格子往前挪一列。 */
+.who { display: block; margin-bottom: 3px; color: var(--muted); font-size: 11px; }
+.filecard .file-name { grid-column: 1; }
+.filecard .file-size { grid-column: 2; justify-self: end; }
+.filecard .chip { grid-column: 1; }
+.filecard .act { grid-column: 2; justify-self: end; }
+
+/* —— M4b-T2：右键上下文菜单。玻璃浮层，与 .overlay.panel 同族。 —— */
+.ctx-menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 140px;
+  padding: 4px;
+  background: var(--panel-solid);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+.ctx-item {
+  display: block;
+  width: 100%;
+  padding: 7px 14px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ctx-item:hover:not(.disabled) { background: rgba(255, 255, 255, 0.08); }
+.ctx-item.danger { color: var(--danger, #ff6b6b); }
+.ctx-item.disabled { opacity: 0.4; cursor: default; }
+
+/* —— M4b-T3：顶栏齿轮按钮 —— */
+.gear {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.gear:hover { background: rgba(255, 255, 255, 0.08); color: var(--text); }
+.gear.active { background: rgba(255, 255, 255, 0.12); color: var(--text); }

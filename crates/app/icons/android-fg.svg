@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Android adaptive 的前景层：只有 mark，画布全透明。
+       内容包围盒 = 546/1024 = 53%，落在 adaptive 安全区（72/108 = 66.7%）内，四周留得住边距。
+       几何与 icons/app-icon.svg 的 mark 段一字不差（两处各留一份，改几何时一起改）。 -->
+  <defs>
+    <linearGradient id="core" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#A8E6D8"/>
+      <stop offset="1" stop-color="#4FAE9B"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7DD3C0" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#7DD3C0" stop-opacity="0.85"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(0,23)">
+    <circle cx="512" cy="512" r="250" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="10"/>
+    <path d="M277.1,426.5 A250,250 0 0 1 746.9,426.5" fill="none" stroke="url(#arc)" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="512" cy="262" r="46" fill="#E8EAF0"/>
+    <circle cx="728.5" cy="637" r="46" fill="#E8EAF0"/>
+    <circle cx="295.5" cy="637" r="46" fill="#E8EAF0"/>
+    <path d="M440,596 L440,662 L506,600 Z" fill="url(#core)"/>
+    <rect x="369" y="395" width="286" height="210" rx="70" fill="url(#core)"/>
+    <path d="M404,441 Q512,392 620,441" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="7" stroke-linecap="round"/>
+    <rect x="437" y="470" width="150" height="16" rx="8" fill="#0E1116" fill-opacity="0.5"/>
+    <rect x="437" y="506" width="104" height="16" rx="8" fill="#0E1116" fill-opacity="0.5"/>
+  </g>
+</svg>
