@@ -23,7 +23,11 @@ export function createStore(ipc) {
       // upsertInbox 返回 false 就是重播——角标不跳、动画也不许重播，同一个「是不是一条新消息」的口径。
       // M5d：键先过合并表——局域网那一格来的行属于一台已在圈里的机器时，环上没有那一格，
       // 不换过来就是打在一个不存在的 key 上（画面什么都不闪，U39 断在这里）。
-      if (S.upsertInbox(state, p)) S.setFx(state, S.nodeKey(state, p.fromHostname), 'flash')
+      if (S.upsertInbox(state, p)) {
+        S.setFx(state, S.nodeKey(state, p.fromHostname), 'flash')
+        // 中心球同时起一圈波纹：新消息进门这件事，在球上也有一下（原先是只在「发出」与「扫描」时才有）。
+        S.setFx(state, '__self', 'ripple')
+      }
     }],
     [EV_OUTBOX, (p) => {
       S.applyOutEvent(state, p)

@@ -297,6 +297,44 @@ button.primary {
      （旧注释写的「量得到可滚的一截 ⇒ 两轴都钉」是本轮撤下的旧口径，别再照它读）。 */
 }
 
+/* —— 背景极光（2026-11-28）：两团径向渐变慢速漂移。
+   不用 filter: blur——低端 Android 上整屏重绘；渐变自身收到透明即可，边缘没有硬线。
+   只动 transform，合成器上跑；prefers-reduced-motion 下整条停（见 .orbit 那段媒体查询）。 */
+.aurora {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.aurora-a {
+  left: -14%;
+  top: -22%;
+  width: 72vmin;
+  height: 72vmin;
+  background: radial-gradient(circle at 50% 50%, rgba(125, 211, 192, 0.16), rgba(125, 211, 192, 0) 62%);
+  animation: aurora-a 26s ease-in-out infinite alternate;
+}
+
+.aurora-b {
+  right: -18%;
+  bottom: -24%;
+  width: 80vmin;
+  height: 80vmin;
+  background: radial-gradient(circle at 50% 50%, rgba(140, 165, 255, 0.14), rgba(140, 165, 255, 0) 62%);
+  animation: aurora-b 34s ease-in-out infinite alternate;
+}
+
+@keyframes aurora-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(9vmin, 7vmin, 0) scale(1.18); }
+}
+
+@keyframes aurora-b {
+  from { transform: translate3d(0, 0, 0) scale(1.08); }
+  to { transform: translate3d(-10vmin, -6vmin, 0) scale(0.94); }
+}
+
 /* 顶边拖拽条：macOS 让出红绿灯（--inset），其余平台留一条窄缝。 */
 .dragstrip {
   position: absolute;
@@ -359,6 +397,7 @@ button.primary {
 
 @media (prefers-reduced-motion: reduce) {
   .orbit, .node-upright, .ring { animation: none; }
+  .aurora, .core.on { animation: none; }
 }
 
 /* —— 中心本机球 —— */
@@ -386,6 +425,13 @@ button.primary {
 .core.on {
   border-color: rgba(125, 211, 192, 0.55);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 22px rgba(125, 211, 192, 0.28), var(--shadow);
+  /* 入圈后慢呼吸：只摆光晕、不动缩放（缩放会把球里的两行字带着一起发虚）。 */
+  animation: core-breath 3.8s ease-in-out infinite;
+}
+
+@keyframes core-breath {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 18px rgba(125, 211, 192, 0.22), var(--shadow); }
+  50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 36px rgba(125, 211, 192, 0.52), var(--shadow); }
 }
 
 /* 两行文字的缝加在第二行（.core-sub）上——首子项不吃 margin，口径第一条的「一列」形状。 */
@@ -425,7 +471,8 @@ button.primary {
   width: 84px;
   height: 84px;
   border-radius: 50%;
-  border: 2px solid rgba(125, 211, 192, 0.8);
+  border: 2px solid rgba(125, 211, 192, 0.9);
+  box-shadow: 0 0 14px rgba(125, 211, 192, 0.45);
   opacity: 0;
   animation: ripple 2.4s ease-out;
 }
@@ -435,8 +482,9 @@ button.primary {
 .ripple.scanning .ripple-layer { animation-iteration-count: infinite; }
 
 @keyframes ripple {
-  from { transform: scale(0.4); opacity: 0.8; }
-  to { transform: scale(3); opacity: 0; }
+  0% { transform: scale(0.4); opacity: 0; }
+  12% { opacity: 0.95; }
+  100% { transform: scale(3.4); opacity: 0; }
 }
 
 /* —— 周向设备节点 —— */
@@ -482,6 +530,14 @@ button.primary {
 /* 局域网设备画方棱球：与圈友的圆球一眼可辨（面不同，关系也不同）。 */
 .dev-node.lan .node-ball { border-radius: 14px; }
 .dev-node.friend .node-ball { border-color: rgba(125, 211, 192, 0.45); }
+
+/* 桌面悬停抬一点 + 描一圈浅光；移动端不套（触摸的 :hover 会粘住不散）。 */
+@media (hover: hover) {
+  .dev-node:hover .node-ball {
+    transform: scale(1.07);
+    box-shadow: 0 0 0 1px rgba(125, 211, 192, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 22px rgba(0, 0, 0, 0.4);
+  }
+}
 .dev-node.active .node-ball { box-shadow: 0 0 0 2px rgba(125, 211, 192, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
 
 /* M4c-T3：键盘焦点环——与 .active 同色但更细，表示「键盘选中」不是「对话已选」。

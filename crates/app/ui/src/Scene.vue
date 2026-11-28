@@ -363,6 +363,9 @@ watch(nodes, (list) => {
 <template>
   <section class="scene">
     <div class="dragstrip" data-tauri-drag-region></div>
+    <!-- 背景极光：两张纯径向渐变慢漂移，给静止的径向布局一点「活气」。纯装饰（aria-hidden、不吃指针）。 -->
+    <div class="aurora aurora-a" aria-hidden="true"></div>
+    <div class="aurora aurora-b" aria-hidden="true"></div>
 
     <div class="stage" :class="{ 'is-paused': hovered }" @mouseover="stageOver" @mouseleave="hovered = false">
       <div class="ring"></div>

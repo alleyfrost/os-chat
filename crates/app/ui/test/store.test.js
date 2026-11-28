@@ -138,6 +138,18 @@ test('事件 → 状态：四条泵各自落到该落的地方，重复条目不
   assert.equal(s.state.banner, true)
 })
 
+test('新消息到达：中心球也起一圈波纹（发出/扫描之外的第三条触发），重播不重放', async () => {
+  const { ipc, handlers } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.state.fx.__self, undefined, '启动时球上不该有待播的动效')
+  handlers[EV_INBOX](IN('w1', 'dev-2', 300))
+  const seq = s.state.fx.__self.seq
+  assert.equal(s.state.fx.__self.kind, 'ripple')
+  handlers[EV_INBOX](IN('w1', 'dev-2', 300))
+  assert.equal(s.state.fx.__self.seq, seq, '同一条重播不重新起波纹')
+})
+
 test('用户动作失败：人话进 notice，状态不动；下一次成功动作清掉它', async () => {
   const { ipc } = fakeIpc({ sendText: () => Promise.reject('没有可达的组员设备') })
   const s = createStore(ipc)
