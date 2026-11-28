@@ -14,6 +14,7 @@ extern crate self as app;
 
 pub mod commands;
 pub mod desktop;
+pub mod device;
 pub mod dto;
 pub mod joinqr;
 pub mod lan;
@@ -274,6 +275,8 @@ pub fn run() {
             app::commands::code_refresh,
             app::commands::join_qr_svg,
             app::commands::scan_qr,
+            app::commands::device_name,
+            app::commands::set_device_name,
             app::commands::roster_refresh,
             app::commands::peers,
             app::commands::circle_kick,

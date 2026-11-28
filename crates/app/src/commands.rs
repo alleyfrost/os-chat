@@ -184,6 +184,8 @@ pub async fn create_circle(
     osshare::onboard::create(&dir, &name)
         .await
         .map_err(|e| onboard_msg("create_circle", e))?;
+    // 名字独立于圈子持久化：退圈/重入都还用它（默认=主机名）。
+    let _ = crate::device::save(&dir, &name);
     supervisor::bootstrap((*state).clone(), handle).await;
     Ok(circle_status_of(&state).await)
 }
@@ -209,6 +211,7 @@ pub async fn join_circle(
     osshare::onboard::join(&dir, code.trim(), &name)
         .await
         .map_err(|e| onboard_msg("join_circle", e))?;
+    let _ = crate::device::save(&dir, &name);
     supervisor::bootstrap((*state).clone(), handle).await;
     Ok(circle_status_of(&state).await)
 }
@@ -556,6 +559,43 @@ pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
 #[tauri::command]
 pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+/// 读本机设备名：盘上有就用，否则回落系统主机名（未入圈也有值）。
+#[tauri::command]
+pub fn device_name(state: State<'_, AppState>) -> String {
+    crate::device::load(&state.dir())
+}
+
+/// 改本机设备名，一处收口三个面：
+/// ① 持久化（独立于圈子，退圈/重入都还用它）；
+/// ② 局域网面：刷 `display_name`——LAN 帧的 `disp` 取这里，**下一次 ping/pong/hello 就把新名带给已知的局域网对端**；
+/// ③ 圈子面：已入圈才 PATCH 服务端（`onboard::rename`）→ roster 同步，圈友那边更新它们显示的本机名。
+/// 未入圈时只做 ①②（没有服务端身份可改）。
+#[tauri::command]
+pub async fn set_device_name(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+    name: String,
+) -> Result<String, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(NEED_DISPLAY_NAME.to_string());
+    }
+    let dir = state.dir();
+    crate::device::save(&dir, &name).map_err(|_| "设备名保存失败".to_string())?;
+    if let Some(lan) = state.lan() {
+        lan.set_display_name(&name);
+    }
+    if state.has_hub() {
+        let new_name = osshare::onboard::rename(&dir, &name)
+            .await
+            .map_err(|e| onboard_msg("set_device_name", e))?;
+        tracing::info!("设备改名: {new_name}");
+        let dto = circle_status_of(&state).await;
+        let _ = handle.emit(crate::supervisor::EV_CIRCLE, &dto);
+    }
+    Ok(name)
 }
 
 /// 改设备显示名：PATCH intro-svc /v1/devices/me → 更新 config → 更新 Hub.cfg 内存值。
