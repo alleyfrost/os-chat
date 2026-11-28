@@ -44,9 +44,16 @@
 - 不存在才按平台采集 + 哈希后写入。
 - 回退链：文件 → 平台采集 → 随机。三条都只在首次写一次。
 
-实现落点：`crates/app/src/device.rs` 新增 `pub fn uid(dir: &Path) -> String`（与现有设备名 load/save 同模块，单测覆盖：稳定、持久、回退非空）。
+实现落点（**异步、一次性、缓存**，不能是随手 `device::uid(dir)` 同步函数）：
 
-> Android 读取：`platform`/`PlatformPlugin` 加 `@Command deviceUid()`，Kotlin 读 `ANDROID_ID`；Rust 侧走 `run_mobile_plugin_async`，拿不到回空串交给随机兜底。
+- `device` 模块提供 `pub async fn resolve_uid(handle: &AppHandle, dir: &Path) -> String`：
+  1. 文件 `device_uid` 存在 → 直接用；
+  2. 否 → 平台采集（Android 走 `platform::device_uid(handle).await`；桌面同步读）→ SHA-256 截断 → 写文件；
+  3. 平台也拿不到 → 随机 UUID 兜底 → 写文件。
+- Android 采集走 `PlatformPlugin` 的 `@Command deviceUid()`（Kotlin `Settings.Secure.ANDROID_ID`），Rust 侧 `run_mobile_plugin_async`——**完全复用 `platform::stage_for_send` 的范式**（cfg android 实现 + 桌面 stub 返回 None）。
+- **生命周期**：在 `supervisor::launch` **最顶部** `let uid = device::resolve_uid(&handle, &dir).await;` 一次解析，缓存进 `AppState` 新槽（`uid()` getter），此后 LAN 启动、osnet 装配、命令侧注册都读缓存值——任何深模块（osnet）都不碰 Android 插件。
+
+> 为什么必须是异步且集中：`ANDROID_ID` 只有插件能读，插件要 Activity/上下文；散落在 osnet/书上不可行。desktop 上这步近似零成本。
 
 ## 4. 圈子面改造（让 roster 带上 uid）
 
@@ -62,7 +69,7 @@
 ### 4.2 osshare::onboard（客户端注册）
 
 - `create(&dir, display_name, device_uid)` / `join(&dir, code, display_name, device_uid)` 增参；请求体带上。
-- `commands.rs` 的 `create_circle` / `join_circle` 传 `device::uid(&dir)`。
+- `commands.rs` 的 `create_circle` / `join_circle` 传 `state.uid()`（缓存值，不再现场解析）。
 - `osctl` 的 create/join 调用点同步改签名、传空串（旧行为：不并即可；osctl 非界面载体）。
 - `supervisor` / 其它 `onboard::create|join` 调用点一并核对签名。
 
@@ -82,8 +89,7 @@
 - `lan/proto.rs`：`Ping` / `Pong` 末尾加 `#[serde(default, skip_serializing_if = "Option::is_none")] uid: Option<String>`（与 `chost` 同一兼容口径：旧对端解成 `None`）。
 - `lan/discovery.rs`：
   - `Device` 加 `device_uid: Option<String>`。
-  - `Discovery` 持本机 uid（启动时由 `device::uid` 注入，非可变 cell——它不随入圈变化）。
-  - `ping_frame` / `pong` 填 `uid = Some(self.uid)`。
+  - `Discovery::start_for(...)` 增参 `uid: String`（launch 从 `AppState.uid()` 传入）；`ping_frame` / `pong` 填 `uid = Some(self.uid)`。
   - `upsert` 增 uid 参；「变化即上报」的多余条件从 `chost` 扩为 `chost || uid`（前端要拿到 uid 才能并）。
   - 监听臂解析 `uid` 落表。
 - `dto::LanPeerDto` 加 `pub device_uid: Option<String>`（→ `deviceUid`）；`lan_peer_dto` 映射。
@@ -152,3 +158,20 @@ for d in lan.devices:
 6. lan proto + discovery + dto（TDD）。
 7. 前端 `lanToCircle` 按 uid + 四条判据（TDD）。
 8. 门全量复量 + intro-svc 部署 + 三载体重编 + 真机三格。
+
+## 11. 自审发现（已知边界与风险）
+
+- **B1 seen 回填只做空→非空**：设备原本 uid 为空才补；已非空不覆盖。正常重装会重算出**同一硬件值**（文件只是缓存），不漂；把同一 data 目录整体拷到另一台机器会沿用旧 uid（身份跟随数据而非硬件）——接受，属罕见误用。
+- **B2 LAN 的 uid 是自报、可伪造**：信任级别等同今天的 `chost`。伪造只影响**显示合并**（把某节点并到别处/隐藏），**不影响发送路由**（发送仍按 hostname 解析）。LAN 威胁模型本就信任对端自报显示名，接受。
+- **B3 脏数据**：服务端若两条 peer 撞同一 uid（不应发生），前端取第一个；因不同设备 uid 天生不同，不影响 I2。
+- **B4 校验**：uid 入服务端前做 trim + 限长 64 + 只允许 `[A-Za-z0-9_-]`；非法视为空（不并，而非拒绝入圈）。
+
+## 12. 成本/收益与决策点（自审结论）
+
+必须诚实说明：**「两个 mac」的即时成因是旧载体不带 `chost`，换新桌面 `.app` 今天就一具**，与本次改造无关。本次改造的增量价值与成本：
+
+- 增量价值：合并键从「对面自报圈子名」升级为「设备唯一码」——(a) 不再依赖对面与本机同圈且同版本报键；(b) 设备退圈重入（`dev-N` 会变）后仍认得是同一台；(c) 与显示名/圈子名彻底解耦。
+- 成本：intro-svc 加列+迁移+**VPS 重部署**、osnet/PeerState 透传、LAN 帧、双端 DTO、Android 读 `ANDROID_ID` 插件、三载体重编。
+- **备选（更小）**：把现有每安装唯一码 `lan-<hex>`（已持久化）直接当 uid 注册进 roster —— 零 Android 插件、零硬件读取；同安装跨平面必并、异安装绝不并；代价是**重装即新身份**（旧节点离线残留）。硬件派生（本文主案）额外换来「重装后仍是同一台」。
+
+决策点：主案（硬件派生）还是备选（install 派生 `lan-<hex>`）？二者前端/服务端管线完全相同，仅 uid 的**来源**不同——实现时只差 `device::resolve_uid` 一个函数。建议：若你不强求「重装还是同一台」，走备选更稳（少一条 Android 插件链）。
