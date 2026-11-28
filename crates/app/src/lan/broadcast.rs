@@ -74,7 +74,10 @@ pub fn legs(port: u16) -> Vec<SocketAddr> {
     out
 }
 
-/// 真实接口枚举（唯一一处 FFI）。失败/无 IPv4 接口→空表，调用方只少几条定向腿，不影响主路。
+/// 真实接口枚举：Unix 系（含 Android/macOS）走 libc FFI；Windows 走 `if-addrs`
+/// （内部是 GetAdaptersAddresses，不引入 libc 那套 Unix 专有符号）。两路失败都回空表，
+/// 调用方只少几条定向腿，不影响主路。
+#[cfg(not(windows))]
 pub fn list_ifaces() -> Vec<Iface> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -115,6 +118,28 @@ fn cstr(p: *const libc::c_char) -> String {
         return String::new();
     }
     unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+/// Windows 接口枚举。广播地址由 `if-addrs` 按掩码算出（对应 Unix 那侧的
+/// `IFF_BROADCAST` 旗）；点对点/隧道口没有广播地址，`link_broadcast=false`，
+/// 与 Unix 路径的排除口径一致。
+#[cfg(windows)]
+pub fn list_ifaces() -> Vec<Iface> {
+    let mut out = Vec::new();
+    let Ok(list) = if_addrs::get_if_addrs() else {
+        return out;
+    };
+    for it in list {
+        if let if_addrs::IfAddr::V4(v4) = it.addr {
+            out.push(Iface {
+                name: it.name,
+                addr: v4.ip,
+                netmask: v4.netmask,
+                link_broadcast: v4.broadcast.is_some(),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
