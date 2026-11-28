@@ -90,9 +90,20 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           # android-37 只在预览通道里（本机 SDK 也是这么来的）；不加 --channel=3 会
           # 报 "Failed to find package 'platforms;android-37'"；实际包名是 android-37.0（本地 SDK 同款）。
-          "$SDKMANAGER" --channel=3 --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.0.12077973"
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          "$SDKMANAGER" --channel=3 --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+          # 镜像里自带多份 NDK，tauri-cli 会挑版本号最大的那份，所以这里不钉死版本，
+          # 而是把「它实际会用的那份」算出来，顺手给 bindgen 喂 sysroot——
+          # 否则 kcp-sys 的 bindgen 会去读宿主机 /usr/include，报
+          # 'bits/libc-header-start.h' file not found（2026-11-28 实测）。
+          NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          {
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "ANDROID_NDK_ROOT=$NDK"
+            echo "NDK_HOME=$NDK"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--sysroot=$SYSROOT"
+          } >> "$GITHUB_ENV"
 
       - uses: arduino/setup-protoc@v3
         with:
