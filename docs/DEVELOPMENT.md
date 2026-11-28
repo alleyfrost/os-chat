@@ -474,13 +474,15 @@ bash scripts/publish/public_snapshot.sh   # 导出 HEAD → 脱敏 → 追加一
 - 公开树排除：`docs/superpowers/`（台账、计划、真机日志）、`scripts/m1/deploy_vps.sh`、
   `scripts/m2/vps_e2e.sh`；脚本里另有一条隐私闸（真实 IP / `root@` / 个人账号一律红，
   默认服务地址只许留在 `crates/osshare/src/onboard.rs`）。
-- 标签 `v*` 触发 `.github/workflows/release.yml`：macOS 出 dmg，Ubuntu 出 aarch64 release APK，
-  汇总挂到该标签的 Release。Android 签名材料走 secrets（`OSCHAT_KEYSTORE_B64`、
-  `OSCHAT_KEYSTORE_PW`），公开树里只有 `keystore.properties` 的 `env:` 引用。
+- 标签 `v*` 触发 `.github/workflows/release.yml`：macOS 出 dmg，Windows 出 NSIS 安装包，
+  Ubuntu 出 aarch64 release APK，汇总挂到该标签的 Release。Android 签名材料走 secrets
+  （`OSCHAT_KEYSTORE_B64`、`OSCHAT_KEYSTORE_PW`），公开树里只有 `keystore.properties` 的
+  `env:` 引用；tauri 起 gradle 时不透传自定义 env，所以工作流会把真值临时写进那份文件（仅 runner 内）。
 
-应用内「检查更新」走 GitHub Releases API（`crates/app/src/update.rs`）：读
-`releases/latest`，与 `package_info().version` 段比较；只做**提示 + 打开下载页**，
-不做静默下载——签名自举（tauri-plugin-updater）等有了稳定签名链再谈。
+应用内「检查更新」（`crates/app/src/update.rs`）：主路径读 `github.com/<repo>/releases/latest`
+的 302 跳转拿 tag（不受 api.github.com 的 60 次/小时/IP 匿名配额影响），发布说明才补一刀 API，
+与 `package_info().version` 段比较；只做**提示 + 打开下载页**，不做静默下载——签名自举
+（tauri-plugin-updater）等有了稳定签名链再谈。
 
 版本号唯一书写点仍是 workspace 的 `workspace.package.version`；发版时改它，再打 `v<同号>` 标签。
 

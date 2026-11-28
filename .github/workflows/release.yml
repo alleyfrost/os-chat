@@ -1,7 +1,7 @@
 name: release
 
 # 触发方式：
-#   - push 一个 v* 标签（例如 v0.2.1）→ 构建 macOS dmg 与 Android APK，并挂到该标签的 Release 上；
+#   - push 一个 v* 标签（例如 v0.2.1）→ 构建 macOS dmg、Windows 安装包与 Android APK，并挂到该标签的 Release 上；
 #   - 手动 Run workflow → 只构建并留成 artifacts，方便先验证 CI 配方，不发版。
 on:
   push:
@@ -55,6 +55,49 @@ jobs:
         with:
           name: oschat-macos
           path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows 安装包
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/app/ui/package-lock.json
+
+      # 上游 easytier-proto 的 proto3 optional 要 protoc ≥ 3.15；runner 同样没预装。
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "27.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 前端构建
+        run: |
+          npm ci --prefix crates/app/ui
+          npm run build --prefix crates/app/ui
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: 安装 Tauri CLI
+        run: cargo install tauri-cli --version "^2.12" --locked
+
+      # NSIS 安装包比 MSI 省事：不需要 WiX、不需要额外签名配置，双击装、带卸载入口。
+      # Windows 上 WebView2 与 NSIS 由 tauri-cli 自己下载缓存，runner 什么都不用预装。
+      - name: 构建 NSIS 安装包
+        run: cd crates/app; cargo tauri build --features custom-protocol --bundles nsis
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oschat-windows
+          path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
   android:
@@ -167,7 +210,7 @@ jobs:
   release:
     name: 发布到 Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, android]
+    needs: [macos, android, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
