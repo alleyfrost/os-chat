@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
 import { ALL, timeline, progressOf, needsUpgrade, displayOf } from './state.js'
 import { formatSize, formatStamp, formatProgress } from './format.js'
 
@@ -75,9 +75,51 @@ async function cancelOut(row) {
   await store.cancel(row.id, row.target)
 }
 
+// M5e：切会话/来新消息时贴底。只在用户本来就在底部附近时才滚——正在上翻历史时不抢视口
+// （80px 阈值：接近底部的人多半还想跟新消息，已经翻上去的人多半在读旧消息）。
+const streamEl = ref(null)
+const stick = ref(true)
+function scrollToBottom() {
+  const el = streamEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+function onScroll() {
+  const el = streamEl.value
+  if (!el) return
+  stick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+}
+const lastKey = computed(() => (items.value.length ? items.value[items.value.length - 1].key : ''))
+// 切会话：这是「换一页」，必须从最新一条开始，所以无条件贴底并重置亲底位。
+watch(
+  () => state.active,
+  async () => {
+    stick.value = true
+    await nextTick()
+    scrollToBottom()
+  },
+)
+// 同一会话里来新消息/发出新消息：只在你本来就贴着底部时跟过去，上翻读历史时不抢视口。
+watch(lastKey, async () => {
+  await nextTick()
+  if (stick.value) scrollToBottom()
+})
+onMounted(async () => {
+  await nextTick()
+  scrollToBottom()
+})
+
+// M5e：文本气泡的复制。改走 host.copyText（与匹配码、虚 IP 同一条出口），失败给一句人话。
+async function copyText(row) {
+  const ok = await host.copyText(row.text)
+  store.setNoticeText(ok ? '文本已复制' : '没复制成：这台设备的剪贴板不可用')
+}
+
 // M4b-T2：气泡右键菜单。收件 → 删除/另存；出站 queued/failed → 取消/重试（failed）；出站 delivered → 删除。
 function onBubbleMenu(e, it) {
   const items = []
+  if (it.row.kind === 'text' && it.row.text) {
+    items.push({ label: '复制文本', action: () => copyText(it.row) })
+  }
   if (it.dir === 'in') {
     items.push({ label: '删除', danger: true, action: () => removeOne(it) })
     if (it.row.hasBlob) {
@@ -96,7 +138,7 @@ function onBubbleMenu(e, it) {
 </script>
 
 <template>
-  <div class="stream">
+  <div class="stream" ref="streamEl" @scroll="onScroll">
     <p v-if="items.length === 0" class="empty">还没有消息。发一条试试。</p>
 
     <div v-for="it in items" :key="it.key" class="bubble" :class="it.dir"

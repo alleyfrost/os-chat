@@ -166,6 +166,17 @@ body {
   user-select: text;
 }
 
+/* 匹配码在工具条上是按钮（点一下复制）：回到 chip 的体量，别继承 button 的 6×12 内边距。 */
+button.code {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+
+button.code:hover:not(:disabled) { border-color: rgba(125, 211, 192, 0.55); color: var(--accent); }
+
 .onboard {
   display: flex;
   align-items: center;
@@ -453,8 +464,7 @@ button.primary {
    流内首子项就是 .node-ball，所以缝点名加在它之后那三个流内成员上。 */
 .dev-node > .node-label,
 .dev-node > .node-rtt,
-.dev-node > .badge,
-.dev-node > .node-acts { margin-top: 5px; }
+.dev-node > .badge { margin-top: 5px; }
 
 .node-ball {
   width: 46px;
@@ -568,18 +578,7 @@ button.primary {
   80% { opacity: 1; transform: translateX(3px); }
 }
 
-/* LAN 节点的动作条：选中即浮出（互联/取消互联/邀请入圈）。 */
-.node-acts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-}
-
-/* 92px 的节点里「互联/取消互联」与「邀请入圈」两枚必然各占一行 ⇒ 只补行间距，主轴那 4px 从没渲染出来过
-   （口径第三条：居中的折行容器不写主轴 margin）。代价是整块比 gap 版在顶部多出 4px，节点列因此下移 4px。 */
-.node-acts > * { margin-top: 4px; }
-
-.node-acts button { padding: 2px 8px; font-size: 11px; border-radius: 8px; }
+/* LAN 节点的动作条已搬进抽屉头（scene 下那颗节点在抽屉打开时被 scrim 盖住，永远点不到）。 */
 
 /* —— 底部工具条 —— */
 .toolbar {
@@ -672,6 +671,9 @@ button.primary {
 }
 
 .overlay > * + * { margin-top: 10px; }
+
+/* 帮助浮层：段与段的缝交给 .overlay > * + * 的 10px，这里只收掉 UA 给段落的 1em 下边距。 */
+.overlay.help p { margin-bottom: 0; }
 
 .overlay header { display: flex; align-items: center; justify-content: space-between; }
 
@@ -779,6 +781,18 @@ button.primary {
 }
 
 .drawer-head .close { margin-left: auto; }
+
+/* LAN 抽屉的动作行：头部放不下的两枚按钮（互联 / 邀请入圈）独占一行。
+   横向缝用「后者左边」的 margin，绕开 CSS 下限红名单里的 flex gap。 */
+.drawer-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 12px 8px;
+}
+
+.drawer-acts > * + * { margin-left: 8px; }
+.drawer-acts .act { flex: 1; }
 
 .lan-tag { color: var(--accent); border-color: rgba(125, 211, 192, 0.4); flex: none; }
 
@@ -918,6 +932,10 @@ button.primary {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 离线目标仍可点（圈子 outbox 会排队补发），但压暗一档并在名字后写清「排队」。 */
+.share-targets .act.offline { opacity: 0.72; }
+.share-targets .queued-hint { color: var(--muted); font-size: 10px; }
 
 /* —— 会话流 —— */
 .stream {

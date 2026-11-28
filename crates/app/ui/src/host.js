@@ -3,7 +3,7 @@
 // 和 ipc.js 同一套纪律——本文件**不** import 任何东西，`open`/`save`/`onDragDropEvent` 由 main.js 注进来，
 // 于是它能在 node --test 里被假实现驱动（裁决 I）。组件只 inject('host')，永远碰不到 @tauri-apps/api。
 
-export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) {
+export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog, writeClipboard }) {
   return {
     // 附件：可以多选，交出去的是**一串本机字符串**而不是 File 对象——webview 不读内容，
     // 读的是 Rust 侧（Plan A 的 Job::file 流式算 sha256+size）。
@@ -39,6 +39,27 @@ export function makeHost({ openDialog, saveDialog, onDragDrop, confirmDialog }) 
         return null
       }
       return typeof p === 'string' && p.length > 0 ? p : null
+    },
+
+    // 剪贴板：匹配码、虚 IP、文本气泡共用这一条出口。
+    // 主路径是 webview 的 navigator.clipboard（点击是用户手势，WKWebView 里可用）；
+    // 测试或受限上下文经 writeClipboard 注入假实现——组件不直接碰 navigator，与 ipc 同一条纪律。
+    async copyText(text) {
+      const s = String(text ?? '')
+      if (!s) return false
+      try {
+        if (writeClipboard) {
+          await writeClipboard(s)
+          return true
+        }
+        if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(s)
+          return true
+        }
+      } catch (err) {
+        // 权限被拒 / 非安全上下文：落到「没复制成」，由调用方给一句人话。
+      }
+      return false
     },
 
     // 确认面板：删除/退圈/接受请求都是不可逆或跨设备动作，弹一次系统确认。

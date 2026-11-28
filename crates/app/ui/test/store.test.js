@@ -414,6 +414,14 @@ test('lanScan：扫描位先 true 后清、快照进位', async () => {
   assert.deepEqual(s.state.lan.devices.map((d) => d.hostname), ['lan-a', 'lan-b'])
 })
 
+test('lanScan 空结果：点位照样清，并给一句「没扫到设备」的下一步', async () => {
+  const { ipc } = fakeIpc({ lanScan: () => Promise.resolve([]) })
+  const s = createStore(ipc)
+  await s.lanScan()
+  assert.equal(s.state.lan.scanning, false)
+  assert.match(s.state.notice, /没扫到设备/)
+})
+
 test('lanScan 失败：扫描位照样清（失败也要停波纹），人话进 notice', async () => {
   const { ipc } = fakeIpc({ lanScan: () => Promise.reject('局域网服务没能起来（端口被占或权限受限），圈子功能不受影响；重启程序可再试') })
   const s = createStore(ipc)

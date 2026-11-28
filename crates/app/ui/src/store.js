@@ -415,6 +415,11 @@ export function createStore(ipc) {
       S.setLanScanning(state, true)
       const r = await attempt(() => ipc.lanScan())
       if (r.ok && r.value) S.setLanSnapshot(state, r.value)
+      // 空结果是「用户点了按钮却什么都没发生」里最常见的一种；只在这一条（人点的）路径上说一句，
+      // start() 里那次后台启动扫描仍静默（裁决 K：后台不弹错误框）。
+      if (r.ok && r.value && r.value.length === 0) {
+        S.setNotice(state, '没扫到设备：确认另一台也打开了 oschat、两台在同一 Wi-Fi 下，再点一次「扫描局域网」。')
+      }
       S.setLanScanning(state, false) // 失败也要清位：波纹不能因为一条命令失败就转个不停
       return r.ok
     },

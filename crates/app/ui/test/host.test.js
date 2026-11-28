@@ -127,3 +127,28 @@ test('confirm：按钮中文文案随 options 下传，缺省是「确定/取消
   await h.confirm('删除这条消息？')
   assert.deepEqual(seen[1], ['删除这条消息？', { okLabel: '确定', cancelLabel: '取消' }], '不传就是确定/取消，绝不漏给系统默认')
 })
+
+// M5e：匹配码 / 虚 IP / 文本气泡共用的剪贴板出口。三条纪律钉在这里——
+// ① 空串不发：调用点都在按钮上，点了「成熟文案」不该发生，但也绝不把空串写进系统剪贴板；
+// ② 有注入走注入：组件不直接碰 navigator，node --test 里能验成功/失败两条路径；
+// ③ 失败吞成 false：权限拒绝 / 非安全上下文是设备差异，由调用方决定说哪句人话，不在这里抛。
+test('copyText：空串直接 false，不碰写入口', async () => {
+  const seen = []
+  const h = makeHost({ writeClipboard: async (s) => { seen.push(s) } })
+  assert.equal(await h.copyText(''), false)
+  assert.equal(await h.copyText(null), false)
+  assert.deepEqual(seen, [])
+})
+
+test('copyText：注入成功回 true；抛错回 false，不把 rejection 漏给按钮', async () => {
+  const seen = []
+  const ok = makeHost({ writeClipboard: async (s) => { seen.push(s) } })
+  assert.equal(await ok.copyText('482913'), true)
+  assert.deepEqual(seen, ['482913'])
+  const bad = makeHost({ writeClipboard: async () => { throw new Error('denied') } })
+  assert.equal(await bad.copyText('482913'), false)
+})
+
+test('copyText：没有注入、环境也没有 navigator.clipboard 时回 false（不抛）', async () => {
+  assert.equal(await makeHost({}).copyText('x'), false)
+})

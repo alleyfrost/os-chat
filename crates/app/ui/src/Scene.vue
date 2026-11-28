@@ -35,6 +35,7 @@ function stageOver(e) {
 }
 
 const settings = ref(false)      // 齿轮：设备设置（设备名 / 自启 / 版本）
+const help = ref(false)          // 「?」：怎么用（三条通道 + 匹配码 + 关窗语义的一次性说明）
 const circlePanel = ref(false)   // 中心球：圈子面板（创建 / 加入 / 扫码 / 退圈 / 匹配码）
 const codeDraft = ref('')
 const busy = ref(false)
@@ -228,7 +229,11 @@ function onNodeMenu(e, n) {
     } else {
       // M4d（spec §2.5）：圈内对等可踢——非本机节点给「移出圈子」。成功不弹提示（回包刷新名单后
       // 该节点自己从环上消失就是反馈）；失败由 attempt 写 notice，这里不拼第二处文案。
-      items.push({ label: '移出圈子', danger: true, action: () => store.kickPeer(n.hostname) })
+      // 踢人跨设备且不可撤销，先弹一次确认；确认框没有「可撤回」，所以这是唯一一道闸。
+      items.push({ label: '移出圈子', danger: true, action: async () => {
+        if (!(await host.confirm(`把 ${n.label} 移出圈子？移除后对方不能再收发这个圈的消息。`, '移出', '取消'))) return
+        store.kickPeer(n.hostname)
+      } })
     }
   } else {
     items.push({ label: n.friend ? '取消互联' : '互联', disabled: busy, action: () => n.friend ? store.lanUnfriend(n.hostname) : store.lanInterconnect(n.hostname) })
@@ -236,8 +241,16 @@ function onNodeMenu(e, n) {
   }
   store.openContextMenu(e.clientX, e.clientY, items)
 }
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text) } catch (e) { /* 忽略：非安全上下文或无权限 */ }
+async function copyText(text, done = '') {
+  if (await host.copyText(text)) {
+    if (done) store.setNoticeText(done)
+    return true
+  }
+  store.setNoticeText('没复制成：这台设备的剪贴板不可用')
+  return false
+}
+async function copyCode() {
+  await copyText(state.circle.currentCode, '匹配码已复制')
 }
 
 const selfLabel = computed(() => {
@@ -367,12 +380,6 @@ watch(nodes, (list) => {
               <span class="node-label">{{ n.label }}</span>
               <span v-if="rttSubtitle(n.rttMs, n.online)" class="node-rtt">{{ rttSubtitle(n.rttMs, n.online) }}</span>
               <span v-if="n.unread > 0" class="badge">{{ n.unread }}</span>
-
-              <div v-if="n.source === 'lan' && state.active === n.key && state.activeSource === 'lan'" class="node-acts" @click.stop>
-                <button v-if="!n.friend" :disabled="busy" @click="store.lanInterconnect(n.hostname)">互联</button>
-                <button v-else :disabled="busy" @click="store.lanUnfriend(n.hostname)">取消互联</button>
-                <button :disabled="busy" @click="store.lanInvite(n.hostname)">邀请入圈</button>
-              </div>
             </div>
           </div>
         </div>
@@ -413,9 +420,9 @@ watch(nodes, (list) => {
         <span class="meta">
           <span class="dot" :class="{ on: state.circle.ready }"></span>
           <span>{{ state.circle.networkName }}</span>
-          <span>在线 {{ online }}/{{ state.peers.length }}</span>
+          <span :title="`共 ${state.peers.length} 台设备`">{{ online }} 台在线</span>
           <span v-if="totalUnread > 0" class="badge">{{ totalUnread }}</span>
-          <span v-if="state.circle.currentCode" class="code">{{ state.circle.currentCode }}</span>
+          <button v-if="state.circle.currentCode" class="code" type="button" title="点击复制匹配码" @click="copyCode">{{ state.circle.currentCode }}</button>
         </span>
       </template>
       <div class="dragfill" data-tauri-drag-region></div>
@@ -425,6 +432,9 @@ watch(nodes, (list) => {
       </button>
       <!-- M4b-T3：齿轮入口——与核心球同一条 settings 浮层，但位置在底栏右端更直觉。
            核心球保留点击开浮层（它是状态指示兼入口，两个入口指向同一个浮层不冲突）。 -->
+      <!-- M5e：帮助入口。径向界面没有文字导航，六个概念（圈子/局域网/互联/邀请/匹配码/扫描）
+           全靠这一页解释；不占场景几何，窄屏也和齿轮一起折行。 -->
+      <button class="gear" @click="help = !help" :class="{ active: help }" title="怎么用" aria-label="怎么用">?</button>
       <button class="gear" @click="settings = !settings" :class="{ active: settings }" title="设置" aria-label="设置">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
@@ -444,13 +454,15 @@ watch(nodes, (list) => {
 
       <template v-if="!state.circle.joined">
         <p class="muted">创建自己的圈子，或凭另一台设备给的 6 位匹配码 / 二维码加入。设备名在「设置」里改（当前：{{ selfLabel }}）。</p>
+        <p class="muted">同一个 Wi-Fi 下也能直接传，不必建圈子：在另一台上打开 oschat，点底部「扫描局域网」，再点它。</p>
         <button class="primary" :disabled="busy" @click="create">创建圈子</button>
         <div class="join-row">
           <input v-model="codeDraft" class="code-input" placeholder="6 位匹配码" :disabled="busy" @keyup.enter="join" />
           <button :disabled="busy || !codeDraft.trim()" @click="join">加入圈子</button>
         </div>
-        <!-- 扫码加入：手机拉起相机扫另一台设备的二维码；桌面无相机（命令走 stub，点了会提示没扫到）。 -->
-        <button :disabled="busy" @click="scanJoin">扫码加入</button>
+        <!-- 扫码加入：只有 Android 有相机（Kotlin 那条扫码命令）；桌面没有相机，命令是 stub，
+             点了只会说「没扫到」——所以按钮按平台出现，不让桌面用户点一个注定失败的入口。 -->
+        <button v-if="state.circle.platform === 'android'" :disabled="busy" @click="scanJoin">扫码加入</button>
       </template>
 
       <template v-else>
@@ -463,6 +475,7 @@ watch(nodes, (list) => {
           <span class="muted">匹配码</span>
           <span class="code-row">
             <span class="code">{{ state.circle.currentCode }}</span>
+            <button class="act" :disabled="busy" @click="copyCode">复制</button>
             <button class="act" :disabled="busy" @click="refreshCode">刷新匹配码</button>
           </span>
         </div>
@@ -471,13 +484,36 @@ watch(nodes, (list) => {
           <div v-html="qrSvg" style="background:#fff;border-radius:10px;padding:12px;line-height:0"></div>
         </div>
         <p v-if="qrSvg" class="muted" style="text-align:center">让要加入的设备扫这个码即可入圈。</p>
-        <p class="muted">局域网设备不在圈子里也能直传：点外圈的设备开面板，那里有「互联」和「邀请入圈」。</p>
+        <p class="muted">局域网设备不在圈子里也能直传：点外圈设备打开面板，头部有「互联」和「邀请入圈」。</p>
         <button class="act leave" :disabled="busy" @click="leave">退出圈子</button>
       </template>
 
       <p v-if="state.circle.errorCopy" class="status">{{ state.circle.errorCopy }}</p>
       <!-- F-4（spec §9）：局域网降级人话在圈状态卡片的常驻一行——circle_status.lanError 单源。 -->
       <p v-if="state.circle.lanError" class="status">{{ state.circle.lanError }}</p>
+    </div>
+
+    <!-- 怎么用（「?」打开）：把界面上没有文字的六个概念讲一遍，按「同网络 / 跨网络 / 门钥匙 / 关窗」分组。
+         文案只说产品事实，不写平台分支——平台差异由按钮出现与否表达（如扫码只在 Android 出现）。 -->
+    <div v-if="help" class="scrim" @click="help = false"></div>
+    <div v-if="help" class="overlay panel help">
+      <header>
+        <span class="brand">怎么用</span>
+        <button class="act" @click="help = false">收起</button>
+      </header>
+
+      <p class="muted">同一 Wi-Fi 下（局域网直传）</p>
+      <p>两台设备都打开 oschat，在其中一台上点底部的「扫描局域网」。另一台会出现在外圈——点它、打开会话，就能发消息和文件。对方会先看到确认，同意后才收。</p>
+      <p>想让它常驻内圈，在会话里点「互联」；之后不用每次扫描都重新找。点「邀请入圈」会把这台设备拉进同一个圈子。</p>
+
+      <p class="muted">不在同一网络（圈子）</p>
+      <p>一台点中间的状态球 →「创建圈子」，得到 6 位匹配码或二维码；另一台输入同一串码即可加入。圈里的设备即使暂时离线，发出去的消息也会排队，等它上线再送。</p>
+
+      <p class="muted">匹配码</p>
+      <p>匹配码是这个圈子的门钥匙。点工具栏或圈子面板里的码可复制给别人；退出圈子后，这台设备就收不到该圈的消息了。</p>
+
+      <p class="muted">关窗口不等于退出</p>
+      <p>桌面版关窗只是收进菜单栏/托盘，消息照常收；要完全退出，用托盘菜单里的「退出」。</p>
     </div>
 
     <!-- 设置浮层（齿轮打开）：设备名（持久、独立于圈子）/ 开机自启 / 版本。与创建/加入等圈子动作分开。
@@ -507,6 +543,10 @@ watch(nodes, (list) => {
 
       <!-- M4o：产品号单源（start() 那一发 app_version 回的是 Rust 的 PackageInfo）；读不到就整行不出现。 -->
       <div v-if="state.appVersion" class="kv"><span class="muted">版本</span><span>{{ state.appVersion }}</span></div>
+
+      <!-- 关窗行为的说明来自 Rust：CloseRequested 里 hide 而不退出（lib.rs + desktop::hides_on_close）。
+           不说这一句，第一次点 ✕ 的人以为程序没退干净、第二次点的人以为它还在跑却没入口。 -->
+      <p v-if="canAutostart" class="muted">关窗口只是收进菜单栏/托盘，消息照常收；要完全退出，用托盘菜单里的「退出」。</p>
     </div>
   </section>
 </template>

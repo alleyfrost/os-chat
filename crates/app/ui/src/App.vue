@@ -1,6 +1,6 @@
 <script setup>
 // M5 骨架：径向场景是主视图，会话是滑入抽屉。顶栏搬进了 Scene（中心浮层 + 底部工具条）。
-import { computed, inject, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { drawerTitleWithRtt, topBanner, mergedLan } from './state.js'
 import Scene from './Scene.vue'
 import Conversation from './Conversation.vue'
@@ -56,6 +56,34 @@ const switchOptions = computed(() => {
 function switchTo(hostname) {
   const opt = switchOptions.value.find((o) => o.hostname === hostname)
   if (opt) store.selectPeer(opt.hostname, opt.source)
+}
+
+// M5e：局域网动作（互联/取消互联/邀请入圈）从「节点上浮出的动作条」搬进抽屉。
+// 原因：那条动作条要求 state.active===n.key，而抽屉打开时 scrim 整屏盖在它的 z 下面——永远点不到；
+// 右键菜单在触屏上又不可靠。抽屉头与「打开会话」是同一次点击的结果，这里放动作才真的可达。
+const activeLan = computed(() => {
+  if (state.activeSource !== 'lan') return null
+  return state.lan.devices.find((d) => d.hostname === state.active) || null
+})
+const lanBusy = ref(false)
+async function toggleFriend(d) {
+  if (lanBusy.value) return
+  lanBusy.value = true
+  try {
+    if (d.friend) await store.lanUnfriend(d.hostname)
+    else await store.lanInterconnect(d.hostname)
+  } finally {
+    lanBusy.value = false
+  }
+}
+async function inviteLan(d) {
+  if (lanBusy.value) return
+  lanBusy.value = true
+  try {
+    await store.lanInvite(d.hostname)
+  } finally {
+    lanBusy.value = false
+  }
 }
 
 // 确认门的串行队列：一次只弹一个系统 confirm。
@@ -130,6 +158,12 @@ watch(
         <span v-if="state.activeSource === 'lan'" class="chip lan-tag">局域网直连</span>
         <button class="act close" @click="store.closePanel()">关闭</button>
       </header>
+      <!-- LAN 的两个动作：独立一行放在头下，而不是塞进头部——窄屏 88vw 的头部已有
+           下拉(55%) + chip + 关闭，再塞两枚按钮会横向挤爆。 -->
+      <div v-if="activeLan" class="drawer-acts">
+        <button class="act" :disabled="lanBusy" @click="toggleFriend(activeLan)">{{ activeLan.friend ? '取消互联' : '互联' }}</button>
+        <button class="act" :disabled="lanBusy" @click="inviteLan(activeLan)">邀请入圈</button>
+      </div>
       <main class="panel drawer-body"><Conversation /></main>
       <footer class="panel drawer-foot"><Composer /></footer>
     </aside>
