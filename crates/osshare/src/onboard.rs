@@ -35,12 +35,33 @@ struct CreateReq<'a> {
     secret: &'a str,
     display_name: &'a str,
     platform: &'a str,
+    device_uid: &'a str,
 }
 
 #[derive(Serialize)]
 struct RedeemReq<'a> {
     display_name: &'a str,
     platform: &'a str,
+    device_uid: &'a str,
+}
+
+#[cfg(test)]
+mod uid_wire_tests {
+    use super::*;
+
+    #[test]
+    fn create_and_redeem_requests_include_device_uid() {
+        let c = CreateReq {
+            network_name: "n",
+            secret: "s",
+            display_name: "d",
+            platform: "x",
+            device_uid: "uid-x",
+        };
+        assert_eq!(serde_json::to_value(&c).unwrap()["device_uid"], "uid-x");
+        let r = RedeemReq { display_name: "d", platform: "x", device_uid: "uid-y" };
+        assert_eq!(serde_json::to_value(&r).unwrap()["device_uid"], "uid-y");
+    }
 }
 
 #[derive(Deserialize)]
@@ -206,11 +227,19 @@ pub fn http_client() -> Result<reqwest::Client> {
 
 /// base = `intro_base()`（env 或生产默认）。
 pub async fn create(dir: &Path, display_name: &str) -> Result<Created> {
-    create_at(&intro_base(), dir, display_name).await
+    create_uid(dir, display_name, "").await
+}
+
+pub async fn create_uid(dir: &Path, display_name: &str, device_uid: &str) -> Result<Created> {
+    create_at_uid(&intro_base(), dir, display_name, device_uid).await
+}
+
+pub async fn create_at(base: &str, dir: &Path, display_name: &str) -> Result<Created> {
+    create_at_uid(base, dir, display_name, "").await
 }
 
 /// 创建圈子：本地生成 network_name/secret → POST → 落盘 → 回首张匹配码。
-pub async fn create_at(base: &str, dir: &Path, display_name: &str) -> Result<Created> {
+pub async fn create_at_uid(base: &str, dir: &Path, display_name: &str, device_uid: &str) -> Result<Created> {
     // F-4 的 create 半边（与 join_at 同一条规矩）：目录建不出来就在 POST 之前停手。
     // 这里烧掉的不是一次性匹配码，而是服务端那个 `network_name`（唯一约束）加上已经签发的
     // device_token——落盘一失败本机就再也认不出它，重试只会换个随机名再造一个孤儿。
@@ -226,6 +255,7 @@ pub async fn create_at(base: &str, dir: &Path, display_name: &str) -> Result<Cre
             secret: &secret,
             display_name,
             platform,
+            device_uid,
         })
         .send()
         .await
@@ -258,11 +288,19 @@ pub async fn create_at(base: &str, dir: &Path, display_name: &str) -> Result<Cre
 }
 
 pub async fn join(dir: &Path, code: &str, display_name: &str) -> Result<SavedConfig> {
-    join_at(&intro_base(), dir, code, display_name).await
+    join_uid(dir, code, display_name, "").await
+}
+
+pub async fn join_uid(dir: &Path, code: &str, display_name: &str, device_uid: &str) -> Result<SavedConfig> {
+    join_at_uid(&intro_base(), dir, code, display_name, device_uid).await
+}
+
+pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> Result<SavedConfig> {
+    join_at_uid(base, dir, code, display_name, "").await
 }
 
 /// 用匹配码入网：先验本地、redeem → 落盘 → 回凭证（契约行 `joined as <host> <ipv4>` 由调用方打）。
-pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> Result<SavedConfig> {
+pub async fn join_at_uid(base: &str, dir: &Path, code: &str, display_name: &str, device_uid: &str) -> Result<SavedConfig> {
     // M4j-T2：形态判据排在最前——先于目录预检、更先于 redeem（理由见 `code_shape_ok`）。
     if !code_shape_ok(code) {
         return Err(anyhow!(BAD_CODE_COPY));
@@ -274,7 +312,7 @@ pub async fn join_at(base: &str, dir: &Path, code: &str, display_name: &str) -> 
     let platform = std::env::consts::OS;
     let resp = client
         .post(format!("{base}/v1/circles/{code}/redeem"))
-        .json(&RedeemReq { display_name, platform })
+        .json(&RedeemReq { display_name, platform, device_uid })
         .send()
         .await
         .map_err(|_| transport_error())?;
