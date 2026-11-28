@@ -137,7 +137,7 @@ assert_bundle_shape() {
   BID=$(get_key CFBundleIdentifier)
   test -n "$BID" || { echo "$tag Info.plist 里没有 CFBundleIdentifier——通知归属与自启的 LaunchAgent 标签都从它取"; exit 1; }
   test "$BID" = "com.oschat.app" \
-    || { echo "$tag CFBundleIdentifier 不是 com.oschat.app（当下 $BID）——identifier 一变，已注册自启的机器指向的就是旧包名"; exit 1; }
+    || { echo "$tag CFBundleIdentifier 不是 com.oschat.app（当下 ${BID}）——identifier 一变，已注册自启的机器指向的就是旧包名"; exit 1; }
   BEXE=$(get_key CFBundleExecutable)
   test -n "$BEXE" || { echo "$tag Info.plist 里没有 CFBundleExecutable——LaunchServices 按它找可执行文件，缺了双击起不来"; exit 1; }
   test "$BEXE" = "oschat" \
@@ -145,7 +145,7 @@ assert_bundle_shape() {
   BICON=$(get_key CFBundleIconFile)
   test -n "$BICON" || { echo "$tag Info.plist 里没有 CFBundleIconFile——Dock 与访达拿不到图标"; exit 1; }
   test -f "$APP/Contents/Resources/$BICON" \
-    || { echo "$tag CFBundleIconFile 指到 $BICON，但 Contents/Resources 里没有这个文件（图标是个空位）"; exit 1; }
+    || { echo "$tag CFBundleIconFile 指到 ${BICON}，但 Contents/Resources 里没有这个文件（图标是个空位）"; exit 1; }
   # —— M4h §5.4 的两格：声明面（scheme / 文档类型）从产物里读回 ——
   # 数组与字典不能用 `-extract … raw`，取整棵子树为 JSON 再在里面数那两个字。
   # grep -c 而不是 grep -q：同下面 /index.html 那条的理由（SIGPIPE 在 pipefail 下是假红）。
@@ -154,13 +154,13 @@ assert_bundle_shape() {
     || { echo "$tag 产物 plist 里没有 CFBundleURLTypes——oschat:// 深链没落进 .app（crates/app/Info.plist 没被 tauri-cli 合并？M4h §2.3 那条路径只在 macOS 构建里走）"; exit 1; }
   SCHEME_HITS=$(printf '%s' "$URL_TYPES" | grep -cF '"oschat"' || true)
   test "$SCHEME_HITS" -gt 0 \
-    || { echo "$tag CFBundleURLTypes 里没有 oschat 这个 scheme（当下 $URL_TYPES）——LaunchServices 收到 oschat:// 不会投给这个 .app；离线判据 ⑭ 判的是源 plist 与 desktop::INTAKE_SCHEME 逐字同，这一格判的是它有没有落进产物"; exit 1; }
+    || { echo "$tag CFBundleURLTypes 里没有 oschat 这个 scheme（当下 ${URL_TYPES}）——LaunchServices 收到 oschat:// 不会投给这个 .app；离线判据 ⑭ 判的是源 plist 与 desktop::INTAKE_SCHEME 逐字同，这一格判的是它有没有落进产物"; exit 1; }
   DOC_TYPES=$(plutil -extract CFBundleDocumentTypes json -o - "$PLIST" 2>/dev/null || true)
   test -n "$DOC_TYPES" \
     || { echo "$tag 产物 plist 里没有 CFBundleDocumentTypes——Finder「打开方式」与拖到 Dock 都不会列出 oschat（M4h §3.3 那一条 dict 没合并进来）"; exit 1; }
   RANK_HITS=$(printf '%s' "$DOC_TYPES" | grep -cF '"Alternate"' || true)
   test "$RANK_HITS" -gt 0 \
-    || { echo "$tag CFBundleDocumentTypes 里没有 LSHandlerRank=Alternate（当下 $DOC_TYPES）——写成 Owner 会让 LaunchServices 把 oschat 报成这类文件的默认编辑器，而它只是「发给另一台设备」的一个出口"; exit 1; }
+    || { echo "$tag CFBundleDocumentTypes 里没有 LSHandlerRank=Alternate（当下 ${DOC_TYPES}）——写成 Owner 会让 LaunchServices 把 oschat 报成这类文件的默认编辑器，而它只是「发给另一台设备」的一个出口"; exit 1; }
   # 内嵌前端命中 /index.html：spec §8.2 那句写的是「Resources 里」，实测**不在 Resources 里**——
   # Contents/Resources 只有 icon.icns，custom-protocol 把 dist 编进的是 Mach-O。
   # 所以这一条判的是二进制那份字节，口径同 M3c 的 apk_payload_checks.sh（它判的是包里那份 libapp.so）。
@@ -201,12 +201,12 @@ assert_bundle_shape() {
     || { echo "$tag 从产物上读不到签名标识符（codesign 当下读数：${CS_INFO:-空}）——这份 Mach-O 没签名或 codesign 不可用，通知归属无从判断"; exit 1; }
   case "$CS_INFO" in
     *linker-signed*)
-      echo "$tag 产物上只有链接器那枚 adhoc 戳（Identifier=$CS_ID）——tauri 的整包 codesign 没跑：crates/app/tauri.conf.json 的 bundle.macOS.signingIdentity 空了或被删了。这一发单独指出来，是因为它和「签了但标错了名」是两种错法，修法不同"
+      echo "$tag 产物上只有链接器那枚 adhoc 戳（Identifier=${CS_ID}）——tauri 的整包 codesign 没跑：crates/app/tauri.conf.json 的 bundle.macOS.signingIdentity 空了或被删了。这一发单独指出来，是因为它和「签了但标错了名」是两种错法，修法不同"
       exit 1;;
   esac
   test "$CS_ID" = "$BID" \
-    || { echo "$tag 签名标识符是 $CS_ID，不等于 plist 里的 $BID——daemon 按签名标识符认归属，对不上时授权请求被当成替别的 bundle 申请，回的是「缺私有 entitlement」而不是「有人点了否」（台账 §26.9）"; exit 1; }
-  echo "$tag 全绿：$BIN 可执行、identifier=$BID、CFBundleExecutable=$BEXE、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次、UserNotifications.framework 命中 $UN_HITS 次、授权文案命中 $AUTH_HITS 次、签名标识符 $CS_ID"
+    || { echo "$tag 签名标识符是 ${CS_ID}，不等于 plist 里的 $BID——daemon 按签名标识符认归属，对不上时授权请求被当成替别的 bundle 申请，回的是「缺私有 entitlement」而不是「有人点了否」（台账 §26.9）"; exit 1; }
+  echo "$tag 全绿：$BIN 可执行、identifier=${BID}、CFBundleExecutable=${BEXE}、图标 $BICON 在位、scheme oschat 命中 $SCHEME_HITS 次、文档类型 Alternate 命中 $RANK_HITS 次、内嵌 assets 命中 $HITS 次、UserNotifications.framework 命中 $UN_HITS 次、授权文案命中 $AUTH_HITS 次、签名标识符 $CS_ID"
 }
 assert_bundle_shape ⑤
 
@@ -217,7 +217,7 @@ echo "dmg 那一腿（app+dmg 同点、CI=true 跳过 Finder 排版；失败不�
 if (cd crates/app && CI=true cargo tauri bundle --features custom-protocol --bundles app,dmg > /tmp/m4g-dmg.log 2>&1); then
   assert_bundle_shape ⑥   # dmg 腿重产了 .app，所以对收尾的产物复量一遍 ⑤ 的全部断言（含 M4h 那两格）
   DMG=$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | sort | head -1 || true)
-  if [ -n "$DMG" ]; then echo "dmg 体积：$(du -sh "$DMG" | cut -f1)（$DMG）"
+  if [ -n "$DMG" ]; then echo "dmg 体积：$(du -sh "$DMG" | cut -f1)（${DMG}）"
   else echo "dmg 那一步说成功，但 bundle/dmg 下没有 .dmg——把 find 读数抄进归档："; find target/release/bundle -name '*.dmg'; fi
 else
   echo "本轮 dmg 没产出（环境格，不是产物判据）。bundle_dmg.sh 的尾部读数："

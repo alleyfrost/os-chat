@@ -24,7 +24,7 @@ assert_carrier_fingerprint() {
   # LC_ALL=C：不按 locale 断字符，按字节找那串 UTF-8。
   anchor=$(LC_ALL=C grep -aFc "$FP_ANCHOR" "$bin" 2>/dev/null || true)
   batch=$(LC_ALL=C grep -aFc "$FP_BATCH" "$bin" 2>/dev/null || true)
-  echo "$tag 载体指纹：锚点「$FP_ANCHOR」=$anchor 本批「$FP_BATCH」=$batch"
+  echo "$tag 载体指纹：锚点「${FP_ANCHOR}」=$anchor 本批「${FP_BATCH}」=$batch"
   test "${anchor:-0}" -gt 0 || {
     echo "$tag 连锚点文案都取不到（$bin）——这是**取面失败**，不能读成「载体旧」：
       要么这条路径不是真载体，要么 grep 的字节面在这份产物上不通（换探针，别改判据）"; exit 1; }

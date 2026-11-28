@@ -58,10 +58,10 @@ fi
 for NAME in "$@"; do
   HITS=$(grep -cF -- "$NAME" "$LOG" || true)
   if [ "${HITS:-0}" -eq 0 ]; then
-    echo "② 红：固定事件名「$NAME」在日志里 0 命中——没有正对照，①那个 0 只能读成「那一发没跑过」"
+    echo "② 红：固定事件名「${NAME}」在日志里 0 命中——没有正对照，①那个 0 只能读成「那一发没跑过」"
     fail=1
   else
-    echo "② 固定事件名「$NAME」命中 $HITS 次（这一发确实过了交付门）"
+    echo "② 固定事件名「${NAME}」命中 $HITS 次（这一发确实过了交付门）"
   fi
 done
 
