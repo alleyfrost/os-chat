@@ -336,10 +336,25 @@ async function leave() {
   busy.value = false
 }
 
+// Android BACK 的 Scene 半边：store.systemBack 先问这里，把场景自己的浮层收掉。
+// 抽屉在最上层（z10），先由 store 收；这里处理同层里「后开的先收」。
+function onSceneBack() {
+  if (circlePanel.value) { circlePanel.value = false; return true }
+  if (settings.value) { settings.value = false; return true }
+  if (help.value) { help.value = false; return true }
+  return false
+}
+
 // M4c-T3：键盘导航挂全局——输入框（Composer/设置）自己接 keydown，这里只在没输入在写时跑。
 // 列表变动时把越界焦点拉回 -1：节点从 3 变 2 时 focusedIndex=2 不再有效，watch 兜成 -1。
-onMounted(() => { window.addEventListener('keydown', onKeydown) })
-onBeforeUnmount(() => { window.removeEventListener('keydown', onKeydown) })
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  window.__oschatBackScene = onSceneBack
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  if (window.__oschatBackScene === onSceneBack) delete window.__oschatBackScene
+})
 watch(nodes, (list) => {
   if (focusedIndex.value >= list.length) focusedIndex.value = -1
 })

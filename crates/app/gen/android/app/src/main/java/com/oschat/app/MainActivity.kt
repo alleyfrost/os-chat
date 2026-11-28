@@ -1,9 +1,18 @@
 package com.oschat.app
 
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
+  // 手边留一份 WebView 引用：只用来在 BACK 时问一句「界面吃不吃这一下」。
+  // WryActivity 的 mWebView 是 private，`onWebViewCreate` 是它留下的唯一公开挂点。
+  private var webView: WebView? = null
+
+  override fun onWebViewCreate(webView: WebView) {
+    this.webView = webView
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
@@ -32,7 +41,22 @@ class MainActivity : TauriActivity() {
   // 那一支没有 BACK 这一格可控；修它要等上游 tao patch。manifest 已带
   // `configChanges=orientation|...|uiMode` ⇒ 不重挡转屏 destroy；`launchMode=singleTask`
   // ⇒ 不会有第二个 MainActivity 实例。
+  //
+  // 2026-11-28：BACK 现在先问界面。此前一律 moveTaskToBack——抽屉/浮层开着时按返回，
+  // 整个 App 一起退到后台，用户得再切回来才能继续刚才的事。改成先 evaluate
+  // `window.__oschatBack()`（main.js 注入，store.systemBack 逐层收：右键菜单→抽屉→
+  // 场景浮层→邀请→分享面板）：返回 true 说明界面自己吃掉了，不退后台；
+  // 否则维持原行为 moveTaskToBack。JS 桥还没就绪（冷启动）或抛错都按 false 处理。
   override fun onBackPressed() {
-    moveTaskToBack(true)
+    val w = webView
+    if (w == null) {
+      moveTaskToBack(true)
+      return
+    }
+    w.evaluateJavascript(
+      "(function(){try{return window.__oschatBack && window.__oschatBack() === true}catch(e){return false}})()"
+    ) { result ->
+      if (result != "true") moveTaskToBack(true)
+    }
   }
 }

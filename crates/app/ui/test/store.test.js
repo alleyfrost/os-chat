@@ -333,6 +333,21 @@ test('closePanel 回 null：会话流不是「全部设备视图」，是关掉�
   assert.equal(s.state.active, null)
 })
 
+test('systemBack：先关抽屉/菜单，收完了才回 false（Android BACK 的 JS 半边）', async () => {
+  const { ipc } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(s.systemBack(), false, '什么都没开：不拦，Kotlin 照旧退后台')
+  s.selectPeer('dev-2', 'circle')
+  s.openContextMenu(10, 10, [{ label: 'x', action: () => {} }])
+  assert.equal(s.systemBack(), true, '右键菜单先收')
+  assert.equal(s.state.contextMenu, null)
+  assert.equal(s.state.active, 'dev-2', '菜单收掉，抽屉还在')
+  assert.equal(s.systemBack(), true, '这一下才关抽屉')
+  assert.equal(s.state.active, null)
+  assert.equal(s.systemBack(), false)
+})
+
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 // M4l：进入会话的自动标读从「每行一发 IPC」改成「每台设备一发」。
@@ -519,6 +534,38 @@ test('局域网直发文本失败：directs 卡片转 failed 带 errorCopy，not
   assert.equal(s.state.notice, '对方未在时限内确认接收', 'notice 恰为这一句：updateDirect 不许再拼第二处（裁决 3）')
   assert.equal(s.state.fx['lan-a'].kind, 'fail', '发送失败即目标节点 fail 脉冲（U40）')
   assert.equal(s.state.fx['__self'].kind, 'ripple', '按下发送就从中心球起一次波纹')
+})
+
+test('局域网直发不可达：先排队不画红；设备上线后自动补发，卡片转 sent', async () => {
+  let online = false
+  const { ipc, handlers } = fakeIpc({
+    lanSendText: () =>
+      online
+        ? Promise.resolve(null)
+        : Promise.reject('对方设备当前不可达（离线或局域网端口被拦），请让对方保持程序打开后重试'),
+  })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(await s.lanSendText('lan-a', 'hi'), false, '这一发没有立刻成功')
+  const d = s.state.directs[0]
+  assert.equal(d.state, 'queued', '不可达 = 挂起（重发一遍还有机会），不是 failed')
+  assert.match(d.errorCopy, /排队/, '卡片上写清「它上线后自动重发」')
+  assert.equal(s.state.fx['lan-a'], undefined, '排队不是失败：目标节点不画红脉冲')
+
+  online = true
+  handlers[EV_LAN](LANPEER('lan-a')) // 上线事件：补发只认这一个真相
+  await tick()
+  await tick()
+  assert.equal(s.state.directs[0].state, 'sent', '同一张卡片就地转绿，不新开一行')
+  assert.equal(s.state.notice, '在线的排队消息已补发', '补发成功给一句「刚才发生了什么」')
+})
+
+test('局域网直发被拒绝：不排队，直接 failed（重发是骚扰）', async () => {
+  const { ipc } = fakeIpc({ lanSendText: () => Promise.reject('对方拒绝接收，或在确认等待里超时') })
+  const s = createStore(ipc)
+  await s.start()
+  assert.equal(await s.lanSendText('lan-a', 'hi'), false)
+  assert.equal(s.state.directs[0].state, 'failed')
 })
 
 test('局域网直发成功：卡片转 sent，两次发送是两个 id（seq 递增，directs 不合并同行）', async () => {

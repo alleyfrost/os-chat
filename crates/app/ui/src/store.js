@@ -35,7 +35,11 @@ export function createStore(ipc) {
     // 装配每轮收口都重推同形 DTO，applyCircle 是覆盖合并，重复推送无害。
     [EV_CIRCLE, (p) => S.applyCircle(state, p)],
     // —— M5 局域网三路。EV_LAN 不动 fx：心跳类快照帧太密，把每帧都当「新消息」闪一遍就是频闪灯。
-    [EV_LAN, (p) => S.upsertLanDevice(state, p)],
+    [EV_LAN, (p) => {
+      S.upsertLanDevice(state, p)
+      // 排队的直发只认「这台设备现在在线」：上线事件到了才拨，免得对着离线设备反复重拨。
+      if (p && p.online) void flushLanQueue()
+    }],
     [EV_LAN_PENDING, (p) => S.pushPending(state, p)],
     [EV_LAN_INVITE, (p) => S.setInvite(state, p)],
     // M4d：被踢专用通道（payload = 裸 network_name）。落 kicked 而非 notice——后端主动通知与
@@ -128,6 +132,7 @@ export function createStore(ipc) {
     if (inbox) S.setInbox(state, inbox)
     if (outbox) S.setOutbox(state, outbox)
     if (lanSnap) S.setLanSnapshot(state, lanSnap)
+    if (lanSnap) void flushLanQueue()
   }
 
   // F-1（spec §4.1 规则 1 + §8.2「点扫描/启动」同一格）：启动扫描由前端发起。
@@ -140,6 +145,7 @@ export function createStore(ipc) {
     try {
       const snap = await ipc.lanScan()
       if (snap) S.setLanSnapshot(state, snap)
+      void flushLanQueue() // 首扫也是「设备可能刚上线」的真相源
     } catch {
       // 静默：这一条是后台路径，用户没按任何东西（裁决 K）
     }
@@ -155,6 +161,7 @@ export function createStore(ipc) {
     try {
       const snap = await ipc.lanScan()
       if (snap) S.setLanSnapshot(state, snap)
+      void flushLanQueue()
     } catch {
       // 静默：后台路径（裁决 K）
     } finally {
@@ -277,6 +284,52 @@ export function createStore(ipc) {
   // 若 id 撞车，updateDirect 会把两条都改掉。
   let directSeq = 0
 
+  // —— 局域网直发的排队（只有这一层，且只在内存里）——
+  // 圈子那条 outbox 有盘上队列（离线可排队、重启不丢）；局域网直发是一次性拨号，
+  // 对方一离线就只能变红。这里补上「离线先挂起、上线自动补发」这一层语义，
+  // 但不冒充持久队列：App 重启即清空（直发没有盘上事实源，也不该在会话里长出假历史）。
+  // 只在「不可达」这一档挂起——拒绝/超时/损坏/超长各有各的下一步，重发一遍只是骚扰。
+  const lanQueue = []
+  const isRetryable = (err) => /不可达/.test(String(err ?? ''))
+  const QUEUED_COPY = '对方离线，已排队；它上线后自动重发'
+
+  let flushing = false
+  async function flushLanQueue() {
+    if (flushing || lanQueue.length === 0) return
+    flushing = true
+    let sent = 0
+    try {
+      for (const q of [...lanQueue]) {
+        const d = state.lan.devices.find((x) => x.hostname === q.target)
+        if (!d || !d.online) continue // 不在线就不拨：拨了也是再挂一次
+        q.attempts += 1
+        if (q.attempts > 40) { // 兜底：别让一台永不上线的设备把内存占穿
+          lanQueue.splice(lanQueue.indexOf(q), 1)
+          S.updateDirect(state, q.id, { state: 'failed', errorCopy: '排队太久，已放弃——请重新发送' })
+          continue
+        }
+        const r = await attempt(q.call)
+        if (r.ok) {
+          lanQueue.splice(lanQueue.indexOf(q), 1)
+          S.updateDirect(state, q.id, q.nameFrom
+            ? { state: 'sent', errorCopy: null, fileName: q.nameFrom(r.value) }
+            : { state: 'sent', errorCopy: null })
+          sent += 1
+        } else if (isRetryable(r.error)) {
+          S.updateDirect(state, q.id, { state: 'queued', errorCopy: QUEUED_COPY })
+        } else {
+          lanQueue.splice(lanQueue.indexOf(q), 1)
+          S.updateDirect(state, q.id, { state: 'failed', errorCopy: r.error })
+        }
+      }
+    } finally {
+      flushing = false
+    }
+    // 补发成功给一句：否则画面上只是卡片悄悄从「排队中」变绿，没有「刚才发生了什么」。
+    // 排队里还有别的（仍离线）就等它们一起补完再说，免得一句覆盖一句。
+    if (sent > 0 && lanQueue.length === 0) S.setNotice(state, '在线的排队消息已补发')
+  }
+
   function directSend(id, base, call, nameFrom) {
     S.addDirect(state, { ...base, id, state: 'sending', ts: Date.now() })
     S.setFx(state, '__self', 'ripple') // 按下发送就从中心球起一次波纹（发出去了，看得见）
@@ -286,6 +339,11 @@ export function createStore(ipc) {
         // 用的那一个），占位名只是按下到回包之间那一帧（§25.4 ①）。
         if (nameFrom) S.updateDirect(state, id, { state: 'sent', fileName: nameFrom(r.value) })
         else S.updateDirect(state, id, { state: 'sent' })
+      } else if (isRetryable(r.error)) {
+        // 不可达 = 对方这会儿不在（扫描后离线 / 拨号超时）：挂起，不画红。
+        // 红脉冲留给「对方真的拒了」那一档，否则一次网络抖动就像一条坏消息。
+        S.updateDirect(state, id, { state: 'queued', errorCopy: QUEUED_COPY })
+        lanQueue.push({ id, target: base.target, call, nameFrom, attempts: 0 })
       } else {
         S.updateDirect(state, id, { state: 'failed', errorCopy: r.error })
         // U40：对方拒绝/超时，发送方看目标节点红脉冲。M5d：直发的目标是局域网名字，
@@ -447,7 +505,10 @@ export function createStore(ipc) {
     async lanScan() {
       S.setLanScanning(state, true)
       const r = await attempt(() => ipc.lanScan())
-      if (r.ok && r.value) S.setLanSnapshot(state, r.value)
+      if (r.ok && r.value) {
+        S.setLanSnapshot(state, r.value)
+        void flushLanQueue() // 人手点的那一轮同样可能让排队的设备刚上线
+      }
       // 空结果是「用户点了按钮却什么都没发生」里最常见的一种；只在这一条（人点的）路径上说一句，
       // start() 里那次后台启动扫描仍静默（裁决 K：后台不弹错误框）。
       if (r.ok && r.value && r.value.length === 0) {
@@ -492,6 +553,20 @@ export function createStore(ipc) {
       return r.ok
     },
     clearFx: (key) => S.clearFx(state, key),
+    // Android BACK 的 JS 半边：先收「盖在场景上的东西」，一层一层退；都收完了才允许
+    // Kotlin 把任务挪到后台（MainActivity.onBackPressed 会先问 window.__oschatBack）。
+    // 返回 true 表示「这一下被界面吃掉了」，别再退后台——否则用户按一次返回，
+    // 抽屉和 App 一起没了。
+    systemBack() {
+      if (state.contextMenu) { state.contextMenu = null; return true }
+      // 抽屉在最上层（z10），先收；场景浮层（z8）由 Scene 注册进来，收在抽屉之后。
+      if (state.active) { S.setActive(state, null); return true }
+      const extra = typeof window !== 'undefined' ? window.__oschatBackScene : null
+      if (typeof extra === 'function' && extra()) return true
+      if (state.invite) { S.setInvite(state, null); return true }
+      if (state.share) { S.clearShare(state); return true }
+      return false
+    },
     dismissInvite: () => S.setInvite(state, null),
     // App 的邀请拦截（未填名/已在圈）写同一根 notice 通道，不另造文案位。
     setNoticeText: (msg) => S.setNotice(state, msg),

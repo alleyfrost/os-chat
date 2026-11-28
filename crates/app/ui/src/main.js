@@ -31,4 +31,9 @@ app.mount('#root')
 window.__oschatShare = (payload) => {
   void store.shareArrived(payload)
 }
+
+// Android BACK：MainActivity 先 evaluate 这一钩子；true = 界面自己吃掉了（关抽屉/浮层），
+// 不 true 才 moveTaskToBack。钩子未注上（冷启动页面还没跑）时 Kotlin 当 false 处理。
+window.__oschatBack = () => store.systemBack()
+
 store.start()

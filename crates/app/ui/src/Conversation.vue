@@ -13,7 +13,8 @@ const items = computed(() => timeline(state))
 // 失败那半句的人话只来自 Rust 下发的 errorCopy（裁决 3），这里不翻译 token。
 const LABEL = { queued: '排队中', sending: '发送中', delivered: '已送达', failed: '失败' }
 // M5 直发卡片（dir 'direct'）：'sent' 是对端确认门的 ack，不是 outbox 的 delivered——画面上共用绿色。
-const DLABEL = { sending: '发送中', sent: '已送达', failed: '失败' }
+// 'queued' 是前端补的一层（对方离线、挂起等它上线），与 outbox 的排队同一个词，用户不必学两套说法。
+const DLABEL = { sending: '发送中', queued: '排队中', sent: '已送达', failed: '失败' }
 const chipText = (row, dir) => {
   if (row.state === 'failed' && row.errorCopy) return `失败：${row.errorCopy}`
   const table = dir === 'direct' ? DLABEL : LABEL
