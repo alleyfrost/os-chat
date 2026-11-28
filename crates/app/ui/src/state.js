@@ -59,7 +59,7 @@ export function initialState() {
     directs: [],           // 一次性直发卡片：{id,target,kind,text?,fileName?,state,via:'lan',errorCopy?,ts}
     fx: {},                // hostname | '__self' -> {kind:'ripple'|'flash'|'fail', seq}
     activeSource: 'circle', // 'circle' | 'lan'——Composer 的发送路由就认这一个位
-    onboardName: '',       // Scene 浮层与入圈邀请共用（顶栏输入搬进来）
+    deviceName: '',        // 本机设备名：设置里改、持久化（默认主机名）；入圈/邀请都用它，不再每次填
     contextMenu: null,     // M4b-T2：{ x, y, items: [{label, action, danger, disabled}] } | null
   }
 }

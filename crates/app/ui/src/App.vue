@@ -87,10 +87,10 @@ watch(
       store.setNoticeText('你已经在一个圈子里了，先退出再接受邀请')
       return
     }
-    const name = state.onboardName.trim()
+    const name = state.deviceName.trim()
     if (!name) {
       store.dismissInvite()
-      store.setNoticeText('接受邀请前先填设备名（点中心设备打开设置）')
+      store.setNoticeText('先到设置里设个设备名再接受邀请')
       return
     }
     const ok = await host.confirm(`${inv.disp} 邀请你加入圈子「${inv.networkName}」，接受后自动入圈。`, '接受', '拒绝')

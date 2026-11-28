@@ -150,6 +150,9 @@ export function createStore(ipc) {
   // 这就是 main.js 那句 store.start() 不挂 .catch 的理由——不是漏了，是不可能走到。
   async function start() {
     await bindListeners()
+    // 本机设备名（独立于圈子的持久设置，默认主机名）：入圈/邀请都用它，不必每次填。
+    const dn = await attempt(() => ipc.deviceName())
+    if (dn.ok && typeof dn.value === 'string') state.deviceName = dn.value
     // 监听先绑（扫描结果的 Device 事件要有家），扫描随后立即发（不等 circleStatus：
     // 波纹要在首帧就起，而 booted 不能被 3s 扫描窗拖住）。
     void bootLanScan()
@@ -359,6 +362,14 @@ export function createStore(ipc) {
     async scanQr() {
       const r = await attempt(() => ipc.scanQr())
       return r.ok ? (r.value || '') : ''
+    },
+    // 改本机设备名：持久化 + 刷 LAN 播报名（下一帧带新名给局域网对端）+ 已入圈时服务端改名（roster 同步给圈友）。
+    async setDeviceName(name) {
+      const r = await attempt(() => ipc.setDeviceName(name))
+      if (!r.ok) return false
+      state.deviceName = r.value || name
+      if (state.circle.joined) state.circle.displayName = state.deviceName
+      return true
     },
     async remove(id) {
       const r = await attempt(() => ipc.inboxDelete(id))

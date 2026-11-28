@@ -34,10 +34,9 @@ function stageOver(e) {
   hovered.value = !!(e.target && e.target.closest && e.target.closest('.dev-node'))
 }
 
-const settings = ref(false)
+const settings = ref(false)      // 齿轮：设备设置（设备名 / 自启 / 版本）
+const circlePanel = ref(false)   // 中心球：圈子面板（创建 / 加入 / 扫码 / 退圈 / 匹配码）
 const codeDraft = ref('')
-const editingName = ref(false)
-const nameDraft = ref('')
 const busy = ref(false)
 const qrSvg = ref('')
 
@@ -75,6 +74,11 @@ function onNodeMove(e) {
   popY.value = e.clientY
 }
 function onNodeLeave(n) {
+  clearPopover()
+}
+// #1：开抽屉/右键菜单时把悬停浮层收掉。节点可能仍在光标下（抽屉从侧边滑出、环上那一格没被完全盖住），
+// 于是 mouseleave 不会来，那一格 IP 浮层会像被「置顶」一样吊在新开的会话框上——离开事件不是唯一收口。
+function clearPopover() {
   if (popTimer) { clearTimeout(popTimer); popTimer = null }
   pendingKey.value = null
   hoveredKey.value = null
@@ -206,18 +210,20 @@ function counterDelay(key) {
 }
 
 function pick(n) {
+  clearPopover()
   store.selectPeer(n.hostname, n.source)
 }
 
 // M4b-T2：设备节点右键菜单。圈子设备 = 选中/复制虚IP/重命名（本机）/退出圈子（本机）/移出圈子（他机）；
 // 局域网设备 = 选中/互联/取消互联/邀请入圈（与左键后弹出的动作条同款，右键给一条捷径）。
 function onNodeMenu(e, n) {
+  clearPopover()
   const items = []
   items.push({ label: '选中对话', action: () => pick(n) })
   if (n.source === 'circle') {
     items.push({ label: '复制虚 IP', action: () => copyText(state.circle.virtualIpv4) })
     if (n.hostname === state.circle.hostname) {
-      items.push({ label: '重命名本机', action: startRename })
+      items.push({ label: '设置设备名', action: () => { settings.value = true } })
       items.push({ label: '退出圈子', danger: true, action: leave })
     } else {
       // M4d（spec §2.5）：圈内对等可踢——非本机节点给「移出圈子」。成功不弹提示（回包刷新名单后
@@ -236,7 +242,7 @@ async function copyText(text) {
 
 const selfLabel = computed(() => {
   if (state.circle.joined) return state.circle.displayName || state.circle.hostname
-  return state.onboardName.trim() || 'oschat'
+  return state.deviceName.trim() || 'oschat'
 })
 const online = computed(() => state.peers.filter((p) => p.online).length)
 // M5d：这一格不再自己拼一遍求和——顶栏总数与环上角标是同一条口径（含并进来的局域网未读），
@@ -256,18 +262,14 @@ function selfRippleEnd() {
   if (state.fx.__self?.kind === 'ripple') store.clearFx('__self')
 }
 
-function startRename() {
-  nameDraft.value = state.circle.displayName
-  editingName.value = true
-}
-async function commitRename() {
-  editingName.value = false
-  const draft = nameDraft.value.trim()
-  if (draft && draft !== state.circle.displayName) {
-    busy.value = true
-    await store.renameDevice(draft)
-    busy.value = false
-  }
+// 设备名在「设置」里改：输入框 v-model=state.deviceName，失焦/回车保存
+// （持久化 + 刷 LAN 播报名 + 已入圈时服务端改名 → 圈友/局域网对端都会更新它们显示的本机名）。
+async function saveDeviceName() {
+  const n = state.deviceName.trim()
+  if (!n) return
+  busy.value = true
+  await store.setDeviceName(n)
+  busy.value = false
 }
 // M3b 登记项 3：刷新匹配码（只对存着码的那台设备出现，见下面的 v-if）。成败与人话都由 store 的 attempt 单源，这里只管按钮的忙态。
 async function refreshCode() {
@@ -280,8 +282,8 @@ async function loadQr() {
   const code = state.circle.currentCode
   qrSvg.value = code ? ((await store.joinQr(code)) || '') : ''
 }
-watch(() => state.circle.currentCode, () => { if (settings.value) void loadQr() })
-watch(settings, (v) => { if (v) void loadQr() })
+watch(() => state.circle.currentCode, () => { if (circlePanel.value) void loadQr() })
+watch(circlePanel, (v) => { if (v) void loadQr() })
 // M4g（spec §6）：开机自启这一行只在桌面出现——判据与 start() 里那一发读的是同一个 offersAutostart，
 // 界面不另建第二张平台表。位由 store 写（成功时写的是 Rust 读回来的真值），这里只管忙态。
 const canAutostart = computed(() => offersAutostart(state.circle.platform))
@@ -292,33 +294,26 @@ async function toggleAutostart() {
 }
 async function create() {
   busy.value = true
-  await store.createCircle(state.onboardName)
+  await store.createCircle(state.deviceName)
   busy.value = false
-  if (state.circle.joined) settings.value = false
+  if (state.circle.joined) circlePanel.value = false
 }
 async function join() {
   busy.value = true
-  await store.joinCircle(codeDraft.value, state.onboardName)
+  await store.joinCircle(codeDraft.value, state.deviceName)
   busy.value = false
-  if (state.circle.joined) settings.value = false
+  if (state.circle.joined) circlePanel.value = false
 }
-// 扫码加入：先扫码拿 6 位码（取消/非加入码则空串）。扫码本身不依赖设备名——
-// 若还没填名字，扫到后把码填进手输框、光标落到名字框（填完名字点「加入圈子」即可），避免「点扫码没反应」。
+// 扫码加入：扫到 6 位码就直接用已存设备名入圈（名字在设置里，不在这里填）。
 async function scanJoin() {
   busy.value = true
   const code = await store.scanQr()
   busy.value = false
   if (!code) return
-  if (!state.onboardName.trim()) {
-    codeDraft.value = code
-    const el = document.querySelector('.name-input')
-    if (el) el.focus()
-    return
-  }
   busy.value = true
-  await store.joinCircle(code, state.onboardName)
+  await store.joinCircle(code, state.deviceName)
   busy.value = false
-  if (state.circle.joined) settings.value = false
+  if (state.circle.joined) circlePanel.value = false
 }
 async function leave() {
   const ok = await host.confirm('确定退出圈子？退出后本机不再收发消息，可重新创建或加入圈子。', '退出', '取消')
@@ -390,7 +385,7 @@ watch(nodes, (list) => {
             <i class="ripple-layer delay" :key="'b' + selfSeq" @animationend="selfRippleEnd"></i>
           </template>
         </div>
-        <button class="core" :class="{ on: state.circle.ready }" @click="settings = !settings">
+        <button class="core" :class="{ on: state.circle.ready }" @click="circlePanel = !circlePanel">
           <span class="core-name">{{ selfLabel }}</span>
           <span class="core-sub">{{ state.circle.joined ? (state.circle.ready ? '圈子在线' : '连接中…') : '未加入圈子' }}</span>
         </button>
@@ -438,35 +433,28 @@ watch(nodes, (list) => {
       </button>
     </div>
 
-    <!-- 点外部收起：遮罩只在这张浮层开着时存在，点击即关（原生 AlertDialog 本来就有这条，DOM 浮层补齐）。 -->
-    <div v-if="settings" class="scrim" @click="settings = false"></div>
-    <div v-if="settings" class="overlay panel">
+    <!-- 圈子面板（点中心球打开）：创建/加入/扫码（未入圈）与 圈子信息/匹配码/二维码/退圈（已入圈）。
+         设置（设备名/自启/版本）在齿轮那张浮层里，与圈子动作分开。 -->
+    <div v-if="circlePanel" class="scrim" @click="circlePanel = false"></div>
+    <div v-if="circlePanel" class="overlay panel">
       <header>
-        <span class="brand">{{ state.circle.joined ? state.circle.networkName : 'oschat' }}</span>
-        <button class="act" @click="settings = false">收起</button>
+        <span class="brand">{{ state.circle.joined ? state.circle.networkName : '圈子' }}</span>
+        <button class="act" @click="circlePanel = false">收起</button>
       </header>
 
       <template v-if="!state.circle.joined">
-        <p class="muted">给这台设备起个名字，然后创建自己的圈子，或凭另一台设备给的 6 位匹配码加入它的圈子。</p>
-        <input v-model="state.onboardName" class="name-input" placeholder="这台设备的名字" :disabled="busy" />
-        <button class="primary" :disabled="busy || !state.onboardName.trim()" @click="create">创建圈子</button>
+        <p class="muted">创建自己的圈子，或凭另一台设备给的 6 位匹配码 / 二维码加入。设备名在「设置」里改（当前：{{ selfLabel }}）。</p>
+        <button class="primary" :disabled="busy" @click="create">创建圈子</button>
         <div class="join-row">
-          <input v-model="codeDraft" class="code-input" placeholder="6 位匹配码" :disabled="busy || !state.onboardName.trim()" @keyup.enter="join" />
-          <button :disabled="busy || !state.onboardName.trim() || !codeDraft.trim()" @click="join">加入圈子</button>
+          <input v-model="codeDraft" class="code-input" placeholder="6 位匹配码" :disabled="busy" @keyup.enter="join" />
+          <button :disabled="busy || !codeDraft.trim()" @click="join">加入圈子</button>
         </div>
-        <!-- 扫码加入：手机拉起相机扫另一台设备的二维码；桌面无相机（命令走 stub，点了会提示没扫到）。
-             与名字解耦：没填名字也能扫，扫到后把码填进上面的手输框并把光标落到名字框。 -->
+        <!-- 扫码加入：手机拉起相机扫另一台设备的二维码；桌面无相机（命令走 stub，点了会提示没扫到）。 -->
         <button :disabled="busy" @click="scanJoin">扫码加入</button>
       </template>
 
       <template v-else>
-        <div class="kv">
-          <span class="muted">显示名</span>
-          <template v-if="!editingName">
-            <span class="rename-target" @click="startRename">{{ state.circle.displayName }}</span>
-          </template>
-          <input v-else v-model="nameDraft" class="name-edit" @keyup.enter="commitRename" @keyup.esc="editingName = false" @blur="commitRename" autofocus />
-        </div>
+        <div class="kv"><span class="muted">设备名</span><span>{{ state.circle.displayName }}</span></div>
         <div class="kv"><span class="muted">主机名</span><span>{{ state.circle.hostname }}</span></div>
         <div class="kv"><span class="muted">虚 IP</span><span>{{ state.circle.virtualIpv4 }}</span></div>
         <!-- v-if 的门是「本机盘上有没有 current_code」，不是身份：M4d I6 后服务端只验 token 归属圈 + 码有效性，
@@ -487,12 +475,28 @@ watch(nodes, (list) => {
         <button class="act leave" :disabled="busy" @click="leave">退出圈子</button>
       </template>
 
-      <!-- M4g（spec §6）：开机自启。显示的是系统那边的真值（start() 读回来那一发），
-           按钮文字是「点下去会做什么」——落账失败时这一位不会跟着用户点的那一下走。
-           M4r：这一行原先在 joined 分支里，于是「要开自启得先入圈」。常驻与入圈是两件事，
-           刚装好还没入圈的那台机器恰恰是要登录后自己起来的那台。守卫仍是 canAutostart（平台判据），
-           而 platform 在 circle_status 里取的是编译目标、joined=false 时同样有值（dto.rs:115），
-           所以搬出来就够，不需要给平台串另开一条 IPC。 -->
+      <p v-if="state.circle.errorCopy" class="status">{{ state.circle.errorCopy }}</p>
+      <!-- F-4（spec §9）：局域网降级人话在圈状态卡片的常驻一行——circle_status.lanError 单源。 -->
+      <p v-if="state.circle.lanError" class="status">{{ state.circle.lanError }}</p>
+    </div>
+
+    <!-- 设置浮层（齿轮打开）：设备名（持久、独立于圈子）/ 开机自启 / 版本。与创建/加入等圈子动作分开。
+         设备名是这台机器的身份，存本地（默认主机名）；改它 = 已入圈时顺带改名，圈友与局域网对端都会更新显示名。 -->
+    <div v-if="settings" class="scrim" @click="settings = false"></div>
+    <div v-if="settings" class="overlay panel">
+      <header>
+        <span class="brand">设置</span>
+        <button class="act" @click="settings = false">收起</button>
+      </header>
+
+      <div class="kv">
+        <span class="muted">设备名</span>
+        <span class="code-row">
+          <input v-model="state.deviceName" class="name-edit" placeholder="这台设备的名字" :disabled="busy" @keyup.enter="saveDeviceName" @blur="saveDeviceName" />
+        </span>
+      </div>
+
+      <!-- 开机自启：显示系统那边的真值（start() 读回来那一发），落账失败时这一位不会跟着用户点的那一下走。 -->
       <div v-if="canAutostart" class="kv">
         <span class="muted">开机自启</span>
         <span class="code-row">
@@ -501,15 +505,8 @@ watch(nodes, (list) => {
         </span>
       </div>
 
-      <!-- M4o：产品号只有一处源——start() 那一发 app_version 回的是 Rust 的 PackageInfo，
-           与 Info.plist / APK 的 versionName 同一个数；读不到就整行不出现，界面上不留空的版本号。
-           M4q：这一行在浮层的**公共尾**，不在 joined 分支里。版本号是包自带的属性，跟这台设备
-           有没有入网无关；而未入网 / 入网失败恰恰是最需要说得出「我装的是哪一版」的那两屏。 -->
+      <!-- M4o：产品号单源（start() 那一发 app_version 回的是 Rust 的 PackageInfo）；读不到就整行不出现。 -->
       <div v-if="state.appVersion" class="kv"><span class="muted">版本</span><span>{{ state.appVersion }}</span></div>
-
-      <p v-if="state.circle.errorCopy" class="status">{{ state.circle.errorCopy }}</p>
-      <!-- F-4（spec §9）：局域网降级人话在圈状态卡片的常驻一行——circle_status.lanError 单源。 -->
-      <p v-if="state.circle.lanError" class="status">{{ state.circle.lanError }}</p>
     </div>
   </section>
 </template>

@@ -42,6 +42,9 @@ export function makeIpc({ invoke, listen }) {
     joinQrSvg: (code) => invoke('join_qr_svg', { code }),
     // 扫码加入的扫描侧（手机）：拉起相机扫码 → Rust 解析出 6 位码；桌面 stub 恒 Err。
     scanQr: () => invoke('scan_qr', {}),
+    // 本机设备名：独立于圈子持久化（默认主机名）。set 会刷 LAN 名，已入圈时并走服务端改名。
+    deviceName: () => invoke('device_name', {}),
+    setDeviceName: (name) => invoke('set_device_name', { name }),
     rosterRefresh: () => invoke('roster_refresh', {}),
     peers: () => invoke('peers', {}),
     sendText: (target, body) => invoke('send_text', { target, body }),

@@ -290,7 +290,7 @@ pub async fn send_file(
     let hub = state.hub()?;
     let data_dir = state.dir();
     let src = if crate::platform::is_content_uri(&path) {
-        stage_content_uri(&hub, &app, &data_dir, &path)
+        stage_content_uri(Some(hub.store.as_ref()), &app, &data_dir, &path)
             .await
             .ok_or_else(|| {
                 // 落不了盘就归 `StorageIo` 这一桶：失败确实发生在「往自己的目录写」上，归类诚实。
@@ -312,7 +312,7 @@ pub async fn send_file(
 /// 见 `outbox::enqueue`），不为这条新开查询。**名单读不到就一个都不删**——
 /// 空名单会让判据把整个目录判成可回收，那正是「删掉正等着退避重发的文件」的事故。
 async fn stage_content_uri(
-    hub: &Hub,
+    store: Option<&osshare::store::Store>,
     app: &AppHandle,
     data_dir: &Path,
     uri: &str,
@@ -323,16 +323,20 @@ async fn stage_content_uri(
         tracing::warn!("send 暂存目录建不起来");
         return None;
     }
-    match hub.store.outbox_list().await {
-        Ok(rows) => {
-            let live: HashSet<String> =
-                rows.iter().filter_map(|r| r.blob_path.clone()).collect();
-            let dropped = crate::platform::prune_staging_dir(&dir, &live);
-            if dropped > 0 {
-                tracing::debug!("send 暂存回收 {dropped} 份");
+    // 回收名单来自 outbox。store 只是「凑回收名单」的来源，缺席（启动竞态、或局域网直发时根本没圈子 hub）
+    // 就跳过这一轮回收——暂存与回收是两件事，后者缺席不许挡前者，否则未入圈的直发会被误判成「没连上圈子」。
+    if let Some(store) = store {
+        match store.outbox_list().await {
+            Ok(rows) => {
+                let live: HashSet<String> =
+                    rows.iter().filter_map(|r| r.blob_path.clone()).collect();
+                let dropped = crate::platform::prune_staging_dir(&dir, &live);
+                if dropped > 0 {
+                    tracing::debug!("send 暂存回收 {dropped} 份");
+                }
             }
+            Err(_) => tracing::warn!("outbox_list 失败，本轮跳过暂存回收"),
         }
-        Err(_) => tracing::warn!("outbox_list 失败，本轮跳过暂存回收"),
     }
     crate::platform::stage_for_send(app, uri, &dir).await
 }
@@ -780,10 +784,12 @@ pub async fn lan_send_file(
     host: String,
     path: String,
 ) -> Result<String, String> {
-    let hub = state.hub()?;
+    // 直连面不要求入圈：这里**不**取 hub。store 只用来凑暂存回收名单，缺席（未入圈 / 启动竞态）
+    // 就跳过回收、照常暂存——否则「对方和我都在局域网、都没入圈」这一发会被误报成「没连上圈子」。
     let data_dir = state.dir();
     let src = if crate::platform::is_content_uri(&path) {
-        stage_content_uri(&hub, &app, &data_dir, &path)
+        let store = state.store();
+        stage_content_uri(store.as_deref(), &app, &data_dir, &path)
             .await
             .ok_or_else(|| {
                 // 归类与圈子面同一条：失败确实发生在「往自己的目录写」上，不新造 token。
@@ -1051,5 +1057,28 @@ mod tests {
         );
         assert_eq!(code_now(&LoadOutcome::Missing, boot.as_ref()), Some("111111".to_string()));
         assert_eq!(code_now(&LoadOutcome::Broken, None), None);
+    }
+
+    /// 直连面不要求入圈：`lan_send_file` 曾经一进门就 `state.hub()?`，于是「两边都在局域网、
+    /// 都没入圈」这一发文件会在拨号之前被误报成「还没有连上圈子」（文本那一路没有这道门，所以只有文件坏）。
+    /// 静态判形状：函数体里不许再出现 `state.hub()`，且暂存走可选 store（缺席就跳过回收）。
+    /// 这是「不在」类缺陷，肉眼门与真机回归都容易漏，所以钉在源码上。
+    #[test]
+    fn lan_send_file_does_not_require_a_circle_hub() {
+        let src = include_str!("commands.rs");
+        let start = src.find("pub async fn lan_send_file").expect("找不到 lan_send_file");
+        let tail = &src[start..];
+        let end = tail
+            .find("/// 确认门的两个出口")
+            .expect("找不到 lan_send_file 的结束锚点（确认门注释）");
+        let body = &tail[..end];
+        assert!(
+            !body.contains("state.hub()"),
+            "lan_send_file 又挂回了圈子 hub——未入圈的局域网文件发送会被误报成「没连上圈子」"
+        );
+        assert!(
+            body.contains("state.store()"),
+            "lan_send_file 应当用可选 store 暂存（缺席即跳过回收），而不是要求圈子 hub"
+        );
     }
 }

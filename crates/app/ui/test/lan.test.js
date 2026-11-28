@@ -113,5 +113,5 @@ test('initialState 的 M5 切片齐备', () => {
   assert.deepEqual(s.directs, [])
   assert.deepEqual(s.fx, {})
   assert.equal(s.activeSource, 'circle')
-  assert.equal(s.onboardName, '')
+  assert.equal(s.deviceName, '')
 })
