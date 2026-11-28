@@ -91,6 +91,7 @@ pub fn net_parts(store: &SavedConfig) -> NetParts {
         intro_url,
         network_name: store.network_name.clone(),
         device_token: store.device_token.clone(),
+        device_uid: String::new(),
     };
     NetParts { cfg, roster, local: share_local_info(store) }
 }

@@ -91,6 +91,7 @@ async fn roster_sync_polls_real_intro_svc() {
             intro_url: base.clone(),
             network_name: network_name.clone(),
             device_token: guest_token.clone(),
+            device_uid: String::new(),
         },
         Duration::from_millis(50),
     );
@@ -262,6 +263,7 @@ async fn kicked_device_401_sets_revoked_watch() {
             intro_url: base.clone(),
             network_name: network_name.clone(),
             device_token: guest_token.clone(),
+            device_uid: String::new(),
         },
         Duration::from_millis(50),
     );
@@ -310,6 +312,7 @@ async fn non_401_error_does_not_set_revoked() {
             intro_url: format!("http://{addr}"),
             network_name: "oschat-err".into(),
             device_token: "tok".into(),
+            device_uid: String::new(),
         },
         Duration::from_millis(50),
     );
@@ -335,6 +338,7 @@ async fn poll_now_is_throttled_but_wake_is_not_lost() {
             intro_url: format!("http://{addr}"),
             network_name: "oschat-throttle".into(),
             device_token: "tok".into(),
+            device_uid: String::new(),
         },
         Duration::from_secs(2), // 窗口 >> 用例内所有等待，节流态才好断言
     );

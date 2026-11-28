@@ -89,6 +89,7 @@ pub async fn cmd_send(
         intro_url: cfg.intro_url.trim_end_matches('/').to_string(),
         network_name: cfg.network_name.clone(),
         device_token: cfg.device_token.clone(),
+        device_uid: String::new(),
     });
     let roster_task = roster.clone().spawn(); // spawn 首轮立即拉一次
     let mut loaded = false;

@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use reqwest::StatusCode;
 use tokio::sync::{watch, Notify};
 
@@ -28,6 +28,8 @@ pub struct DeviceRow {
     pub display_name: String,
     pub platform: String,
     pub virtual_ipv4: String,
+    #[serde(default)]
+    pub device_uid: String,
 }
 
 #[derive(Deserialize)]
@@ -41,11 +43,17 @@ struct SeenResp {
     version: u64,
 }
 
+#[derive(Serialize)]
+struct SeenBody<'a> {
+    device_uid: &'a str,
+}
+
 #[derive(Clone, Debug)]
 pub struct RosterConfig {
     pub intro_url: String,
     pub network_name: String,
     pub device_token: String,
+    pub device_uid: String,
 }
 
 type RosterState = (u64, Vec<DeviceRow>);
@@ -236,6 +244,7 @@ impl RosterSync {
             .http
             .post(url)
             .bearer_auth(&self.cfg.device_token)
+            .json(&SeenBody { device_uid: &self.cfg.device_uid })
             .send()
             .await?
             .error_for_status()?
@@ -254,6 +263,7 @@ mod tests {
             intro_url: "http://127.0.0.1:17540".into(),
             network_name: "oschat-ab12cd34".into(),
             device_token: "tok".into(),
+            device_uid: "uid-test".into(),
         }
     }
 
@@ -266,6 +276,16 @@ mod tests {
         assert_eq!(resp.devices.len(), 1);
         assert_eq!(resp.devices[0].hostname, "dev-2");
         assert_eq!(resp.devices[0].display_name, "MBA");
+    }
+
+    #[test]
+    fn device_row_parses_device_uid_with_default() {
+        let j = r#"{"hostname":"dev-1","display_name":"A","platform":"macos","virtual_ipv4":"10.77.0.2","device_uid":"uid-x"}"#;
+        let r: DeviceRow = serde_json::from_str(j).unwrap();
+        assert_eq!(r.device_uid, "uid-x");
+        let j2 = r#"{"hostname":"dev-2","display_name":"B","platform":"macos","virtual_ipv4":"10.77.0.3"}"#;
+        let r2: DeviceRow = serde_json::from_str(j2).unwrap();
+        assert_eq!(r2.device_uid, "", "缺省容错（旧服务端不下发）");
     }
 
     #[test]
@@ -284,12 +304,14 @@ mod tests {
                         display_name: "MBA".into(),
                         platform: "macos".into(),
                         virtual_ipv4: "10.77.0.3/24".into(),
+                        device_uid: "uid-2".into(),
                     }, // 带掩码 → 非法，resolve 须 None
                     DeviceRow {
                         hostname: "dev-3".into(),
                         display_name: "Studio".into(),
                         platform: "android".into(),
                         virtual_ipv4: "10.77.0.4".into(),
+                        device_uid: "uid-3".into(),
                     },
                 ],
             ))

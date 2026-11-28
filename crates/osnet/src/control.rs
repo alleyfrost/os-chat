@@ -88,6 +88,7 @@ pub struct PeerState {
     pub app_online: bool,
     pub rtt_ms: Option<u64>,
     pub last_error: Option<String>,
+    pub device_uid: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +107,10 @@ pub enum PeerEvent {
 pub trait PeerSource: Send + Sync + 'static {
     fn peers(&self) -> Vec<(String, SocketAddr)>;
     fn display_name(&self, hostname: &str) -> Option<String>;
+    /// 设备唯一码（跨平面合并键）；缺省 None = 该源不提供。
+    fn device_uid(&self, _hostname: &str) -> Option<String> {
+        None
+    }
     fn watch(&self) -> watch::Receiver<(u64, Vec<(String, SocketAddr)>)>;
     /// RosterHint 到达 → 请求即时刷新（roster 侧 = poll_now，内存源 = no-op）。
     fn refresh(&self) {}
@@ -844,12 +849,14 @@ impl ControlEngine {
             let display_name = display
                 .or_else(|| self.source.display_name(&h))
                 .unwrap_or_else(|| h.clone());
+            let uid = self.source.device_uid(&h);
             out.push(PeerState {
                 hostname: h,
                 display_name,
                 app_online: online,
                 rtt_ms: rtt,
                 last_error: err,
+                device_uid: uid,
             });
         }
         out.sort_by(|a, b| a.hostname.cmp(&b.hostname));

@@ -378,6 +378,7 @@ mod tests {
             app_online: online,
             rtt_ms: rtt,
             last_error: err.map(str::to_string),
+            device_uid: None,
         }
     }
 

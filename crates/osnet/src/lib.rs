@@ -101,6 +101,14 @@ impl PeerSource for OverlayPeerSource {
             .map(|d| d.display_name)
     }
 
+    fn device_uid(&self, hostname: &str) -> Option<String> {
+        self.roster
+            .devices()
+            .into_iter()
+            .find(|d| d.hostname == hostname)
+            .and_then(|d| (!d.device_uid.is_empty()).then_some(d.device_uid))
+    }
+
     fn watch(&self) -> watch::Receiver<(u64, Vec<(String, SocketAddr)>)> {
         self.tx.subscribe()
     }
@@ -192,6 +200,7 @@ mod tests {
             intro_url: "http://127.0.0.1:1".into(),
             network_name: "n".into(),
             device_token: "t".into(),
+            device_uid: "uid-t".into(),
         });
         let src = OverlayPeerSource::new(roster.clone());
         let mapped = OverlayPeerSource::map_state(
@@ -202,12 +211,14 @@ mod tests {
                     display_name: "MBA".into(),
                     platform: "macos".into(),
                     virtual_ipv4: "10.77.0.3".into(),
+                    device_uid: "uid-2".into(),
                 },
                 DeviceRow {
                     hostname: "dev-4".into(),
                     display_name: "X".into(),
                     platform: "android".into(),
                     virtual_ipv4: "not-an-ip".into(), // 非法 → 剔除
+                    device_uid: "uid-4".into(),
                 },
             ],
         );
@@ -229,6 +240,7 @@ mod tests {
             intro_url: "http://127.0.0.1:1".into(),
             network_name: "n".into(),
             device_token: "t".into(),
+            device_uid: "uid-t".into(),
         });
         let src = OverlayPeerSource::new(roster.clone());
         let row = |h: &str, ip: &str| DeviceRow {
@@ -236,6 +248,7 @@ mod tests {
             display_name: h.into(),
             platform: "macos".into(),
             virtual_ipv4: ip.into(),
+            device_uid: format!("uid-{h}"),
         };
         roster.state_tx.send((1, vec![row("dev-2", "10.77.0.3")])).unwrap();
         for _ in 0..100 {
