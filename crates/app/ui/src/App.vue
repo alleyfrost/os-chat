@@ -65,6 +65,21 @@ const activeLan = computed(() => {
   if (state.activeSource !== 'lan') return null
   return state.lan.devices.find((d) => d.hostname === state.active) || null
 })
+// 会话顶部那格「对方现在在不在」：打开会话时最该知道的一件事，原来只藏在名字后面的灰字里。
+// 圈子面用 peers 快照（带 rttMs），直连面用 lan.devices（没有 RTT，只报在线/离线）；
+// active 不在任何一边（刚被踢/刚掉线且快照已清）时按离线画，别留一格空白。
+const activeOnline = computed(() => {
+  if (activeLan.value) return !!activeLan.value.online
+  const p = state.peers.find((x) => x.hostname === state.active)
+  return !!(p && p.online)
+})
+const activeStatus = computed(() => {
+  if (activeLan.value) return activeLan.value.online ? '直连 · 在线' : '直连 · 离线'
+  const p = state.peers.find((x) => x.hostname === state.active)
+  if (!p) return '离线'
+  if (!p.online) return '离线'
+  return p.rttMs == null ? '在线' : `在线 · ${p.rttMs}ms`
+})
 const lanBusy = ref(false)
 async function toggleFriend(d) {
   if (lanBusy.value) return
@@ -155,7 +170,11 @@ watch(
             {{ o.label }}{{ o.source === 'lan' ? '（局域网）' : '' }}
           </option>
         </select>
-        <span v-if="state.activeSource === 'lan'" class="chip lan-tag">局域网直连</span>
+        <span
+          class="chip state-chip"
+          :class="activeOnline ? 'on' : 'off'"
+          :title="state.activeSource === 'lan' ? '局域网直连' : '圈子连接'"
+        ><i class="dot"></i>{{ activeStatus }}</span>
         <button class="act close" @click="store.closePanel()">关闭</button>
       </header>
       <!-- LAN 的两个动作：独立一行放在头下，而不是塞进头部——窄屏 88vw 的头部已有

@@ -531,10 +531,11 @@ button.primary {
 .dev-node.lan .node-ball { border-radius: 14px; }
 .dev-node.friend .node-ball { border-color: rgba(125, 211, 192, 0.45); }
 
-/* 桌面悬停抬一点 + 描一圈浅光；移动端不套（触摸的 :hover 会粘住不散）。 */
+/* 桌面悬停只换描边与光，**不改尺寸**：scale 会让球的包围盒外扩，视觉上像「圆点挪了一下」。
+   移动端不套（触摸的 :hover 会粘住不散）。 */
 @media (hover: hover) {
   .dev-node:hover .node-ball {
-    transform: scale(1.07);
+    border-color: rgba(125, 211, 192, 0.55);
     box-shadow: 0 0 0 1px rgba(125, 211, 192, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 22px rgba(0, 0, 0, 0.4);
   }
 }
@@ -837,6 +838,27 @@ button.primary {
 }
 
 .drawer-head .close { margin-left: auto; }
+
+/* 会话头部的在线状态：一个点 + 一句话。点跟着状态变色，离线那档整体灰掉
+   （与节点球同一个语义：灰=不在场，不是「坏了」）。 */
+.state-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--text);
+}
+.state-chip .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--muted);
+  flex: none;
+}
+.state-chip.on .dot { background: #7dd3c0; box-shadow: 0 0 6px rgba(125, 211, 192, 0.7); }
+.state-chip.off { color: var(--muted); }
 
 /* LAN 抽屉的动作行：头部放不下的两枚按钮（互联 / 邀请入圈）独占一行。
    横向缝用「后者左边」的 margin，绕开 CSS 下限红名单里的 flex gap。 */

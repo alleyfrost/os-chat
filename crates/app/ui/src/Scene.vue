@@ -35,7 +35,7 @@ function stageOver(e) {
 }
 
 const settings = ref(false)      // 齿轮：设备设置（设备名 / 自启 / 版本）
-const help = ref(false)          // 「?」：怎么用（三条通道 + 匹配码 + 关窗语义的一次性说明）
+const help = ref(false)          // 「怎么用」：从设置里打开（三条通道 + 匹配码 + 关窗语义的一次性说明）
 const circlePanel = ref(false)   // 中心球：圈子面板（创建 / 加入 / 扫码 / 退圈 / 匹配码）
 const codeDraft = ref('')
 const busy = ref(false)
@@ -252,6 +252,11 @@ async function copyText(text, done = '') {
 async function copyCode() {
   await copyText(state.circle.currentCode, '匹配码已复制')
 }
+// 帮助从设置里进：同一条点击里收设置再开帮助，两个浮层不会叠在一起。
+function openHelp() {
+  settings.value = false
+  help.value = true
+}
 
 const selfLabel = computed(() => {
   if (state.circle.joined) return state.circle.displayName || state.circle.hostname
@@ -450,9 +455,6 @@ watch(nodes, (list) => {
       </button>
       <!-- M4b-T3：齿轮入口——与核心球同一条 settings 浮层，但位置在底栏右端更直觉。
            核心球保留点击开浮层（它是状态指示兼入口，两个入口指向同一个浮层不冲突）。 -->
-      <!-- M5e：帮助入口。径向界面没有文字导航，六个概念（圈子/局域网/互联/邀请/匹配码/扫描）
-           全靠这一页解释；不占场景几何，窄屏也和齿轮一起折行。 -->
-      <button class="gear" @click="help = !help" :class="{ active: help }" title="怎么用" aria-label="怎么用">?</button>
       <button class="gear" @click="settings = !settings" :class="{ active: settings }" title="设置" aria-label="设置">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
@@ -511,7 +513,7 @@ watch(nodes, (list) => {
       <p v-if="state.circle.lanError" class="status">{{ state.circle.lanError }}</p>
     </div>
 
-    <!-- 怎么用（「?」打开）：把界面上没有文字的六个概念讲一遍，按「同网络 / 跨网络 / 门钥匙 / 关窗」分组。
+    <!-- 怎么用（设置 → 使用说明打开）：把界面上没有文字的六个概念讲一遍，按「同网络 / 跨网络 / 门钥匙 / 关窗」分组。
          文案只说产品事实，不写平台分支——平台差异由按钮出现与否表达（如扫码只在 Android 出现）。 -->
     <div v-if="help" class="scrim" @click="help = false"></div>
     <div v-if="help" class="overlay panel help">
@@ -565,6 +567,15 @@ watch(nodes, (list) => {
       <!-- 关窗行为的说明来自 Rust：CloseRequested 里 hide 而不退出（lib.rs + desktop::hides_on_close）。
            不说这一句，第一次点 ✕ 的人以为程序没退干净、第二次点的人以为它还在跑却没入口。 -->
       <p v-if="canAutostart" class="muted">关窗口只是收进菜单栏/托盘，消息照常收；要完全退出，用托盘菜单里的「退出」。</p>
+
+      <!-- M5e：帮助入口放回设置里。工具条上那枚「?」在径向场景外单独站着显得像多余的按钮；
+           六个概念（圈子/局域网/互联/邀请/匹配码/扫描）仍需要一页文字来解释。 -->
+      <div class="kv">
+        <span class="muted">使用说明</span>
+        <span class="code-row">
+          <button class="act" @click="openHelp">怎么用</button>
+        </span>
+      </div>
     </div>
   </section>
 </template>

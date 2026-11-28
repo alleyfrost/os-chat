@@ -90,14 +90,25 @@ function onScroll() {
   stick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
 }
 const lastKey = computed(() => (items.value.length ? items.value[items.value.length - 1].key : ''))
+// 贴底要做三次，不是不信任 nextTick，而是三种时机的竞速：
+//   ① nextTick：这一帧的 DOM 补丁落完之后，读 scrollHeight 才是新内容的；
+//   ② rAF：WebView 的布局在下一帧才定稿（长会话首批气泡一次挂上来时尤其明显）；
+//   ③ 300ms：抽屉还有 280ms 的滑入动画，动画期间个别引擎量到的滚动高度会差一截。
+// 后两次都加 `stick` 守卫：用户在这 300ms 里自己往上翻了，就不许再把他拽回底部。
+function settleBottom() {
+  scrollToBottom()
+  requestAnimationFrame(() => { if (stick.value) scrollToBottom() })
+  setTimeout(() => { if (stick.value) scrollToBottom() }, 300)
+}
 // 切会话：这是「换一页」，必须从最新一条开始，所以无条件贴底并重置亲底位。
 watch(
   () => state.active,
   async () => {
     stick.value = true
     await nextTick()
-    scrollToBottom()
+    settleBottom()
   },
+  { flush: 'post' },
 )
 // 同一会话里来新消息/发出新消息：只在你本来就贴着底部时跟过去，上翻读历史时不抢视口。
 watch(lastKey, async () => {
@@ -106,7 +117,7 @@ watch(lastKey, async () => {
 })
 onMounted(async () => {
   await nextTick()
-  scrollToBottom()
+  settleBottom()
 })
 
 // M5e：文本气泡的复制。改走 host.copyText（与匹配码、虚 IP 同一条出口），失败给一句人话。
