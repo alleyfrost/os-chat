@@ -1,7 +1,7 @@
 # 设备唯一码（deviceUid）贯穿两平面 —— 设计
 
 日期：2026-11-28
-状态：待评审
+状态：已实施（2026-11-28；T1–T8 完成，T9 的离线门、VPS 部署与三载体重编完成；真机三格只证「同机必并」，另两格待复验——见 `../plans/2026-11-28-device-uid.md` 顶部执行状态与 `../../DEVELOPMENT.md` §14）
 
 ## 1. 背景与实测证据
 
@@ -69,6 +69,8 @@
 ### 4.2 osshare::onboard（客户端注册）
 
 - `create(&dir, display_name, device_uid)` / `join(&dir, code, display_name, device_uid)` 增参；请求体带上。
+  【实现落法（2026-11-28 更正）：实际采用**增量 API**——新增 `create_uid` / `create_at_uid` / `join_uid` / `join_at_uid`，
+  旧名（`create` / `join` / `create_at` / `join_at`）委托空串 uid；`osctl` 与既有测试因此零改动。】
 - `commands.rs` 的 `create_circle` / `join_circle` 传 `state.uid()`（缓存值，不再现场解析）。
 - `osctl` 的 create/join 调用点同步改签名、传空串（旧行为：不并即可；osctl 非界面载体）。
 - `supervisor` / 其它 `onboard::create|join` 调用点一并核对签名。

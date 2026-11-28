@@ -2,6 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **执行状态（2026-11-28 归档回填）**：T1–T8 全部完成（逐任务提交与门读数见本地执行台账
+> `.superpowers/sdd/2026-11-28-device-uid/progress.md`，该目录 gitignore、不入库）；T9 的 Step 1–3 完成
+> （离线门全绿、`scripts/m1/deploy_vps.sh` 部署成功且 roster 已下发 `device_uid`、三载体重编：debug 已装机 /
+> release 已产未装 / 桌面已换载），Step 4 只证了第①格、第②③格待复验，Step 5 未按原文执行。
+> 复选框按这些事实回填，未完成的两步保持未勾。实际实现与原计划有两处差异：① 前端判据文件是
+> `test/merge-uid.test.js`（计划里写作 `test/merge.test.js`），四条判据内容不变；② onboard 用**增量 API**
+> （新增 `create_uid` / `create_at_uid` / `join_uid` / `join_at_uid`，旧名委托空串）而非给旧签名加参，
+> 目的是让 `osctl` 与既有 9 处测试零改动（见执行台账里的同名 Ruling）。
+
 **Goal:** 给每台设备一个稳定的硬件派生唯一码 `deviceUid`，同时贯穿圈子 roster 与局域网帧，前端按 uid 合并——同一物理机必并、不同物理机绝不并。
 
 **Architecture:** 启动时 `supervisor::launch` 一次性异步解析 uid（Android 经插件读 `ANDROID_ID`，桌面读 `IOPlatformUUID`/machine-id），哈希成 `uid-<hex32>` 缓存进 `AppState`；uid 从 `AppState` 注入 LAN `Discovery` 与 osnet `RosterConfig`；intro-svc `devices` 表存 uid 并随 roster 下发、`seen` 可选体回填老成员；两平面 DTO 均透出 `deviceUid`；前端 `lanToCircle` 以 uid 相等为主键，缺 uid 回退 `chost`。
@@ -50,7 +59,7 @@
   - `pub fn derive_uid(platform_value: Option<&str>, dir: &Path) -> String` — 纯/可测：文件存在即返回其内容；否则用 `platform_value` 或随机 UUID 派生 `uid-<hex32>` 并写文件。
   - （`resolve_uid` 依赖 Task 7 才建的 `platform::device_uid`，**放到 Task 7 添加**；本任务只落 `derive_uid` 与 `platform_uid_sync`，保证本任务即可编译。）
 
-- [ ] **Step 1: 写失败测试**（`device.rs` tests 内）
+- [x] **Step 1: 写失败测试**（`device.rs` tests 内）
 
 ```rust
 #[test]
@@ -80,12 +89,12 @@ fn derive_uid_falls_back_to_random_and_persists() {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `cargo test -p app derive_uid -- --nocapture`
 Expected: FAIL（`derive_uid` 未定义）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 在 `device.rs` 顶部加 `use sha2::{Digest, Sha256};`，并新增：
 
@@ -155,12 +164,12 @@ fn platform_uid_sync() -> Option<String> {
 }
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p app derive_uid -- --nocapture`
 Expected: PASS（2 passed）
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/app/src/device.rs
@@ -184,7 +193,7 @@ git commit -m "feat(device): deviceUid 生成与持久化（derive_uid/resolve_u
   - `Db::set_device_uid_if_empty(&self, net: &str, host: &str, uid: &str) -> Result<bool, sqlx::Error>`（返回是否改动，改动时 bump roster_version）
   - `SeenReq { #[serde(default)] device_uid: String }`；`seen(..., body: Option<Json<SeenReq>>)`
 
-- [ ] **Step 1: 写失败测试**（放 `db.rs` 的 tests 模组；自包含，不依赖外部夹具）
+- [x] **Step 1: 写失败测试**（放 `db.rs` 的 tests 模组；自包含，不依赖外部夹具）
 
 ```rust
 #[tokio::test]
@@ -222,12 +231,12 @@ async fn connect_adds_device_uid_column_to_legacy_db() {
 
 > 迁移测（下一个）用文件库造旧表；两条测都放 `db.rs` tests。`seen` handler 的 `Option<Json>` 接线由 T9 e2e 兜。
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `cargo test -p intro-svc db_backfills_device_uid connect_adds_device_uid -- --nocapture`
 Expected: FAIL（列/方法/夹具缺失）
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `schema.sql`：`devices` 行尾加 `device_uid TEXT NOT NULL DEFAULT ''`。
 
@@ -280,12 +289,12 @@ if let Some(Json(b)) = body {
 let cur = st.db.roster_version(...).await?...; // 回包用最新 version
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p intro-svc -- --nocapture`
 Expected: PASS（既有 + 新增全绿）
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/intro-svc
@@ -308,7 +317,7 @@ git commit -m "feat(intro-svc): devices 加 device_uid、注册写入、roster �
   - `pub async fn join(dir, code, display_name, device_uid: &str)`
   - `pub async fn join_at(base, dir, code, display_name, device_uid: &str)`
 
-- [ ] **Step 1: 写失败测试**：断言请求体含 `device_uid` 键（沿用 onboard 既有测试里捕获请求的方式；若无捕获器，则对序列化函数单测）
+- [x] **Step 1: 写失败测试**：断言请求体含 `device_uid` 键（沿用 onboard 既有测试里捕获请求的方式；若无捕获器，则对序列化函数单测）
 
 ```rust
 #[test]
@@ -319,14 +328,14 @@ fn create_request_includes_device_uid() {
 }
 ```
 
-- [ ] **Step 2: 跑确认失败**：`cargo test -p osshare create_request_includes_device_uid`
+- [x] **Step 2: 跑确认失败**：`cargo test -p osshare create_request_includes_device_uid`
 Expected: FAIL（字段/结构缺失）
 
-- [ ] **Step 3: 实现**：`CreateReq`/`RedeemReq` 加 `device_uid: &'a str`；两处 `.json(&…)` 自动带上；`create/create_at/join/join_at` 增参并透传；`osctl` 调用点传 `""`（下一步接线时 app 传真实 uid）。
+- [x] **Step 3: 实现**：`CreateReq`/`RedeemReq` 加 `device_uid: &'a str`；两处 `.json(&…)` 自动带上；`create/create_at/join/join_at` 增参并透传；`osctl` 调用点传 `""`（下一步接线时 app 传真实 uid）。
 
-- [ ] **Step 4: 跑确认通过**：`cargo test -p osshare`（或本 crate）
+- [x] **Step 4: 跑确认通过**：`cargo test -p osshare`（或本 crate）
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/osshare/src/onboard.rs crates/osctl/src
@@ -350,7 +359,7 @@ git commit -m "feat(onboard): 注册请求携带 device_uid（osctl 传空）"
   - `PeerSource::device_uid(&self, hostname: &str) -> Option<String> { None }`
   - `PeerState { …, device_uid: Option<String> }`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 // roster.rs：DeviceRow 解出 device_uid（含缺省容错）
@@ -369,12 +378,12 @@ fn device_row_deserializes_device_uid_with_default() {
 async fn overlay_source_exposes_device_uid() { /* 复用现有 map_state/journal 夹具，断言 device_uid(host)==Some("uid-x") */ }
 ```
 
-- [ ] **Step 2: 跑确认失败**
+- [x] **Step 2: 跑确认失败**
 
 Run: `cargo test -p osnet device_row_deserializes_device_uid overlay_source_exposes_device_uid`
 Expected: FAIL
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 - `DeviceRow` 加 `#[serde(default)] pub device_uid: String,`。
 - `RosterConfig` 加 `pub device_uid: String,`（构造点随后由 app 传；此处先加字段，`RosterSync::new` 不变签名）。
 - `report_seen`：`.json(&serde_json::json!({ "device_uid": self.cfg.device_uid }))`（原来无体，现带体——服务端 `Option<Json>` 兼容旧无体）。
@@ -392,8 +401,8 @@ fn device_uid(&self, hostname: &str) -> Option<String> {
 - `PeerState` 加 `pub device_uid: Option<String>,`；`peers()` 构造处加 `device_uid: self.source.device_uid(&h),`。
 - **涟漪（必做，否则编译全红）**：加字段会破坏所有 `PeerState { … }` 字面量——逐处补 `device_uid`：`control.rs` 的 tests、`crates/app/src/dto.rs` 测试里的 `peer()` helper、以及任何其它构造点（`grep -rn "PeerState {" crates/`）。
 
-- [ ] **Step 4: 跑确认通过**：`cargo test -p osnet`
-- [ ] **Step 5: 提交**
+- [x] **Step 4: 跑确认通过**：`cargo test -p osnet`
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/osnet/src
@@ -411,7 +420,7 @@ git commit -m "feat(osnet): roster DeviceRow/PeerState 透传 device_uid；seen 
 **Interfaces:**
 - Produces: `PeerDto { …, device_uid: Option<String> }`（JSON `deviceUid`）、`LanPeerDto { …, device_uid: Option<String> }`（JSON `deviceUid`）。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 #[test]
@@ -430,10 +439,10 @@ fn lan_peer_dto_carries_device_uid() {
 
 > 顺序：**先 Task 6（Device 加 `device_uid`）再 Task 5**，否则上面的 `Device { … }` 与 `PeerState { … }` 字面量编译不过。`dto.rs` 顶部是 `use osnet::PeerState;`（测试里写 `osnet::PeerState` 或以 `use super::*` 为准）。
 
-- [ ] **Step 2: 跑确认失败**：`cargo test -p app peers_dto_carries_device_uid lan_peer_dto_carries_device_uid`
-- [ ] **Step 3: 实现**：两 DTO 加 `pub device_uid: Option<String>,`；`peers_dto` 映射 `device_uid: p.device_uid.clone()`；`lan_peer_dto` 映射 `device_uid: d.device_uid.clone()`。
-- [ ] **Step 4: 跑确认通过**：`cargo test -p app`
-- [ ] **Step 5: 提交**
+- [x] **Step 2: 跑确认失败**：`cargo test -p app peers_dto_carries_device_uid lan_peer_dto_carries_device_uid`
+- [x] **Step 3: 实现**：两 DTO 加 `pub device_uid: Option<String>,`；`peers_dto` 映射 `device_uid: p.device_uid.clone()`；`lan_peer_dto` 映射 `device_uid: d.device_uid.clone()`。
+- [x] **Step 4: 跑确认通过**：`cargo test -p app`
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/app/src/dto.rs
@@ -456,7 +465,7 @@ git commit -m "feat(dto): PeerDto/LanPeerDto 透出 deviceUid"
   - `Discovery::start_for(friends, bind, tcp_port, scan_wait, identity, circle_host, uid: String, tx)`
   - `Registry::upsert(host, disp, ip, tcp, friend, chost, uid: Option<String>)`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```rust
 // proto.rs：uid 往返 + None 不上线 + 旧帧可解
@@ -483,8 +492,8 @@ fn upsert_reports_uid_change() {
 }
 ```
 
-- [ ] **Step 2: 跑确认失败**：`cargo test -p app ping_uid_roundtrips upsert_reports_uid_change`
-- [ ] **Step 3: 实现**
+- [x] **Step 2: 跑确认失败**：`cargo test -p app ping_uid_roundtrips upsert_reports_uid_change`
+- [x] **Step 3: 实现**
   - `proto.rs`：Ping/Pong 加字段（含 `#[serde(default)]`）。
   - `discovery.rs`：
     - `Device` 加 `pub device_uid: Option<String>,`。
@@ -493,8 +502,8 @@ fn upsert_reports_uid_change() {
     - `Discovery` 加字段 `uid: String`；`start_for` 增参 `uid: String`；`ping_frame` 填 `uid: Some(self.uid.clone())`；监听臂 `Ping`/`Pong` 解构取 `uid` 传入 `upsert`；pong 回包填 `uid: Some(self.uid.clone())`。
     - 所有 `upsert(...)` 调用点补 uid 实参。
 
-- [ ] **Step 4: 跑确认通过**：`cargo test -p app`（lan 相关）
-- [ ] **Step 5: 提交**
+- [x] **Step 4: 跑确认通过**：`cargo test -p app`（lan 相关）
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/app/src/lan/proto.rs crates/app/src/lan/discovery.rs
@@ -517,7 +526,7 @@ git commit -m "feat(lan): 帧带 deviceUid、discovery 收发与 Device.uid"
 - Consumes: `device::resolve_uid`（Task 1）、`Discovery::start_for(..., uid, ...)`（Task 6）、`RosterConfig.device_uid`（Task 4）、`onboard::create/join(.., uid)`（Task 3）。
 - Produces: `AppState::install_uid(&self, uid: String)`、`AppState::uid(&self) -> String`。
 
-- [ ] **Step 1: 写失败测试**（state.rs）
+- [x] **Step 1: 写失败测试**（state.rs）
 
 ```rust
 #[test]
@@ -529,8 +538,8 @@ fn uid_slot_roundtrip() {
 }
 ```
 
-- [ ] **Step 2: 跑确认失败**：`cargo test -p app uid_slot_roundtrip`
-- [ ] **Step 3: 实现**
+- [x] **Step 2: 跑确认失败**：`cargo test -p app uid_slot_roundtrip`
+- [x] **Step 3: 实现**
   - `state.rs`：`inner` 加 `uid: Mutex<String>`；`install_uid`/`uid`（clone）。
   - `platform.rs`：仿 `stage_for_send` 的 cfg 分支：
     ```rust
@@ -570,8 +579,8 @@ fn uid_slot_roundtrip() {
   - osnet 装配（bootstrap）：构造 `RosterConfig { …, device_uid: uid }`。
   - `commands.rs` `create_circle`/`join_circle`：`osshare::onboard::create(&dir, &name, &state.uid())` / `join(&dir, &code, &name, &state.uid())`。
 
-- [ ] **Step 4: 跑确认通过**：`cargo test -p app uid_slot_roundtrip` + `cargo check -p app`
-- [ ] **Step 5: 提交**
+- [x] **Step 4: 跑确认通过**：`cargo test -p app uid_slot_roundtrip` + `cargo check -p app`
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/app/src/state.rs crates/app/src/supervisor.rs crates/app/src/commands.rs crates/app/src/platform.rs crates/app/gen/android
@@ -590,7 +599,7 @@ git commit -m "feat(app): launch 解析 uid 并注入 LAN/osnet/注册；AppStat
 - Consumes: `state.peers[].deviceUid`、`state.lan.devices[].deviceUid`（无则 `undefined`）。
 - Produces: `lanToCircle(s)` 仍返回 `Map<lanHostname, circleHostname>`。
 
-- [ ] **Step 1: 写失败测试**（新建 `test/merge.test.js`）
+- [x] **Step 1: 写失败测试**（新建 `test/merge.test.js`）
 
 ```js
 import test from 'node:test'
@@ -638,10 +647,10 @@ test('uid 与任何 peer 都不同 → 不并', () => {
 })
 ```
 
-- [ ] **Step 2: 跑确认失败**：`cd crates/app/ui && npm test -- test/merge.test.js`（或 `node --test test/merge.test.js`）
+- [x] **Step 2: 跑确认失败**：`cd crates/app/ui && npm test -- test/merge.test.js`（或 `node --test test/merge.test.js`）
 Expected: FAIL（`lanToCircle` 仍按 chost 旧判据）
 
-- [ ] **Step 3: 实现** `state.js::lanToCircle`
+- [x] **Step 3: 实现** `state.js::lanToCircle`
 
 ```js
 export function lanToCircle(s) {
@@ -661,10 +670,10 @@ export function lanToCircle(s) {
 }
 ```
 
-- [ ] **Step 4: 跑确认通过**：`cd crates/app/ui && npm test`
+- [x] **Step 4: 跑确认通过**：`cd crates/app/ui && npm test`
 Expected: 既有 392 + 新增 4 全绿
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add crates/app/ui/src/state.js crates/app/ui/test/merge.test.js
@@ -677,7 +686,7 @@ git commit -m "feat(ui): lanToCircle 按 deviceUid 合并（缺 uid 回退 chost
 
 **Files:** 无源码改动（不改代码）；仅门与载体。
 
-- [ ] **Step 1: 全量离线门**
+- [x] **Step 1: 全量离线门**
 
 ```bash
 cargo test -p app -p osnet -p intro-svc -p osshare
@@ -689,21 +698,22 @@ bash scripts/m2/ui_budget.sh
 ```
 Expected: 全绿。
 
-- [ ] **Step 2: intro-svc 重新部署到 VPS**（roster 才会下发 uid）。
+- [x] **Step 2: intro-svc 重新部署到 VPS**（roster 才会下发 uid）。
   - 走既有 `deploy_vps.sh`/发布流程；部署前后各拉一次 `/health` 与一名成员 roster，确认含 `device_uid` 键。**此步需与用户确认窗口，不擅自操作线上。**
 
-- [ ] **Step 3: 三载体重编（各自「一档一次合法重编」）**
+- [x] **Step 3: 三载体重编（各自「一档一次合法重编」）**
   - debug APK：`bash scripts/m3/android_apk.sh` → `adb install -r …`。
   - release APK：`bash scripts/m3/android_apk_release.sh`（注意与 debug 签名不同，装需卸载；不强求本次）。
   - 桌面 `.app`：`bash scripts/m4/desktop_bundle.sh`。
 
 - [ ] **Step 4: 真机三格**
-  1. 手机 + Mac 同圈同网 → 环上一具 Mac（并）。
-  2. 改 Mac 显示名 → 仍一具（uid 稳定）。
-  3. 第三台设备加入 → 各自独立（uid 不同不并）。
+  1. 手机 + Mac 同圈同网 → 环上一具 Mac（并）。【2026-11-28 已证：用户真机截图里手机环上只剩一具 Mac】
+  2. 改 Mac 显示名 → 仍一具（uid 稳定）。【待复验（新桌面载体已换、Identity 直连帧已进产物）】
+  3. 第三台设备加入 → 各自独立（uid 不同不并）。【待第三台设备】
   记录读数；环境阻塞 ≠ PASS ≠ FAIL。
 
 - [ ] **Step 5: 台账 + 提交**
+  【未按原文执行：仓内验收记录改由 `docs/DEVELOPMENT.md` §14 承载；执行台账落在本地 `.superpowers/sdd/2026-11-28-device-uid/progress.md`（gitignore，不入库）】
 
 ```bash
 git add docs/superpowers/
