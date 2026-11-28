@@ -49,6 +49,8 @@ pub struct PeerDto {
     pub display_name: String,
     pub online: bool,
     pub rtt_ms: Option<u64>,
+    /// 设备唯一码（跨平面合并键）；None = 对端未上报（旧版本/未入圈）。
+    pub device_uid: Option<String>,
     /// 该会话未读条数（spec §7 左栏角标）。0 也照样出界——前端不需要 `??`。
     pub unread: i64,
 }
@@ -64,6 +66,7 @@ pub fn peers_dto(rows: &[PeerState], unread: &[(String, i64)]) -> Vec<PeerDto> {
             display_name: p.display_name.clone(),
             online: p.app_online,
             rtt_ms: p.rtt_ms,
+            device_uid: p.device_uid.clone(),
             unread: unread
                 .iter()
                 .find(|(h, _)| h == &p.hostname)
@@ -299,6 +302,8 @@ pub struct LanPeerDto {
     /// M5d：这台局域网设备在**圈子面**的主机名（`dev-N`），由它自己发的 ping/pong 带来。
     /// `null` = 对面未入圈或版本旧 → 前端**不并**，退回两个节点（并错比不并贵）。
     pub circle_host: Option<String>,
+    /// 设备唯一码（跨平面合并主键）；None = 对面未上报。
+    pub device_uid: Option<String>,
 }
 
 /// 映射口径与 `peers_dto` 同源：unread 按 hostname 挂、挂不到就是 0。
@@ -310,6 +315,7 @@ pub fn lan_peer_dto(d: &crate::lan::discovery::Device, unread: &[(String, i64)])
         online: d.online,
         friend: d.friend,
         circle_host: d.circle_host.clone(),
+        device_uid: d.device_uid.clone(),
         unread: unread
             .iter()
             .find(|(h, _)| h == &d.hostname)
@@ -737,6 +743,27 @@ mod tests {
         assert_eq!(d.total_size, 4096);
     }
 
+    #[test]
+    fn dtos_carry_device_uid() {
+        let mut p = peer("dev-1", "A", true, None, None);
+        p.device_uid = Some("uid-x".into());
+        let v = peers_dto(&[p], &[]);
+        assert_eq!(v[0].device_uid.as_deref(), Some("uid-x"));
+
+        let d = crate::lan::discovery::Device {
+            hostname: "lan-1".into(),
+            display_name: "A".into(),
+            ip: "1.2.3.4".into(),
+            tcp: 7445,
+            online: true,
+            friend: false,
+            last_seen_round: 0,
+            circle_host: None,
+            device_uid: Some("uid-y".into()),
+        };
+        assert_eq!(lan_peer_dto(&d, &[]).device_uid.as_deref(), Some("uid-y"));
+    }
+
     fn lan_dev(host: &str, disp: &str, ip: &str, online: bool, friend: bool) -> crate::lan::discovery::Device {
         crate::lan::discovery::Device {
             hostname: host.into(),
@@ -747,6 +774,7 @@ mod tests {
             friend,
             last_seen_round: 0,
             circle_host: None,
+            device_uid: None,
         }
     }
 
