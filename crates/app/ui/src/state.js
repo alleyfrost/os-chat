@@ -343,12 +343,21 @@ export function applyKicked(s, networkName) {
 // 两条「不并」都要保住：报不上来（对面未入圈或版本旧）不并，报上来一个**不在本机名单里**的名字也不并
 //（并过去等于把发送路由到一个 outbox 解析不出目标的名字——命令直接失败）。不并 beats 并错。
 
-// 全篇唯一的键：局域网主机名 → 它自己报上来、且确实在本机名单里的那个圈子主机名。
+// 全篇唯一的键：局域网主机名 → 圈子面主机名。
+// M5l：主键换成**设备唯一码** `deviceUid`（同机在两面报同一个码，异机必不同——名字照撞也不并）；
+// 任一侧无 uid（旧版本/未上报）才回退 `chost`（对面自报的圈子名）。不并 beats 并错。
 export function lanToCircle(s) {
+  const byUid = new Map()
+  for (const p of s.peers) if (p.deviceUid) byUid.set(p.deviceUid, p.hostname)
   const inRoster = new Set(s.peers.map((p) => p.hostname))
   const m = new Map()
   for (const d of s.lan.devices) {
-    if (d.circleHost && inRoster.has(d.circleHost)) m.set(d.hostname, d.circleHost)
+    if (d.deviceUid) {
+      const hit = byUid.get(d.deviceUid)
+      if (hit) m.set(d.hostname, hit) // 主键：uid 相等
+    } else if (d.circleHost && inRoster.has(d.circleHost)) {
+      m.set(d.hostname, d.circleHost) // 回退：旧对端报圈子名
+    }
   }
   return m
 }

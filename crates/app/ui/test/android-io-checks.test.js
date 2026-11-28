@@ -115,9 +115,9 @@ test('两个 Kotlin 插件文件里每一处搬字节站点都排在 IO 队列�
   assert.equal(r.sites.length, 5, `站点数与 M4f 落地时不符：\n${r.readings.join('\n')}`)
   assert.equal(r.fails.length, 0, failsText(r))
   assert.deepEqual(r.sites.map((s) => `${s.name}:${s.line} ${s.token} in ${s.fun}`), [
-    'PlatformPlugin.kt:237 copyTo in stageForSend',
-    'PlatformPlugin.kt:297 copyTo in writeViaMediaStore',
-    'PlatformPlugin.kt:320 copyTo in writeViaAppDir',
+    'PlatformPlugin.kt:238 copyTo in stageForSend',
+    'PlatformPlugin.kt:312 copyTo in writeViaMediaStore',
+    'PlatformPlugin.kt:335 copyTo in writeViaAppDir',
     'SharePlugin.kt:109 readText in buildPayload',
     'SharePlugin.kt:175 copyTo in stage',
   ])
