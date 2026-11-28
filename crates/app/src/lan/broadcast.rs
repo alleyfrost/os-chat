@@ -104,6 +104,7 @@ pub fn list_ifaces() -> Vec<Iface> {
 }
 
 /// `sockaddr` → IPv4：非 AF_INET（AF_LINK 的 en0 硬件地址那条、AF_INET6 那条）一律 None。
+#[cfg(not(windows))]
 fn v4(sa: *mut libc::sockaddr) -> Option<Ipv4Addr> {
     if sa.is_null() || unsafe { (*sa).sa_family } as libc::c_int != libc::AF_INET {
         return None;
@@ -113,6 +114,7 @@ fn v4(sa: *mut libc::sockaddr) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)))
 }
 
+#[cfg(not(windows))]
 fn cstr(p: *const libc::c_char) -> String {
     if p.is_null() {
         return String::new();
