@@ -108,10 +108,10 @@ jobs:
           # 是另一个进程，实测丢了这条变量（同一个 kcp-sys 在第二次构建里又去找宿主机头文件）。
           # 写进 cargo 的 [env] 是唯一对「所有 cargo 调用」都生效的位置。
           cat >> "$HOME/.cargo/config.toml" <<EOF
-
-[env]
-BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android = "--target=aarch64-linux-android24 --sysroot=$SYSROOT"
-EOF
+          
+          [env]
+          BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android = "--target=aarch64-linux-android24 --sysroot=$SYSROOT"
+          EOF
 
       - uses: arduino/setup-protoc@v3
         with:
