@@ -39,6 +39,7 @@ pub struct Device {
     pub friend: bool,
     pub last_seen_round: u64,
     pub circle_host: Option<String>,
+    pub device_uid: Option<String>,
 }
 
 /// hostname → Device 的登记表。所有写路径都返回「是否有对外可见的变化」：
@@ -76,6 +77,7 @@ impl Registry {
     /// ——保留已有值，缺省用公认口。
     /// `chost` **按最新一帧覆盖**（不像 tcp 那样保留旧值）：这一格是「对面此刻在不在圈里」的观测，
     /// 不再申报就是它退圈了/降级了，留着旧值会把两个本来该分开的节点并在一起。
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert(
         &self,
         host: &str,
@@ -84,6 +86,7 @@ impl Registry {
         tcp: Option<u16>,
         friend: bool,
         chost: Option<String>,
+        uid: Option<String>,
     ) -> Option<Device> {
         self.with(|m| match m.devices.get_mut(host) {
             None => {
@@ -96,6 +99,7 @@ impl Registry {
                     friend,
                     last_seen_round: m.round,
                     circle_host: chost,
+                    device_uid: uid,
                 };
                 m.devices.insert(host.to_string(), d.clone());
                 Some(d)
@@ -105,6 +109,8 @@ impl Registry {
                 // M5k：chost 变化也要上报（触发 EV_LAN）。否则已在线设备的合并键从 None→Some 时
                 // 前端永远拿不到它，同一台设备会一直画成两具（圈子面 + 局域网面），直到手动扫描拉快照。
                 let chost_changed = d.circle_host != chost;
+                // 设备唯一码首次到达 / 变化同样要上报——前端并节点需要它。
+                let uid_changed = d.device_uid != uid;
                 d.online = true;
                 d.last_seen_round = m.round;
                 d.ip = ip.to_string();
@@ -114,7 +120,8 @@ impl Registry {
                 d.display_name = disp.to_string();
                 d.friend = friend;
                 d.circle_host = chost;
-                (flip || chost_changed).then(|| d.clone())
+                d.device_uid = uid;
+                (flip || chost_changed || uid_changed).then(|| d.clone())
             }
         })
     }
@@ -179,6 +186,7 @@ impl Registry {
                     // 好友表里没有这一格（它是持久化的联系人名册，不是观测）：
                     // 补进来的行先不并，等它自己的 ping/pong 到达再落键。
                     circle_host: None,
+                    device_uid: None,
                 });
             }
             for (h, d) in m.devices.iter_mut() {
@@ -198,6 +206,8 @@ pub struct Discovery {
     /// 那一颗由 `FriendStore::identity()` 持久化，而这一个是**运行时事实**——入圈才有、退圈即无，
     /// 落进好友表就变成「重启后还顶着个已作废的圈子主机名」。
     circle_host: Arc<Mutex<Option<String>>>,
+    /// 本机设备唯一码（硬件派生，跨平面合并键）。启动后由 supervisor 注入一次，此后每帧带上。
+    device_uid: Arc<Mutex<Option<String>>>,
     /// pong 里播报的直连服务口（本实例实际绑定的那个）。
     tcp_port: u16,
     scan_wait: Duration,
@@ -225,6 +235,7 @@ impl Discovery {
             friends,
             identity,
             circle_host,
+            device_uid: Arc::new(Mutex::new(None)),
             tcp_port,
             scan_wait,
             tx,
@@ -292,6 +303,15 @@ impl Discovery {
         lock(&self.circle_host).clone()
     }
 
+    /// 注入本机设备唯一码（supervisor 在 launch 解析后调一次）。
+    pub fn set_device_uid(&self, uid: String) {
+        *lock(&self.device_uid) = Some(uid);
+    }
+
+    fn own_uid(&self) -> Option<String> {
+        lock(&self.device_uid).clone()
+    }
+
     async fn ping_all(&self) {
         let ping = proto::udp_encode(&self.ping_frame());
         // 逐接口定向广播 + 一条全局广播：只发 255.255.255.255 在默认路由是 VPN/TUN 的机器上
@@ -317,7 +337,8 @@ impl Discovery {
     fn ping_frame(&self) -> LanFrame {
         let (host, disp) = lock(&self.identity).clone();
         let chost = self.own_circle_host();
-        LanFrame::Ping { v: PROTO_V1, host, disp, chost }
+        let uid = self.own_uid();
+        LanFrame::Ping { v: PROTO_V1, host, disp, chost, uid }
     }
 
     fn emit_devices(&self, devs: Vec<Device>) {
@@ -352,7 +373,7 @@ impl Discovery {
     #[cfg(test)]
     pub fn upsert_test(&self, host: &str, disp: &str, ip: &str, tcp: u16) {
         let friend = self.friends.is_friend(host);
-        self.registry.upsert(host, disp, ip, Some(tcp), friend, None);
+        self.registry.upsert(host, disp, ip, Some(tcp), friend, None, None);
     }
 }
 
@@ -369,12 +390,13 @@ async fn listen(this: Arc<Discovery>) {
         };
         let Some(frame) = proto::udp_decode(&buf[..n]) else { continue };
         match frame {
-            LanFrame::Ping { v, host, disp, chost } => {
+            LanFrame::Ping { v, host, disp, chost, uid } => {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
                     continue;
                 }
                 let (me_host, me_disp) = lock(&this.identity).clone();
                 let me_chost = this.own_circle_host();
+                let me_uid = this.own_uid();
                 // 发现帧走 255.255.255.255 广播，本机 socket 会收到自己发出的那一帧——不剔掉就是把自己登记成 peer
                 // （M3a 真机上那枚永不掉线的「环外自己」）。判据只能按 host 不能按源 IP：
                 // M2 的同机双实例验收拓扑里两台设备共用 127.0.0.1，按 IP 过滤会把对端当成自己。
@@ -386,7 +408,7 @@ async fn listen(this: Arc<Discovery>) {
                 let friend = this.friends.is_friend(&host);
                 // 先登记再决定回探：回探只发给「此前不认识」的 host，登记在前保证即使
                 // 对端的 pong 与我们的回探交错在路上，也不会形成二次回探。
-                let d = this.registry.upsert(&host, &disp, &ip, None, friend, chost);
+                let d = this.registry.upsert(&host, &disp, &ip, None, friend, chost, uid);
                 if let Some(d) = d {
                     this.emit_devices(vec![d]);
                 }
@@ -397,6 +419,7 @@ async fn listen(this: Arc<Discovery>) {
                     ip,
                     tcp: this.tcp_port,
                     chost: me_chost.clone(),
+                    uid: me_uid.clone(),
                 });
                 if let Err(e) = this.udp.send_to(&pong, src).await {
                     tracing::debug!("局域网 pong 应答未成: {e}");
@@ -407,13 +430,14 @@ async fn listen(this: Arc<Discovery>) {
                         host: me_host,
                         disp: me_disp,
                         chost: me_chost,
+                        uid: me_uid,
                     });
                     if let Err(e) = this.udp.send_to(&ping, src).await {
                         tracing::debug!("局域网回探 ping 未成: {e}");
                     }
                 }
             }
-            LanFrame::Pong { v, host, disp, tcp, ip: _, chost } => {
+            LanFrame::Pong { v, host, disp, tcp, ip: _, chost, uid } => {
                 if v != PROTO_V1 || host.is_empty() || host.len() > KEY_MAX {
                     continue;
                 }
@@ -425,7 +449,7 @@ async fn listen(this: Arc<Discovery>) {
                 // ip 一律以观测源为准：自报字段在 NAT/多网卡下会说谎，源地址不会（spec 已知风险 3）。
                 let ip = src.ip().to_string();
                 let friend = this.friends.is_friend(&host);
-                if let Some(d) = this.registry.upsert(&host, &disp, &ip, Some(tcp), friend, chost) {
+                if let Some(d) = this.registry.upsert(&host, &disp, &ip, Some(tcp), friend, chost, uid) {
                     this.emit_devices(vec![d]);
                 }
             }
@@ -484,18 +508,29 @@ mod tests {
     #[test]
     fn upsert_reports_circle_host_change_on_an_online_device() {
         let reg = Registry::default();
-        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None).is_some(), "首次登记=新设备");
-        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None).is_none(), "同值不报");
+        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None, None).is_some(), "首次登记=新设备");
+        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None, None).is_none(), "同值不报");
         // chost 从 None→Some：必须上报，否则前端永远拿不到跨平面合并键，同一台会画两具。
         let d = reg
-            .upsert("h", "H", "1.2.3.4", None, false, Some("dev-1".into()))
+            .upsert("h", "H", "1.2.3.4", None, false, Some("dev-1".into()), None)
             .expect("chost 变化必须上报");
         assert_eq!(d.circle_host.as_deref(), Some("dev-1"));
         // 对面退圈：chost 回到 None，同样要上报（解除合并）。
         assert!(
-            reg.upsert("h", "H", "1.2.3.4", None, false, None).is_some(),
+            reg.upsert("h", "H", "1.2.3.4", None, false, None, None).is_some(),
             "退圈清键也要上报"
         );
+    }
+
+    #[test]
+    fn upsert_reports_device_uid_change() {
+        let reg = Registry::default();
+        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None, None).is_some(), "首次登记=新设备");
+        assert!(reg.upsert("h", "H", "1.2.3.4", None, false, None, None).is_none(), "同值不报");
+        let d = reg
+            .upsert("h", "H", "1.2.3.4", None, false, None, Some("uid-x".into()))
+            .expect("uid 变化必须上报（前端并节点要用）");
+        assert_eq!(d.device_uid.as_deref(), Some("uid-x"));
     }
 
     /// F-6 钉（M-3 竞态）：扫描轮次必须由登记表写入**自身**在同一临界区内捕获——
@@ -506,13 +541,13 @@ mod tests {
         let reg = Registry::default();
         assert_eq!(reg.begin_round(), 1, "扫描轮从 1 起开");
         let d = reg
-            .upsert("h", "H", "1.2.3.4", None, false, None)
+            .upsert("h", "H", "1.2.3.4", None, false, None, None)
             .expect("首次得见=可见变化");
         assert_eq!(d.last_seen_round, 1, "本轮开闸后写入的帧带本轮");
         assert_eq!(reg.begin_round(), 2);
         reg.mark_offline("h");
         let d = reg
-            .upsert("h", "H", "1.2.3.4", None, false, None)
+            .upsert("h", "H", "1.2.3.4", None, false, None, None)
             .expect("翻在线=可见变化");
         assert_eq!(d.last_seen_round, 2, "轮次在读锁临界区里取——外面递不进旧值");
         assert!(
@@ -531,6 +566,7 @@ mod tests {
             host: "lan-b".into(),
             disp: "B".into(),
             chost: None,
+            uid: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
 
@@ -579,6 +615,7 @@ mod tests {
             host: "lan-b".into(),
             disp: "B".into(),
             chost: None,
+            uid: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -612,6 +649,7 @@ mod tests {
             host: "lan-b".into(),
             disp: "B".into(),
             chost: None,
+            uid: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -644,6 +682,7 @@ mod tests {
             host: "lan-b".into(),
             disp: "B".into(),
             chost: Some("dev-3".into()),
+            uid: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
         let got = tokio::time::timeout(Duration::from_secs(1), async {
@@ -681,6 +720,7 @@ mod tests {
             host: "x".repeat(KEY_MAX + 1),
             disp: "灌表".into(),
             chost: None,
+            uid: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -701,6 +741,7 @@ mod tests {
             host: "lan-a".into(),
             disp: "A".into(),
             chost: None,
+            uid: None,
         });
         raw.send_to(&ping, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -725,6 +766,7 @@ mod tests {
             ip: "127.0.0.1".into(),
             tcp: 7445,
             chost: None,
+            uid: None,
         });
         raw.send_to(&pong, a.local_addr()).await.unwrap();
         let mut buf = [0u8; 2048];
@@ -755,6 +797,7 @@ mod tests {
             host: "lan-b".into(),
             disp: "B".into(),
             chost: None,
+            uid: None,
         });
         raw.send_to(&ping, disc.local_addr()).await.unwrap();
         // 排干 ping 触发的两帧回包（pong + 回探），事件则收 Device(online) 一条

@@ -24,6 +24,8 @@ pub enum LanFrame {
         disp: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chost: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uid: Option<String>,
     },
     Pong {
         v: u8,
@@ -33,6 +35,8 @@ pub enum LanFrame {
         tcp: u16,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chost: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uid: Option<String>,
     },
     Bye { v: u8, host: String },
     Hello { v: u8, host: String, disp: String },
@@ -143,7 +147,7 @@ mod tests {
 
     #[test]
     fn udp_roundtrip_and_bad_frames_none() {
-        let f = LanFrame::Ping { v: PROTO_V1, host: "dev-1".into(), disp: "MBA".into(), chost: None };
+        let f = LanFrame::Ping { v: PROTO_V1, host: "dev-1".into(), disp: "MBA".into(), chost: None, uid: None };
         assert_eq!(udp_decode(&udp_encode(&f)), Some(f));
         assert_eq!(udp_decode(b"not json"), None);
         assert_eq!(udp_decode(b"{}"), None, "缺字段");
@@ -310,7 +314,7 @@ mod tests {
         }
 
         for f in [
-            LanFrame::Ping { v: PROTO_V1, host: "lan-a".into(), disp: "A".into(), chost: Some("dev-1".into()) },
+            LanFrame::Ping { v: PROTO_V1, host: "lan-a".into(), disp: "A".into(), chost: Some("dev-1".into()), uid: None },
             LanFrame::Pong {
                 v: PROTO_V1,
                 host: "lan-a".into(),
@@ -318,6 +322,7 @@ mod tests {
                 ip: "192.0.2.7".into(),
                 tcp: 11010,
                 chost: Some("dev-1".into()),
+                uid: None,
             },
         ] {
             assert_eq!(udp_decode(&udp_encode(&f)), Some(f.clone()), "{f:?} 要逐字回来");
@@ -329,6 +334,7 @@ mod tests {
             host: "lan-a".into(),
             disp: "A".into(),
             chost: Some("dev-1".into()),
+            uid: None,
         });
         let needle = b"\"chost\":\"dev-1\"";
         assert!(wire.windows(needle.len()).any(|w| w == needle), "线上要带 chost 这个 key");
@@ -338,6 +344,7 @@ mod tests {
             host: "lan-a".into(),
             disp: "A".into(),
             chost: None,
+            uid: None,
         });
         assert!(!none_wire.windows(5).any(|w| w == b"chost"), "None 不该把这一格写上线");
     }

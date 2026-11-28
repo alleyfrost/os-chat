@@ -826,6 +826,7 @@ mod tests {
             friend: false,
             last_seen_round: 0,
             circle_host: None,
+            device_uid: None,
         };
         assert_eq!(lan_device_dto(&store, &dev("lan-1")).await.unread, 1, "有未读行即带真值");
         assert_eq!(lan_device_dto(&store, &dev("lan-2")).await.unread, 0, "挂不到就是 0");

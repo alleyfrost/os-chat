@@ -196,6 +196,11 @@ impl LanService {
         self.disc.set_circle_host(chost);
     }
 
+    /// 注入本机设备唯一码（supervisor launch 解析后调一次）。此后每帧 ping/pong 带上它。
+    pub fn set_device_uid(&self, uid: &str) {
+        self.disc.set_device_uid(uid.to_string());
+    }
+
     fn ident(&self) -> (String, String) {
         lock(&self.identity).clone()
     }
