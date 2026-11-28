@@ -846,8 +846,12 @@ impl ControlEngine {
                     .map(|st| (st.display.clone(), st.online, st.rtt_ms, st.last_error.clone()))
             };
             let (display, online, rtt, err) = snap.unwrap_or((None, false, None, None));
-            let display_name = display
-                .or_else(|| self.source.display_name(&h))
+            // 名字以 **roster 实时值**为准：链路里缓存的 hello 名只在建连那一刻取一次，对端改名后不会变，
+            // 曾经因此「改名只有重启（重新握手）才同步」。roster 缺这一号（不在名单但仍有链路）才退回缓存名。
+            let display_name = self
+                .source
+                .display_name(&h)
+                .or(display)
                 .unwrap_or_else(|| h.clone());
             let uid = self.source.device_uid(&h);
             out.push(PeerState {
