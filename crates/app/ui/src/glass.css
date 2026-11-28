@@ -205,6 +205,10 @@ button {
 
 button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
 button:disabled { opacity: 0.42; cursor: default; }
+/* 点按后不留 UA 焦点环：Android WebView 会在按钮上画一圈橙/黄 outline，且点了不消失（#1）。
+   仅键盘焦点（:focus-visible，现代 WebView 支持）才用强调色细环；旧 WebView 忽略=无环。 */
+button:focus { outline: none; }
+button:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(125, 211, 192, 0.55); }
 
 button.primary {
   background: rgba(125, 211, 192, 0.18);

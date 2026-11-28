@@ -269,6 +269,18 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     // 落掉它那份 `Arc<ControlEngine>` 与 `Arc<Outbox>`——这两条分别经 `source`、`RosterResolver`
     // 捏着同一个 `Arc<RosterSync>`。整条链见 `RosterSync::revoked_watch()` 的文档。
     let revoked = osnet.roster.revoked_watch();
+    // 对端改名（display_name 变、host 不变）不触发 PeerEvent → peers 泵不会重发快照，界面上挂着旧名。
+    // 用一条轻量 mpsc 把「roster 变了」送进 peers 泵（泵内持 engine/store，可重发全量）。
+    // 本任务只持 receiver + 发送端，不持 engine/Arc<RosterSync>（N1 的僵尸链不重演）：RosterSync 落 → changed Err 即退。
+    let mut roster_watch = osnet.roster.state_watch();
+    let (roster_hint_tx, roster_hint_rx) = tokio::sync::mpsc::channel::<()>(4);
+    tokio::spawn(async move {
+        while roster_watch.changed().await.is_ok() {
+            if roster_hint_tx.send(()).await.is_err() {
+                break;
+            }
+        }
+    });
     let kicked_nn = cfg.network_name.clone();
     let hub = Arc::new(Hub {
         cfg,
@@ -281,7 +293,7 @@ async fn bootstrap_inner(state: &AppState, handle: &AppHandle) -> Result<Option<
     // 顺序：先装 Hub（circle_status 立刻能报 ready），再交出 plane 的所有权槽，最后起泵。
     // 不 clone 局部 hub：多留一份 Arc<Hub> 引用跨过下面的 await，会让收尾的 try_unwrap 合法地失败。
     state.install_hub(hub, plane);
-    spawn_pumps(handle.clone(), engine.clone(), store.clone(), plane_outbox, peer_rx, inbox_rx, out_rx);
+    spawn_pumps(handle.clone(), engine.clone(), store.clone(), plane_outbox, peer_rx, inbox_rx, out_rx, roster_hint_rx);
     // M4d：第四条泵——订阅 osnet 的鉴权 401 revoked 信号（被踢/整圈解散，spec §2.4）。与三条数据泵并列，
     // 只拿 `watch::Receiver<bool>`（I2），拆机走 teardown_plane_and_osnet（与 leave_circle 同一条路）。
     spawn_kicked_watch(handle.clone(), state.clone(), revoked, kicked_nn);
@@ -321,6 +333,7 @@ pub async fn peers_snapshot(
 /// `Lagged` 是 continue 不是 break：泵没人 join 也没人重启，一次 break 就是那条路永久停。
 /// 代价是丢帧后**要靠重取纠正**——前端只在 boot/入网成功/重试成功时 `pull()`，界面没有按需刷新出口
 /// （未读角标不受影响，它随 peers 的全量快照走）。这条残余登记在 `m2-app-acceptance.md` §5。
+#[allow(clippy::too_many_arguments)]
 fn spawn_pumps(
     handle: AppHandle,
     engine: Arc<osnet::ControlEngine>,
@@ -329,6 +342,7 @@ fn spawn_pumps(
     mut peer_rx: tokio::sync::broadcast::Receiver<PeerEvent>,
     mut inbox_rx: tokio::sync::broadcast::Receiver<osshare::server::InboxNew>,
     mut out_rx: tokio::sync::broadcast::Receiver<osshare::outbox::StateEvent>,
+    mut roster_hint_rx: tokio::sync::mpsc::Receiver<()>,
 ) {
     // peers：任一事件 → 全量快照（含未读角标）。Rtt 事件也发全量，因为它就带在同一个 tick 里。
     // M4-4：Online 事件额外 wake_host——路由恢复即冲刷，不等 backoff 自然到期（与 osctl 同构）。
@@ -339,7 +353,8 @@ fn spawn_pumps(
         let ob = outbox.clone();
         tokio::spawn(async move {
             loop {
-                match peer_rx.recv().await {
+                tokio::select! {
+                    r = peer_rx.recv() => match r {
                     Ok(ev) => {
                         if let PeerEvent::Online(host) = &ev {
                             // G5：上线事件直接冲刷该设备的行（不受 next_retry_at 约束）。
@@ -365,6 +380,12 @@ fn spawn_pumps(
                         emit_event(&h, EV_PEERS, peers_snapshot(&e, &s).await);
                     }
                     Err(RecvError::Closed) => break,
+                    },
+                    hint = roster_hint_rx.recv() => match hint {
+                        // roster 版本变更（含对端改名）→ 重发全量快照；发送端落（teardown）→ 退出本泵。
+                        Some(()) => emit_event(&h, EV_PEERS, peers_snapshot(&e, &s).await),
+                        None => break,
+                    },
                 }
             }
         });
