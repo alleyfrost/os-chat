@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 fn file(dir: &Path) -> PathBuf {
     dir.join("device_name")
 }
@@ -47,6 +49,79 @@ pub fn save(dir: &Path, name: &str) -> std::io::Result<()> {
     std::fs::write(file(dir), t)
 }
 
+fn uid_file(dir: &Path) -> PathBuf {
+    dir.join("device_uid")
+}
+
+fn hash_uid(raw: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(raw.as_bytes());
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("uid-{}", &hex[..32])
+}
+
+/// 16 字节随机源（无 uuid crate）：/dev/urandom，读不到就是全 0（极罕见，仍可作一次性种子）。
+fn uuid_like() -> String {
+    let mut b = [0u8; 16];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(&mut b);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 纯/可测：文件优先，其次平台值，再次随机；结果落盘。
+/// 文件只是缓存——平台值稳定时，即便文件被删，重算仍是同一个 `uid-<hex>`。
+pub fn derive_uid(platform_value: Option<&str>, dir: &Path) -> String {
+    if let Ok(s) = std::fs::read_to_string(uid_file(dir)) {
+        let s = s.trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    let raw = platform_value
+        .map(|s| s.to_string())
+        .or_else(platform_uid_sync)
+        .unwrap_or_else(uuid_like);
+    let uid = hash_uid(&raw);
+    let _ = std::fs::write(uid_file(dir), &uid);
+    uid
+}
+
+/// 桌面平台稳定码：macOS=IOPlatformUUID，Linux=machine-id；拿不到返回 None（交给随机兜底）。
+/// Android 不在这条同步路径上（要插件），由 Task 7 的 `platform::device_uid` 异步提供。
+fn platform_uid_sync() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout);
+        s.lines()
+            .find(|l| l.contains("IOPlatformUUID"))?
+            .split('"')
+            .nth(3)
+            .map(|v| v.to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for p in ["/etc/machine-id", "/var/lib/dbus/machine-id"] {
+            if let Ok(s) = std::fs::read_to_string(p) {
+                let s = s.trim();
+                if !s.is_empty() {
+                    return Some(s.to_string());
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +158,27 @@ mod tests {
         save(&d, "keep").unwrap();
         assert!(save(&d, "   ").is_err(), "空名必须拒绝");
         assert_eq!(load(&d), "keep", "拒绝后旧值不被覆盖");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn derive_uid_is_stable_from_platform_value() {
+        let d = tmp("duid-a");
+        let a = derive_uid(Some("PLATFORM-UUID-1"), &d);
+        assert!(a.starts_with("uid-"), "形态 uid-<hex>: {a}");
+        assert_eq!(a.len(), 36, "uid- + 32 hex：{a}");
+        // 文件已存在 → 持久化优先，不因平台值变化而漂
+        assert_eq!(derive_uid(Some("PLATFORM-UUID-1"), &d), a);
+        assert_eq!(derive_uid(Some("OTHER-VALUE"), &d), a, "持久化优先");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn derive_uid_falls_back_to_random_and_persists() {
+        let d = tmp("duid-b");
+        let a = derive_uid(None, &d);
+        assert!(a.starts_with("uid-"), "{a}");
+        assert_eq!(derive_uid(None, &d), a, "无平台值时随机后必须持久化稳定");
         std::fs::remove_dir_all(&d).ok();
     }
 }
