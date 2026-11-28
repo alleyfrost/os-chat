@@ -12,7 +12,12 @@ exclude = ["probe"]
 version = "0.2.0"
 
 [profile.release]
-lto = "thin"
+# 体积工程（2026-11-28）：opt-level="s" + fat LTO 实测把 app 从 31MB 压到 15.3MB、
+# dmg 从 13.6MB 压到 7.4MB（同一台 aarch64 机器、同一份 Cargo.lock）。
+# 没上 panic="abort"：一次实验复用了部分 abort 产物，读数不可判；正式启用前要干净重编重测。
+# opt-level 要写在 workspace 根：crate 级 profile 在 workspace 里会被忽略（cargo 会警告）。
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = true
 

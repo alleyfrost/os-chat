@@ -409,7 +409,31 @@ bash scripts/m3/android_apk_release.sh
 bash scripts/m5/lan_e2e.sh
 ```
 
-### 11.3 门禁一览
+### 11.3 发布 profile（体积）
+
+`[profile.release]` 在 workspace 根（crate 级 profile 会被 cargo 忽略并告警）：
+
+```toml
+opt-level = "s"   # 体积优先，速度损失在交互型负载上量不出来
+lto = "fat"
+codegen-units = 1
+strip = true
+```
+
+2026-11-28 实测（同一台 aarch64 Mac、同一份 `Cargo.lock`、`cargo tauri build --features custom-protocol`）：
+
+| 档 | 二进制 | .app | dmg |
+|---|---|---|---|
+| 原 `lto="thin"`、无 `opt-level` | 32,243,520 B | 31M | 13.6M |
+| 现 `opt-level="s"` + `lto="fat"` | 21,736,768 B | 21M | 9.5M |
+
+- 体积主体是 `easytier-core` + `tokio` + `rustls/quinn/hickory`（`cargo bloat` 读数：std 3.9MiB、
+  easytier_core 3.7MiB、tokio 2.6MiB、tauri 1.2MiB）。再往下压要裁 EasyTier 特性，属独立工程。
+- **没有**启用 `panic = "abort"`：它能再省约 5MB（实验读数 .app 15.3M / dmg 7.4M），但会把任何
+  后台线程 panic 从「任务退出」变成「进程中止」；正式采用前要干净重编重测并复核 §7.3(i) 那类崩法。
+- 构建时间代价：fat LTO 干净重编约 4.5 分钟（thin 约 2 分钟）；增量只重链 app 自身。
+
+### 11.4 门禁一览
 
 | 脚本 | 证明什么 |
 |---|---|
@@ -431,7 +455,7 @@ bash scripts/m5/lan_e2e.sh
 
 **纪律：一次改动窗口只允许一次「合法重编」**。改源码后先把离线门全跑绿，再重编载体，避免门没绿就烧构建。
 
-### 11.4 真机验收
+### 11.5 真机验收
 
 验收清单按 U 编号写在：
 `m1-deploy-vps.md`、`m2-share-acceptance.md`、`m2-app-acceptance.md`、`m2-ui-checklist.md`、`m4-desktop-acceptance.md`、`m5-acceptance.md`。
