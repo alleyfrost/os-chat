@@ -139,9 +139,24 @@ jobs:
           mkdir -p .ci
           printf '%s' "${{ secrets.OSCHAT_KEYSTORE_B64 }}" | base64 -d > "$OSCHAT_KEYSTORE_FILE"
           chmod 600 "$OSCHAT_KEYSTORE_FILE"
+          # tauri-cli 起 gradle 时只透传它自己认识的 env，job env 里的 OSCHAT_* 到不了 gradle
+          # （2026-11-28 实测：keystore.properties 的 env: 引用取不到值 → 产物是 -unsigned.apk）。
+          # 这里把真实值写进 keystore.properties；文件只存在于 runner 工作区，不入库。
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=oschat-release\nkeyPassword=%s\n' \
+            "$OSCHAT_KEYSTORE_FILE" "$OSCHAT_KEYSTORE_PW" "$OSCHAT_KEYSTORE_PW" \
+            > crates/app/gen/android/app/keystore.properties
 
       - name: 构建 release APK
         run: cd crates/app && cargo tauri android build --apk --target aarch64 --features custom-protocol
+
+      - name: 校验 APK 已签名
+        run: |
+          APK=$(ls crates/app/gen/android/app/build/outputs/apk/universal/release/*.apk)
+          echo "产物：$APK"
+          case "$APK" in
+            *unsigned*) echo "::error::产物未签名（tauri/gradle 没读到 keystore.properties）"; exit 1;;
+          esac
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK"
 
       - uses: actions/upload-artifact@v4
         with:
