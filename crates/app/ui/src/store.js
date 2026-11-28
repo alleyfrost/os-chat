@@ -146,6 +146,37 @@ export function createStore(ipc) {
     S.setLanScanning(state, false)
   }
 
+  // 静默扫描：与 bootLanScan 同一条命令，但**不动 scanning 位**——波纹只在人点扫描/首帧起，
+  // 每隔十几秒来一发大波纹是噪音。用于前台低频发现（见 startLanPolling）。
+  let quietBusy = false
+  async function quietScan() {
+    if (quietBusy || state.lan.scanning) return // 上一拍未完 / 人手那一轮在途：不插队
+    quietBusy = true
+    try {
+      const snap = await ipc.lanScan()
+      if (snap) S.setLanSnapshot(state, snap)
+    } catch {
+      // 静默：后台路径（裁决 K）
+    } finally {
+      quietBusy = false
+    }
+  }
+
+  // 前台低频发现：不点「扫描局域网」也能看见新上线的设备，并维持在线位。
+  // 只在页面可见时发（后台不发包）；每次只发一条 UDP ping，不是持续广播。
+  // 回前台立刻补一发，否则熄屏回来要干等一个周期才刷新。
+  let polling = false
+  function startLanPolling() {
+    if (polling || typeof document === 'undefined') return
+    polling = true
+    setInterval(() => {
+      if (document.visibilityState === 'visible') void quietScan()
+    }, 10_000)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void quietScan()
+    })
+  }
+
   // start() 因此不会 reject：监听绑定自己吞失败，circle_status 走 attempt（它也不抛）。
   // 这就是 main.js 那句 store.start() 不挂 .catch 的理由——不是漏了，是不可能走到。
   async function start() {
@@ -156,6 +187,8 @@ export function createStore(ipc) {
     // 监听先绑（扫描结果的 Device 事件要有家），扫描随后立即发（不等 circleStatus：
     // 波纹要在首帧就起，而 booted 不能被 3s 扫描窗拖住）。
     void bootLanScan()
+    // 前台低频发现：首扫之后才开，避免两条扫描叠在一起（首扫的 scanning 位还在转波纹）。
+    startLanPolling()
     const r = await attempt(() => ipc.circleStatus())
     if (r.ok && r.value) {
       // booted 只取决于 circle_status 成功，与监听绑定成不成功无关：
