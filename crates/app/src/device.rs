@@ -13,6 +13,7 @@ fn file(dir: &Path) -> PathBuf {
 }
 
 /// 系统主机名（默认名的来源）。取不到就用固定回落名。
+#[cfg(not(windows))]
 pub fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY：只写 buf 内的字节，长度用 buf.len()，返回 0 时才有定义内容。
@@ -27,6 +28,17 @@ pub fn hostname() -> String {
         }
     }
     "oschat".to_string()
+}
+
+/// Windows 没有 libc 的 `gethostname`；`COMPUTERNAME` 与系统里看到的本机名同源，
+/// 且同样不含用户名（`USERNAME` 在任何 Windows 上都只是账号名，拿它当设备名会把凭据语义带进广播帧）。
+#[cfg(windows)]
+pub fn hostname() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "oschat".to_string())
 }
 
 /// 读设备名：盘上有非空值就用它，否则回落到主机名（永不返回空串）。

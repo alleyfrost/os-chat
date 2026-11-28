@@ -66,3 +66,6 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 # notify-rust "4.18"，本 crate 对 macos 目标直接依赖同一份并开这一条 ⇒ 锁里多一份
 # mac-usernotifications。由 crates/app/tests/notify_backend.rs 钉着，漂了就判红。
 notify-rust = { version = "4.18.2", features = ["preview-macos-un"] }
+
+[target."cfg(windows)".dependencies]
+if-addrs = "0.15.0"
