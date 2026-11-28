@@ -102,7 +102,7 @@ jobs:
             echo "ANDROID_NDK_HOME=$NDK"
             echo "ANDROID_NDK_ROOT=$NDK"
             echo "NDK_HOME=$NDK"
-            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--sysroot=$SYSROOT"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android24 --sysroot=$SYSROOT"
           } >> "$GITHUB_ENV"
 
       - uses: arduino/setup-protoc@v3
