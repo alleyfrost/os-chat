@@ -474,8 +474,9 @@ bash scripts/publish/public_snapshot.sh   # 导出 HEAD → 脱敏 → 追加一
 - 公开树排除：`docs/superpowers/`（台账、计划、真机日志）、`scripts/m1/deploy_vps.sh`、
   `scripts/m2/vps_e2e.sh`；脚本里另有一条隐私闸（真实 IP / `root@` / 个人账号一律红，
   默认服务地址只许留在 `crates/osshare/src/onboard.rs`）。
-- 标签 `v*` 触发 `.github/workflows/release.yml`：macOS 出 dmg，Windows 出 NSIS 安装包，
-  Ubuntu 出 aarch64 release APK，汇总挂到该标签的 Release。Android 签名材料走 secrets
+- 标签 `v*` 触发 `.github/workflows/release.yml`：macOS 出 dmg，Windows 出 NSIS 安装包与免安装 zip
+  （同一个 `oschat.exe`，解压即用；WebView2 是 Win10/11 自带运行时），Ubuntu 出 aarch64 release APK，
+  汇总挂到该标签的 Release。Android 签名材料走 secrets
   （`OSCHAT_KEYSTORE_B64`、`OSCHAT_KEYSTORE_PW`），公开树里只有 `keystore.properties` 的
   `env:` 引用；tauri 起 gradle 时不透传自定义 env，所以工作流会把真值临时写进那份文件（仅 runner 内）。
 

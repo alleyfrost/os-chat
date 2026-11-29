@@ -65,7 +65,7 @@ bash scripts/m4/desktop_bundle.sh   # 桌面：测试 + 前端预算 + 构建 + 
 bash scripts/m3/android_apk.sh      # Android debug
 ```
 
-CI（`.github/workflows/release.yml`）在推送 `v*` 标签时构建 macOS dmg、Windows NSIS 安装包与 Android APK，并挂到 Release。
+CI（`.github/workflows/release.yml`）在推送 `v*` 标签时构建 macOS dmg、Windows NSIS 安装包与免安装 zip、Android APK，并挂到 Release。
 
 ## 隐私边界
 
