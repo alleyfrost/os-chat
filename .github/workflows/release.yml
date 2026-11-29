@@ -233,6 +233,12 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          # Windows 的 artifact 带 nsis/ 与 portable/ 两层目录（上传时按共同父目录保留结构），
+          # 所以不能只写 dist/*，否则 exe 与免安装 zip 会被漏掉。
+          files: |
+            dist/**/*.dmg
+            dist/**/*.apk
+            dist/**/*.exe
+            dist/**/*.zip
           generate_release_notes: true
           fail_on_unmatched_files: true
