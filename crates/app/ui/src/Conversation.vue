@@ -1,6 +1,6 @@
 <script setup>
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ALL, timeline, progressOf, needsUpgrade } from './state.js'
+import { ALL, timeline, progressOf, needsUpgrade, displayOf } from './state.js'
 import { formatSize, formatStamp, formatProgress } from './format.js'
 
 const store = inject('store')
