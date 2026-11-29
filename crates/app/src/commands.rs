@@ -306,6 +306,38 @@ pub async fn send_file(
     send_job(&hub, &job, &target).await
 }
 
+/// 转发一条**收到的**消息到指定目标：文本重建 `Job::text`，文件从库里的 blob 路径重新入队。
+/// 前端拿不到 blob 路径（那是 IPC 契约之外的），所以「转发」只能在 Rust 侧把字节再接一次——
+/// 这不是复制文件，`Job::file` 只算 sha/大小，发送时按流读原 blob。
+#[tauri::command]
+pub async fn forward_inbox(
+    state: State<'_, AppState>,
+    id: String,
+    target: String,
+) -> Result<Vec<OutDto>, String> {
+    let hub = state.hub()?;
+    let row = hub
+        .store
+        .inbox_get(&id)
+        .await
+        .map_err(|e| share_msg("forward_inbox", &e))?
+        .ok_or_else(|| ENTRY_GONE.to_string())?;
+    let dto = entry(&row);
+    let job = if let Some(text) = dto.text {
+        Job::text(text)
+    } else if dto.has_blob {
+        let Some(p) = row.blob_path.as_deref() else {
+            return Err(NO_FILE_TO_SAVE.to_string());
+        };
+        Job::file(Path::new(p))
+            .await
+            .map_err(|e| share_msg("forward_inbox", &e))?
+    } else {
+        return Err(NO_FILE_TO_SAVE.to_string());
+    };
+    send_job(&hub, &job, &target).await
+}
+
 /// `content://` → 应用私有目录里的一个真文件，回那条路径；`None` = 没能落地（Kotlin 拒了、
 /// 插件没起来、URI 已失效）。目录策略在 Rust（`send_staging_dir`），Kotlin 只搬字节。
 /// 抄之前先回收上一批：`live` 由 outbox 现成的 `blob_path` 列凑出来（`Job::File.path` 逐字进那列，
@@ -428,6 +460,98 @@ pub async fn inbox_delete(
         .map_err(|e| share_msg("inbox_delete", &e))?;
     let _ = handle.emit(crate::supervisor::EV_PEERS, snap(&hub).await);
     Ok(())
+}
+
+/// 会话内图片预览的原始字节上限：超过就不走 IPC（base64 会把体积再放大约 4/3），
+/// 退回文件卡片——「另存」仍可用，用户想看图可以先存下来。
+const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+const IMAGE_UNREADABLE: &str = "这张图读不出来（可能已被清理）";
+
+fn image_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 会话里就地预览一张图：从库里 `blob_path` 读缓存、编成 data URL 过界。
+/// **不产生新的磁盘副本**，也不把路径交给前端（路径出界等于给前端拼本机路径的能力）。
+/// `Ok(None)` 是「这条不适合预览」（非图片 / 文件不在 / 超上限），前端退回文件卡片；
+/// `Err` 只留给「记录不在了」这类该响一声的情况。
+#[tauri::command]
+pub async fn inbox_image(state: State<'_, AppState>, id: String) -> Result<Option<String>, String> {
+    let hub = state.hub()?;
+    let row = hub
+        .store
+        .inbox_get(&id)
+        .await
+        .map_err(|e| share_msg("inbox_image", &e))?
+        .ok_or_else(|| ENTRY_GONE.to_string())?;
+    let Some(p) = row.blob_path.as_deref() else {
+        return Ok(None);
+    };
+    if !crate::dto::is_image_name(p) {
+        return Ok(None);
+    }
+    let meta = match std::fs::metadata(p) {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!("inbox_image 读元数据失败: {e}");
+            return Ok(None);
+        }
+    };
+    if meta.len() > MAX_PREVIEW_BYTES {
+        return Ok(None);
+    }
+    let bytes = match std::fs::read(p) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("inbox_image 读文件失败: {e}");
+            return Err(IMAGE_UNREADABLE.to_string());
+        }
+    };
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(Some(format!("data:{};base64,{b64}", image_mime(Path::new(p)))))
+}
+
+/// 清空收件历史：`peer=None` 是全部，`Some` 是单个会话。只软删（blob 留给清理任务），
+/// 返回被移除的行数，由前端决定要不要再拉一次列表。
+#[tauri::command]
+pub async fn inbox_clear(
+    state: State<'_, AppState>,
+    handle: AppHandle,
+    peer: Option<String>,
+) -> Result<u64, String> {
+    let hub = state.hub()?;
+    let n = hub
+        .store
+        .inbox_soft_delete_all(peer.as_deref())
+        .await
+        .map_err(|e| share_msg("inbox_clear", &e))?;
+    let _ = handle.emit(crate::supervisor::EV_PEERS, snap(&hub).await);
+    Ok(n)
+}
+
+/// 清掉发送侧的终态记录（已送达/失败），排队与发送中不在此列（见 store 里的注释）。
+#[tauri::command]
+pub async fn outbox_clear(state: State<'_, AppState>) -> Result<u64, String> {
+    let hub = state.hub()?;
+    hub.store
+        .outbox_delete_terminal()
+        .await
+        .map_err(|e| share_msg("outbox_clear", &e))
 }
 
 #[tauri::command]

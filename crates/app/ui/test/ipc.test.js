@@ -26,6 +26,11 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
   await ipc.inboxList('dev-2', 50, 200)
   await ipc.inboxMarkReadByPeer('dev-2')
   await ipc.inboxDelete('b1')
+  await ipc.inboxImage('b1')
+  await ipc.inboxClear()
+  await ipc.inboxClear('dev-2')
+  await ipc.outboxClear()
+  await ipc.forwardInbox('b1', 'dev-2')
   await ipc.outboxList()
   await ipc.outboxRetry('b1', 'dev-2')
   await ipc.saveTo('b1', '/tmp/out.bin')
@@ -42,7 +47,8 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
     [
       'circle_status', 'create_circle', 'join_circle', 'roster_refresh', 'peers',
       'send_text', 'send_file', 'inbox_list', 'inbox_list', 'inbox_mark_read_by_peer',
-      'inbox_delete', 'outbox_list', 'outbox_retry', 'save_to', 'save_to_media',
+      'inbox_delete', 'inbox_image', 'inbox_clear', 'inbox_clear', 'outbox_clear',
+      'forward_inbox', 'outbox_list', 'outbox_retry', 'save_to', 'save_to_media',
       'pending_share', 'autostart_state', 'autostart_set', 'app_version',
       'update_check', 'update_open',
     ],
@@ -58,6 +64,11 @@ test('命令表的命令名与入参键逐字对齐 commands.rs', async () => {
     { peer: 'dev-2', limit: 50, offset: 200 },
     { peer: 'dev-2' },
     { id: 'b1' },
+    { id: 'b1' },
+    { peer: null },
+    { peer: 'dev-2' },
+    {},
+    { id: 'b1', target: 'dev-2' },
     {},
     { id: 'b1', target: 'dev-2' },
     { id: 'b1', dest: '/tmp/out.bin' },

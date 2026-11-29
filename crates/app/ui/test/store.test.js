@@ -22,6 +22,10 @@ function fakeIpc(over = {}) {
     inboxList: () => Promise.resolve([IN('i1', 'dev-2', 100)]),
     inboxMarkReadByPeer: () => Promise.resolve(0),
     inboxDelete: () => Promise.resolve(null),
+    inboxImage: () => Promise.resolve(null),
+    inboxClear: () => Promise.resolve(0),
+    outboxClear: () => Promise.resolve(0),
+    forwardInbox: () => Promise.resolve([]),
     outboxList: () => Promise.resolve([OUT('o9', 'dev-9')]),
     outboxRetry: () => Promise.resolve(null),
     saveTo: () => Promise.resolve(null),
@@ -1139,4 +1143,104 @@ test('openUpdate：只把 info.url 交给 Rust，没有结果时什么都不发'
   await s.checkUpdate()
   await s.openUpdate()
   assert.deepEqual(calls, ['https://github.com/alleyfrost/os-chat/releases/tag/v0.3.0'])
+})
+
+test('imageOf 同一个 id 只问一次 Rust，失败也缓存成 null（不反复打 IPC）', async () => {
+  const seen = []
+  const { ipc } = fakeIpc({
+    inboxImage: (id) => { seen.push(id); return Promise.resolve(id === 'i1' ? 'data:image/png;base64,AA' : null) },
+  })
+  const s = createStore(ipc)
+  const a = await s.imageOf('i1')
+  const b = await s.imageOf('i1')
+  assert.equal(a, 'data:image/png;base64,AA')
+  assert.equal(b, a)
+  assert.deepEqual(seen, ['i1'], '同一张图只跨一次 IPC')
+  assert.equal(await s.imageOf('i2'), null)
+})
+
+test('imageOf 的 IPC 抛错折成 null：一张图没读出来不该让会话报红', async () => {
+  const { ipc } = fakeIpc({ inboxImage: () => Promise.reject('读不出来') })
+  const s = createStore(ipc)
+  assert.equal(await s.imageOf('i1'), null)
+  assert.equal(s.state.notice, null, '预览失败不是用户动作失败，不写 notice')
+})
+
+test('clearInbox 带会话清理、返回计数，并重新拉列表（行消失、图片缓存清空）', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    inboxClear: (peer) => { calls.push(peer); return Promise.resolve(3) },
+    inboxImage: () => Promise.resolve('data:image/png;base64,AA'),
+    // 清完 pull 一次：库里已经没有了
+    inboxList: () => Promise.resolve([]),
+  })
+  const s = createStore(ipc)
+  await s.pull()
+  await s.imageOf('i1')
+  const n = await s.clearInbox('dev-2')
+  assert.equal(n, 3)
+  assert.deepEqual(calls, ['dev-2'])
+  assert.deepEqual(s.state.inbox, [], '清完以库里为准，不在前端自己摘')
+  assert.equal(s.state.notice, null)
+})
+
+test('clearInbox 全部时的 peer 是显式 null；失败返回 -1 且不动列表', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    inboxClear: (peer) => { calls.push(peer); return Promise.reject('库读不出来') },
+  })
+  const s = createStore(ipc)
+  const n = await s.clearInbox()
+  assert.equal(n, -1)
+  assert.deepEqual(calls, [null])
+  assert.equal(s.state.notice, '库读不出来')
+})
+
+test('clearOutbox 清终态发送记录并刷新；失败 -1', async () => {
+  const { ipc } = fakeIpc({ outboxClear: () => Promise.resolve(2), outboxList: () => Promise.resolve([]) })
+  const s = createStore(ipc)
+  assert.equal(await s.clearOutbox(), 2)
+  assert.deepEqual(s.state.outbox, [])
+})
+
+test('clearOutbox 失败返回 -1，notice 走 attempt 的那一句', async () => {
+  const { ipc } = fakeIpc({ outboxClear: () => Promise.reject('清不掉') })
+  const s = createStore(ipc)
+  assert.equal(await s.clearOutbox(), -1)
+  assert.equal(s.state.notice, '清不掉')
+})
+
+test('forward 把 id 与目标原样交给 Rust，成功后拉一次列表', async () => {
+  const calls = []
+  const { ipc } = fakeIpc({
+    forwardInbox: (id, target) => { calls.push([id, target]); return Promise.resolve([]) },
+    outboxList: () => Promise.resolve([]),
+  })
+  const s = createStore(ipc)
+  assert.equal(await s.forward('b1', 'dev-2'), true)
+  assert.deepEqual(calls, [['b1', 'dev-2']])
+  assert.deepEqual(s.state.outbox, [])
+})
+
+test('forward 失败回 false，notice 走 attempt 的那一句（不回删计数）', async () => {
+  const { ipc } = fakeIpc({ forwardInbox: () => Promise.reject('目标设备不在线') })
+  const s = createStore(ipc)
+  assert.equal(await s.forward('b1', 'dev-2'), false)
+  assert.equal(s.state.notice, '目标设备不在线')
+})
+
+test('systemBack：会话多选的 BACK 钩子排在第一，返回 true 时抽屉不动', async () => {
+  const { ipc } = fakeIpc()
+  const s = createStore(ipc)
+  await s.start()
+  s.selectPeer('dev-2', 'circle')
+  let called = 0
+  globalThis.window = { __oschatConvBack: () => { called++; return true } }
+  assert.equal(s.systemBack(), true)
+  assert.equal(called, 1)
+  assert.equal(s.state.active, 'dev-2', '多选先吞掉这一下 BACK，抽屉还在')
+  globalThis.window.__oschatConvBack = () => false
+  assert.equal(s.systemBack(), true, '钩子放行后这一下才关抽屉')
+  assert.equal(s.state.active, null)
+  delete globalThis.window
 })

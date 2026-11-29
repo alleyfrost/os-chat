@@ -329,6 +329,64 @@ impl Store {
         Ok(())
     }
 
+    /// 一键清空收件（可选按来源设备）：软删行 + **删掉对应的 blob 文件**。
+    ///
+    /// 与单条删除（`inbox_soft_delete`）刻意不同：单条删除保留了「另存后删」的余地，
+    /// 而「清空历史」是用户明确表示这些内容不再需要，扣着字节不放只会让数据目录越滚越大。
+    /// 行仍然留着（`deleted=1`）：对端重发同一个 id 时，`inbox_has` 依旧判重，
+    /// 不会清完又冒出一条。blob 删除失败只记日志——行已经从列表消失，不该让整条命令回红。
+    pub async fn inbox_soft_delete_all(&self, peer: Option<&str>) -> Result<u64, ShareError> {
+        let q = match peer {
+            Some(_) => "SELECT id, blob_path FROM inbox WHERE deleted=0 AND from_hostname=?",
+            None => "SELECT id, blob_path FROM inbox WHERE deleted=0",
+        };
+        let mut stmt = sqlx::query_as::<_, (String, Option<String>)>(q);
+        if let Some(p) = peer {
+            stmt = stmt.bind(p);
+        }
+        let rows = stmt
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| ShareError::storage(e.to_string()))?;
+        let q = match peer {
+            Some(_) => "UPDATE inbox SET deleted=1 WHERE deleted=0 AND from_hostname=?",
+            None => "UPDATE inbox SET deleted=1 WHERE deleted=0",
+        };
+        let mut stmt = sqlx::query(q);
+        if let Some(p) = peer {
+            stmt = stmt.bind(p);
+        }
+        let n = stmt
+            .execute(&self.pool)
+            .await
+            .map_err(|e| ShareError::storage(e.to_string()))?
+            .rows_affected();
+        for (id, blob) in rows {
+            if let Some(p) = blob {
+                match std::fs::remove_file(&p) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => tracing::warn!("清历史时删 blob 失败（{id}）：{e}"),
+                }
+                // blobs/<id>/ 这层目录空了就顺手收掉；删不掉不影响结果。
+                if let Some(dir) = Path::new(&p).parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+            }
+        }
+        Ok(n)
+    }
+
+    /// 清掉发送侧的终态记录（已送达/失败）。排队与发送中故意留着：半路删行会让
+    /// outbox 的幂等判定对着不存在的行算，重试与进度也会丢。
+    pub async fn outbox_delete_terminal(&self) -> Result<u64, ShareError> {
+        Ok(sqlx::query("DELETE FROM outbox WHERE state IN ('delivered','failed')")
+            .execute(&self.pool)
+            .await
+            .map_err(|e| ShareError::storage(e.to_string()))?
+            .rows_affected())
+    }
+
     /// 未读角标数据源：每设备未读数（不含软删）。
     pub async fn inbox_unread_counts(&self) -> Result<Vec<(String, i64)>, ShareError> {
         let rows = sqlx::query("SELECT from_hostname, COUNT(*) n FROM inbox WHERE read=0 AND deleted=0 GROUP BY from_hostname")

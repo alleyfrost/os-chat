@@ -52,6 +52,14 @@ export function makeIpc({ invoke, listen }) {
     inboxList: (peer = null, limit = PAGE, offset = 0) => invoke('inbox_list', { peer, limit, offset }),
     inboxMarkReadByPeer: (peer) => invoke('inbox_mark_read_by_peer', { peer }),
     inboxDelete: (id) => invoke('inbox_delete', { id }),
+    // 会话内图片预览：Rust 从库里的 blob 读、编成 data URL 过界，**不产生新的磁盘副本**，
+    // 也不把路径交给前端。null = 这条不适合预览（非图片/文件不在/超过 8MiB），退回文件卡片。
+    inboxImage: (id) => invoke('inbox_image', { id }),
+    // 历史管理：收件按会话（null = 全部）软删，返回行数；发件只清终态（已送达/失败）。
+    inboxClear: (peer = null) => invoke('inbox_clear', { peer }),
+    outboxClear: () => invoke('outbox_clear', {}),
+    // 转发一条收到的消息到另一台设备：字节由 Rust 从库里 blob 重接，前端不持有路径。
+    forwardInbox: (id, target) => invoke('forward_inbox', { id, target }),
     outboxList: () => invoke('outbox_list', {}),
     outboxRetry: (id, target) => invoke('outbox_retry', { id, target }),
     outboxCancel: (id, target) => invoke('outbox_cancel', { id, target }),

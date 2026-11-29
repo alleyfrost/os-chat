@@ -155,6 +155,20 @@ pub struct InboxDto {
     pub has_blob: bool,
     /// 未知 kind 或 meta 解析失败时的原文（spec §7「不隐藏不报错」）。已知 kind 恒为 None。
     pub raw: Option<String>,
+    /// 文件名后缀是 WebView 能直接解码的图片 → 会话里就地预览（`inbox_image`）。
+    /// **不是**「已保存到磁盘」的意思：预览从应用缓存读，另存仍要用户点那一下。
+    pub is_image: bool,
+}
+
+/// WebView 能直接画的位图后缀。**故意不含 svg**：`data:image/svg+xml` 在部分内核上仍会执行
+/// 内联脚本，而图片来自对端，等于把对端的脚本放进本机 WebView；也不含 heic——桌面 WebView 多数解不了。
+pub fn is_image_name(name: &str) -> bool {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif")
 }
 
 /// `inbox.kind` 与 meta 的解析结果可能不一致（库里写 `text`、meta 是坏 JSON），
@@ -179,6 +193,9 @@ pub fn entry(r: &InboxRow) -> InboxDto {
         size: r.size,
         received_at: r.received_at,
         read: r.read,
+        // 先算再 move：`file_name` 后面要移进 DTO。
+        // 只对真文件判：文本没有名字；meta 坏掉时 file_name 为 None，也就没有预览可谈。
+        is_image: file_name.as_deref().is_some_and(is_image_name),
         text,
         file_name,
         has_blob: r.blob_path.is_some(),
@@ -587,6 +604,28 @@ mod tests {
         for leak in ["blobs/b0", "blobPath", "sha256"] {
             assert!(!j.contains(leak), "{leak} 泄进 inbox DTO: {j}");
         }
+    }
+
+    #[test]
+    fn image_extensions_are_previewable_but_svg_is_not() {
+        for ok in ["a.png", "B.JPG", "x.jpeg", "y.gif", "z.webp", "m.bmp", "n.avif"] {
+            assert!(is_image_name(ok), "{ok} 应该能预览");
+        }
+        for no in ["a.svg", "a.heic", "a.pdf", "noext", "a.png.txt", ""] {
+            assert!(!is_image_name(no), "{no} 不该走图片预览");
+        }
+        let e = entry(&row(
+            "file",
+            r#"{"kind":"file","name":"photo.JPG","size":10,"sha256":"aa"}"#,
+            Some("blobs/b0/photo.JPG"),
+        ));
+        assert!(e.is_image);
+        let f = entry(&row(
+            "file",
+            r#"{"kind":"file","name":"doc.pdf","size":10,"sha256":"aa"}"#,
+            Some("blobs/b0/doc.pdf"),
+        ));
+        assert!(!f.is_image);
     }
 
     /// 未知 kind（spec §7「不隐藏不报错」）：kind 用库里的 "unknown"，原文进 `raw` 供摘要显示。

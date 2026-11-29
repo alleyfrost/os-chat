@@ -839,7 +839,14 @@ button.primary {
   text-overflow: ellipsis;
 }
 
-.drawer-head .close { margin-left: auto; }
+/* 「历史记录」贴着 chip 右侧，关闭仍贴最右：auto 挪到 ⋯ 上，close 只留 8px 固定间距。 */
+.drawer-head .more {
+  margin-left: auto;
+  padding: 2px 6px;
+  line-height: 1;
+}
+
+.drawer-head .close { margin-left: 8px; }
 
 /* 会话头部的在线状态：一个点 + 一句话。点跟着状态变色，离线那档整体灰掉
    （与节点球同一个语义：灰=不在场，不是「坏了」）。 */
@@ -1031,6 +1038,7 @@ button.primary {
 .stream > * + * { margin-top: 8px; }
 
 .bubble {
+  position: relative;
   max-width: 82%;
   padding: 8px 11px;
   border-radius: 13px;
@@ -1040,6 +1048,56 @@ button.primary {
   overflow-wrap: anywhere;
   user-select: text;
 }
+
+/* 选择模式：整条气泡换描边；勾选圈故意画在气泡外角，压着内容也不挡字。 */
+.bubble.selected {
+  border-color: rgba(125, 211, 192, 0.72);
+  background: rgba(125, 211, 192, 0.12);
+}
+
+.pick {
+  position: absolute;
+  left: -9px;
+  top: -9px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  z-index: 1;
+}
+
+.pick.on { background: #7dd3c0; border-color: #7dd3c0; }
+
+.pick.on::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 3px;
+  width: 4px;
+  height: 8px;
+  border: solid rgba(12, 16, 20, 0.9);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+/* 多选动作条：粘在会话流底部，不占 Composer 的位置；最后一条气泡滚上来时浮在它上面。 */
+.select-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(20, 24, 28, 0.92);
+  z-index: 2;
+}
+
+.select-bar .select-count { margin-right: auto; font-size: 11px; color: var(--muted); }
+.select-bar .act + .act { margin-left: 6px; }
+.select-bar .act[disabled] { opacity: 0.4; }
 
 .bubble.in { align-self: flex-start; }
 .bubble.out {
@@ -1095,6 +1153,31 @@ button.primary {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px 10px;
+}
+
+/* 会话里的图片预览：占满卡片整行，最大 260px——太大会把会话流变成相册，太小又看不清。
+   点击=另存（沿用文件卡片那条 saveAs 出口），预览本身只读缓存，不落新副本。 */
+.bubble-img {
+  grid-column: 1 / -1;
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  border: 1px solid var(--stroke);
+  object-fit: contain;
+  background: rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+
+/* 读图那一下的占位：与最终图片同宽高比不明，给一条低高度骨架，避免整条消息跳动。 */
+.img-wait {
+  grid-column: 1 / -1;
+  height: 72px;
+  border-radius: 10px;
+  border: 1px dashed var(--stroke);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

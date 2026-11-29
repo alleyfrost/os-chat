@@ -1,7 +1,7 @@
 <script setup>
 // M5 骨架：径向场景是主视图，会话是滑入抽屉。顶栏搬进了 Scene（中心浮层 + 底部工具条）。
 import { computed, inject, ref, watch } from 'vue'
-import { drawerTitleWithRtt, topBanner, mergedLan } from './state.js'
+import { ALL, drawerTitleWithRtt, topBanner, mergedLan } from './state.js'
 import Scene from './Scene.vue'
 import Conversation from './Conversation.vue'
 import Composer from './Composer.vue'
@@ -101,6 +101,33 @@ async function inviteLan(d) {
   }
 }
 
+// 历史记录管理：入口放在抽屉头（会话内最常想「清掉这些」的地方）。
+// 三条动作都先 confirm；删除是软删行 + 删 blob（store 层做），所以提示里把「不可恢复」说死。
+async function clearInboxFor(peer) {
+  const where = peer ? '这个会话收到的消息' : '全部收到的消息'
+  if (!(await host.confirm(`删除${where}？图片和文件也会从本机缓存删掉，之后不能再另存。`, '删除', '取消'))) return
+  const n = await store.clearInbox(peer)
+  if (n >= 0) store.setNoticeText(n > 0 ? `已删除 ${n} 条消息` : '没有可删除的消息')
+}
+
+async function clearSentHistory() {
+  if (!(await host.confirm('清除已送达和失败的发送记录？排队中和发送中的不受影响。', '清除', '取消'))) return
+  const n = await store.clearOutbox()
+  if (n >= 0) store.setNoticeText(n > 0 ? `已清除 ${n} 条发送记录` : '没有可清除的发送记录')
+}
+
+// 菜单挂在按钮下方：用点击点而不是鼠标位置，键盘触发时也有落点。
+function onHistoryMenu(e) {
+  const rect = e.currentTarget.getBoundingClientRect()
+  const items = []
+  if (state.active !== ALL) {
+    items.push({ label: '删除本会话收到的消息', danger: true, action: () => clearInboxFor(state.active) })
+  }
+  items.push({ label: '删除全部收到的消息', danger: true, action: () => clearInboxFor(null) })
+  items.push({ label: '清除已送达/失败的发送记录', action: clearSentHistory })
+  store.openContextMenu(rect.left, rect.bottom + 6, items)
+}
+
 // 确认门的串行队列：一次只弹一个系统 confirm。
 // 只 watch length 会漏：a 弹窗开着时 b 进来，这轮 watch 被 draining 闸挡掉；
 // 而外层 while 在答完 a 后还会复查队列，b 会被同一轮接住——复查与清闸在同一个同步段里，
@@ -175,6 +202,7 @@ watch(
           :class="activeOnline ? 'on' : 'off'"
           :title="state.activeSource === 'lan' ? '局域网直连' : '圈子连接'"
         ><i class="dot"></i>{{ activeStatus }}</span>
+        <button class="act more" title="历史记录" aria-label="历史记录" @click="onHistoryMenu($event)">⋯</button>
         <button class="act close" @click="store.closePanel()">关闭</button>
       </header>
       <!-- LAN 的两个动作：独立一行放在头下，而不是塞进头部——窄屏 88vw 的头部已有

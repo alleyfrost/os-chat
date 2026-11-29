@@ -307,6 +307,10 @@ pub fn run() {
             app::commands::lan_accept_pending,
             app::commands::lan_reject_pending,
             app::commands::lan_invite,
+            app::commands::inbox_image,
+            app::commands::forward_inbox,
+            app::commands::inbox_clear,
+            app::commands::outbox_clear,
             app::commands::update_check,
             app::commands::update_open,
         ])

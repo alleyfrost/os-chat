@@ -89,6 +89,17 @@ export function createStore(ipc) {
     }
   }
 
+  // 图片预览缓存：id → Promise<string|null>。只住在这个闭包里，不进 state（不参与序列化、
+  // 也不进测试快照）；同一条消息重渲染多少次都只打一次 IPC。重启后进程重来，缓存自然清空，
+  // 图片仍从库里 blob 重新读——**这里没有第二份磁盘副本**。
+  const imageCache = new Map()
+  function imageOf(id) {
+    if (!imageCache.has(id)) {
+      imageCache.set(id, ipc.inboxImage(id).catch(() => null))
+    }
+    return imageCache.get(id)
+  }
+
   // —— M3c 分享入向（spec §3）。两条来源（Kotlin 推 + 启动一次性取）都汇进 shareArrived 这一个门。
   async function shareArrived(payload) {
     const share = S.normalizeShare(payload)
@@ -491,7 +502,36 @@ export function createStore(ipc) {
     },
     async remove(id) {
       const r = await attempt(() => ipc.inboxDelete(id))
-      if (r.ok) S.removeInbox(state, id)
+      if (r.ok) {
+        imageCache.delete(id)
+        S.removeInbox(state, id)
+      }
+    },
+    // 会话内图片预览：null/失败都交给调用方退回文件卡片（这里不写 notice——一张图没预览成
+    // 不是用户动作失败）。
+    imageOf,
+    // 历史管理：收件按会话清（peer=null → 全部接收消息），发件清终态。
+    // 清完统一重取一次列表，保住「列表是行的唯一真相」；图片缓存同时清掉，避免已删消息的图还挂着。
+    // 回包是删掉的行数（失败 -1）：调用方要据此说「已删除 N 条 / 没有可删的」，
+    // 而不是只拿到一个 true 再自己猜。
+    async clearInbox(peer = null) {
+      const r = await attempt(() => ipc.inboxClear(peer))
+      if (!r.ok) return -1
+      imageCache.clear()
+      await pull()
+      return r.value ?? 0
+    },
+    async clearOutbox() {
+      const r = await attempt(() => ipc.outboxClear())
+      if (!r.ok) return -1
+      await pull()
+      return r.value ?? 0
+    },
+    // 转发一条收到的消息：前端只给 id 与目标，字节由 Rust 从库里 blob 重新接进发送队列。
+    async forward(id, target) {
+      const r = await attempt(() => ipc.forwardInbox(id, target))
+      if (r.ok) await pull()
+      return r.ok
     },
     // retry 的回包是 ()。前端不猜「现在应该是 queued」，而是重取一次列表：
     // 代价是 pull() 的三条 IPC（peers / inbox_list / outbox_list），不是一条。
@@ -586,6 +626,10 @@ export function createStore(ipc) {
     // 抽屉和 App 一起没了。
     systemBack() {
       if (state.contextMenu) { state.contextMenu = null; return true }
+      // 会话里的多选排在关抽屉之前：BACK 的第一下应该退出选择模式，而不是把正在挑消息的抽屉关掉。
+      // 注册方是 Conversation.vue（只在会话开着时挂；选择模式没开就返回 false 放行）。
+      const conv = typeof window !== 'undefined' ? window.__oschatConvBack : null
+      if (typeof conv === 'function' && conv()) return true
       // 抽屉在最上层（z10），先收；场景浮层（z8）由 Scene 注册进来，收在抽屉之后。
       if (state.active) { S.setActive(state, null); return true }
       const extra = typeof window !== 'undefined' ? window.__oschatBackScene : null
