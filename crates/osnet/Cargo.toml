@@ -4,7 +4,29 @@ version.workspace = true
 edition = "2021"
 
 [dependencies]
-easytier = { git = "https://github.com/EasyTier/EasyTier.git", tag = "v2.7.0", features = ["smoltcp"] }
+# faketcp 必须关掉：它在 Windows 上经 pnet_datalink 静态链接 Packet.lib，
+# 二进制加载时就要 packet.dll——没装 WinPcap/Npcap 的机器连窗口都弹不出来
+# （「找不到 packet.dll，无法继续执行代码」）。我们不走 faketcp 传输，
+# 对端也都是同一个构建，所以这里显式列 default 里除 faketcp 外的全部特性。
+easytier = { git = "https://github.com/EasyTier/EasyTier.git", tag = "v2.7.0", default-features = false, features = [
+    "cli",
+    "wireguard",
+    "websocket",
+    "smoltcp",
+    "tun",
+    "socks5",
+    "kcp",
+    "quic",
+    "magic-dns",
+    "zstd",
+    "upnp",
+    "icmp-proxy",
+    "management",
+    "endpoint-discovery",
+    "extended-services",
+    "linux-netlink",
+    "tcp-hole-punch",
+] }
 # 适配（Step 1 实测）：easytier-core 无独立 "smoltcp" feature——其等价物是
 # "proxy-smoltcp-stack"，已由 facade 的 smoltcp feature 转发启用（easytier/Cargo.toml:377
 # smoltcp = ["easytier-core/proxy-smoltcp-stack"]），同一 core checkout 特性合并，无需在此重复声明。
