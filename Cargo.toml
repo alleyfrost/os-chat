@@ -9,7 +9,7 @@ exclude = ["probe"]
 # 缺它就不写 `tauri.android.versionName`，gradle 静默落到默认 `"1.0"`。两边漂了由
 # `crates/app/src/commands.rs` 的 crate_version_matches_the_bundle_config 判红。
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 
 [profile.release]
 # 体积工程（2026-11-28）：opt-level="s" + fat LTO 实测把 app 从 31MB 压到 15.3MB、
